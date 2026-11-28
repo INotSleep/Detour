@@ -38,6 +38,7 @@ const zh: typeof en = {
     added: (name: string) => `已添加主题“${name}”`,
     done: "完成",
   },
+  uiScale: "界面缩放",
   language: "语言",
   languageSystem: "跟随系统",
   cli: { title: "命令行", command: "detour 命令", install: "安装", installed: "已安装", done: "detour 已安装：请打开新的终端" },

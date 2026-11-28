@@ -38,6 +38,7 @@ const uk: typeof en = {
     added: (name: string) => `Тему «${name}» додано`,
     done: "Готово",
   },
+  uiScale: "Масштаб інтерфейсу",
   language: "Мова",
   languageSystem: "Як у системі",
   cli: { title: "Командний рядок", command: "Команда detour", install: "Установити", installed: "Установлено", done: "detour установлено: відкрийте новий термінал" },

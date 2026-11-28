@@ -311,6 +311,8 @@ export interface Settings {
   theme: string;
   language: LangSetting;
   fontSize: number;
+  /** The whole window's scale, in percent; terminals keep their own font size. */
+  uiScale: number;
   scrollback: number;
   autoLockMinutes: number;
   /** Look for a new version at start. */

@@ -143,6 +143,12 @@ export function SettingsView() {
         <h3 className="section-title">{t.appearance}</h3>
         <ThemeSetting kind="app" />
         <div className="setting">
+          <span>{t.uiScale}</span>
+          <select className="input input-sm" value={settings.uiScale} onChange={(e) => setSettings({ uiScale: Number(e.target.value) })}>
+            {[90, 100, 110, 125, 150].map((n) => <option key={n} value={n}>{n}%</option>)}
+          </select>
+        </div>
+        <div className="setting">
           <span>{t.language}</span>
           <select className="input input-sm" value={settings.language} onChange={(e) => setSettings({ language: e.target.value })}>
             <option value="system">{t.languageSystem}</option>
