@@ -1,7 +1,7 @@
-import { useState } from "react";
-import { Lock } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Fingerprint, Lock } from "lucide-react";
 import { useT } from "../i18n";
-import { api, errorText, type VaultView } from "../lib/api";
+import { api, errorText, isCoreError, type VaultView } from "../lib/api";
 import { Button, Field, PasswordInput } from "./ui";
 
 const MIN_LENGTH = 8;
@@ -9,9 +9,10 @@ const MIN_LENGTH = 8;
 export function LockScreen({ mode, onUnlocked }: { mode: "setup" | "unlock"; onUnlocked: (view: VaultView | null) => void }) {
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"password" | "hello" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [shake, setShake] = useState(0);
+  const hello = useQuickUnlock(mode === "unlock");
   const t = useT().app.lock;
 
   const setup = mode === "setup";
@@ -22,7 +23,7 @@ export function LockScreen({ mode, onUnlocked }: { mode: "setup" | "unlock"; onU
     if (busy || !password) return;
     if (tooShort) return setError(t.minLength(MIN_LENGTH));
     if (mismatch) return setError(t.mismatch);
-    setBusy(true);
+    setBusy("password");
     setError(null);
     try {
       onUnlocked(setup ? await api.vaultCreate(password) : await api.vaultUnlock(password));
@@ -30,9 +31,35 @@ export function LockScreen({ mode, onUnlocked }: { mode: "setup" | "unlock"; onU
       setError(errorText(e));
       setShake((n) => n + 1);
       setPassword("");
-      setBusy(false);
+      setBusy(null);
     }
   };
+
+  const unlockHello = useCallback(async () => {
+    setBusy("hello");
+    setError(null);
+    try {
+      onUnlocked(await api.vaultUnlockQuick());
+    } catch (e) {
+      // Closing the prompt is the person's choice, not an error: the password field is right there.
+      if (!(isCoreError(e) && e.kind === "cancelled")) setError(errorText(e));
+      setBusy(null);
+    }
+  }, [onUnlocked]);
+
+  // Windows Hello asks by itself once, when the window is in front: the fewest steps back in.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!hello || asked.current) return;
+    const ask = () => {
+      if (asked.current) return;
+      asked.current = true;
+      void unlockHello();
+    };
+    if (document.hasFocus()) return ask();
+    window.addEventListener("focus", ask, { once: true });
+    return () => window.removeEventListener("focus", ask);
+  }, [hello, unlockHello]);
 
   return (
     <div className="lock-screen">
@@ -58,10 +85,31 @@ export function LockScreen({ mode, onUnlocked }: { mode: "setup" | "unlock"; onU
         {error && <span className="field-error">{error}</span>}
         {setup && <span className="muted small">{t.noRecovery}</span>}
 
-        <Button type="submit" variant="primary" className="block" loading={busy} disabled={!password}>
+        <Button type="submit" variant="primary" className="block" loading={busy === "password"} disabled={!password || busy === "hello"}>
           {setup ? t.create : t.unlock}
         </Button>
+        {hello && (
+          <Button type="button" className="block" icon={Fingerprint} loading={busy === "hello"} disabled={busy === "password"} onClick={() => void unlockHello()}>
+            {t.hello}
+          </Button>
+        )}
       </form>
     </div>
   );
+}
+
+/** Is Windows Hello on for this vault and usable here? */
+function useQuickUnlock(unlocking: boolean): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!unlocking) return;
+    let alive = true;
+    Promise.all([api.vaultStatus(), api.quickUnlockAvailable()])
+      .then(([status, available]) => alive && setOn(status.quickUnlock && available))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [unlocking]);
+  return on;
 }

@@ -50,6 +50,7 @@ const en = {
     alreadyInitialized: "Vault already exists",
     notInitialized: "Vault doesn't exist yet",
     wrongMasterPassword: "Wrong master password",
+    quickUnlockFailed: "Windows Hello no longer opens the vault: use the master password",
     notFound: (what: string) => `Not found: ${what}`,
     passphraseRequired: "The key is protected with a passphrase",
     wrongPassphrase: "Wrong key passphrase",

@@ -16,6 +16,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
+mod quick_unlock;
 mod webview;
 
 /// Installed from Flathub: the app runs in its sandbox, Flathub updates it, and the
@@ -632,6 +633,10 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             cli_install,
             webview::window_failure,
             core_restart,
+            quick_unlock::quick_unlock_available,
+            quick_unlock::quick_unlock,
+            quick_unlock::quick_unlock_enable,
+            quick_unlock::quick_unlock_disable,
         ])
 }
 

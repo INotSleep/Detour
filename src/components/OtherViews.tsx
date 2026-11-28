@@ -206,6 +206,7 @@ export function SettingsView() {
             <option value={0}>{t.never}</option>
           </select>
         </div>
+        <QuickUnlockSetting />
         <div className="setting">
           <span>{t.lockNow}</span>
           <Button size="sm" icon={Lock} onClick={() => void lock()}>{t.lock}</Button>
@@ -318,6 +319,94 @@ function MasterPasswordDialog({ onClose }: { onClose: () => void }) {
       </Field>
       <Field label={t.repeat} error={err("repeat")}>
         <PasswordInput value={repeat} onChange={edit(setRepeat)} invalid={!!err("repeat")} />
+      </Field>
+    </Modal>
+  );
+}
+
+/** Settings: Windows Hello opens the vault too. Shown only where Windows Hello works. */
+function QuickUnlockSetting() {
+  const t = useT().settings;
+  const { toast } = useStore();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    Promise.all([api.quickUnlockAvailable(), api.vaultStatus()])
+      .then(([available, status]) => available && setOn(status.quickUnlock))
+      .catch(() => {});
+  }, []);
+  if (on === null) return null;
+
+  const turnOff = async () => {
+    setBusy(true);
+    try {
+      await api.quickUnlockSet(false);
+      setOn(false);
+      toast({ text: t.helloOff, tone: "success" });
+    } catch (e) {
+      toast({ text: errorText(e), tone: "error" });
+    }
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <div className="setting">
+        <span>{t.hello}</span>
+        <Switch label={t.hello} checked={on} busy={busy} onChange={(v) => (v ? setAsking(true) : void turnOff())} />
+      </div>
+      {asking && (
+        <QuickUnlockDialog
+          onClose={() => setAsking(false)}
+          onDone={() => {
+            setAsking(false);
+            setOn(true);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** The master password, then Windows Hello itself: it makes its key. */
+function QuickUnlockDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { toast } = useStore();
+  const all = useT();
+  const t = all.settings;
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (busy || !password) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.quickUnlockSet(true, password);
+      toast({ text: t.helloOn, tone: "success" });
+      onDone();
+    } catch (e) {
+      setBusy(false);
+      if (!(isCoreError(e) && e.kind === "cancelled")) setError(errorText(e));
+    }
+  };
+
+  return (
+    <Modal
+      title={t.helloTitle}
+      width={400}
+      onClose={onClose}
+      onSubmit={submit}
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={onClose}>{all.common.cancel}</Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={!password}>{t.turnOn}</Button>
+        </>
+      }
+    >
+      <Field label={t.masterPassword} error={error}>
+        <PasswordInput value={password} onChange={(v) => { setPassword(v); setError(null); }} invalid={!!error} autoFocus />
       </Field>
     </Modal>
   );

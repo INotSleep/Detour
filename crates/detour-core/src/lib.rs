@@ -68,6 +68,9 @@ pub enum Error {
     NotInitialized,
     #[error("wrong master password")]
     WrongMasterPassword,
+    /// Quick unlock (Windows Hello) is off, or what the system gave no longer opens the vault.
+    #[error("quick unlock does not open this vault")]
+    QuickUnlockFailed,
     #[error("{what} not found")]
     NotFound { what: String },
     #[error("invalid key: {reason}")]

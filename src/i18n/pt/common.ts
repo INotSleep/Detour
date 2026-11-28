@@ -49,6 +49,7 @@ const pt: typeof en = {
     alreadyInitialized: "O cofre já existe",
     notInitialized: "O cofre ainda não existe",
     wrongMasterPassword: "Senha mestra incorreta",
+    quickUnlockFailed: "O Windows Hello não abre mais o cofre: use a senha mestra",
     notFound: (what: string) => `Não encontrado: ${what}`,
     passphraseRequired: "A chave está protegida por uma frase secreta",
     wrongPassphrase: "Frase secreta da chave incorreta",

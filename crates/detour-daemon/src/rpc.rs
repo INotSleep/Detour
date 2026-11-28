@@ -59,6 +59,10 @@ macro_rules! args {
     }};
 }
 
+fn b64(text: &str) -> Result<Vec<u8>, Value> {
+    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text).map_err(|e| json!({ "kind": "badArguments", "message": format!("secret: {e}") }))
+}
+
 fn git_remote(url: String, auth: Auth, token: Option<String>, github: Option<bool>) -> GitRemote {
     let github = github.unwrap_or(false);
     GitRemote { url, auth, token: token.filter(|_| !github), github }
@@ -73,10 +77,11 @@ pub(crate) const READ_ONLY: &[&str] = &[
     "settings_set", "activity", "log_write", "log_tail", "quit", "group_prefs", "trust_request", "trust_answer", "trust_with_password", "hosts_export",
     "hosts_file_counts", "hosts_file_export", "hosts_file_open",
     "agents_pending", "agents_list", "agents_answer", "agents_set", "agents_revoke", "mcp_bundle",
+    "quick_unlock_info", "quick_unlock_enable", "quick_unlock_disable", "vault_check_master_password",
 ];
 
 /// What a client may call before it is trusted: enough to become trusted.
-const OPEN: &[&str] = &["hello", "core_info", "vault_status", "vault_create", "vault_unlock", "trust_request", "trust_with_password"];
+const OPEN: &[&str] = &["hello", "core_info", "vault_status", "vault_create", "vault_unlock", "vault_unlock_quick", "quick_unlock_info", "trust_request", "trust_with_password"];
 
 /// How long a terminal waits for "Allow" in the window.
 const ASK_FOR: std::time::Duration = std::time::Duration::from_secs(120);
@@ -211,7 +216,7 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
         // started for (another program started it) unlocks with the master password.
         "vault_status" => {
             let s = s!();
-            Ok(json!({ "initialized": s.is_initialized(), "unlocked": s.is_unlocked(), "trusted": core.is_trusted(ctx.id) }))
+            Ok(json!({ "initialized": s.is_initialized(), "unlocked": s.is_unlocked(), "trusted": core.is_trusted(ctx.id), "quickUnlock": s.quick_unlock().is_some() }))
         }
         "vault_create" => {
             let a = args!(method, p, { master_password: String });
@@ -240,6 +245,39 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             }
             ok(s.view())
         }
+
+        // Quick unlock (Windows Hello) is the master password's equal: the same for unlocking and trust.
+        "vault_unlock_quick" => {
+            let a = args!(method, p, { secret: String });
+            let secret = b64(&a.secret)?;
+            let mut s = s!();
+            if !s.is_unlocked() {
+                s.unlock_quick(&secret).map_err(err)?;
+                drop(s);
+                core.trust_conn(ctx.id);
+                core.emit("unlocked", Value::Null);
+                return ok(store.lock().map_err(poisoned)?.view());
+            }
+            if !core.is_trusted(ctx.id) {
+                s.check_quick(&secret).map_err(err)?;
+                core.trust_conn(ctx.id);
+            }
+            ok(s.view())
+        }
+        "quick_unlock_info" => Ok(serde_json::to_value(s!().quick_unlock()).unwrap_or(Value::Null)),
+        "vault_check_master_password" => {
+            let a = args!(method, p, { master_password: String });
+            ok(s!().check_master_password(&a.master_password))
+        }
+        // Turning it on takes the master password: a trusted terminal must not get a key of its own to the vault.
+        "quick_unlock_enable" => {
+            let a = args!(method, p, { master_password: String, credential: String, challenge: String, secret: String });
+            let secret = b64(&a.secret)?;
+            let s = s!();
+            s.check_master_password(&a.master_password).map_err(err)?;
+            ok(s.quick_unlock_enable(&a.credential, &a.challenge, &secret))
+        }
+        "quick_unlock_disable" => ok(s!().quick_unlock_disable()),
 
         /* ---------- trusting a terminal ---------- */
         // Asks the window to allow this terminal; without a window the master password is needed.

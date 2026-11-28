@@ -49,6 +49,7 @@ const ru: typeof en = {
     alreadyInitialized: "Vault уже создан",
     notInitialized: "Vault ещё не создан",
     wrongMasterPassword: "Неверный мастер-пароль",
+    quickUnlockFailed: "Windows Hello больше не открывает хранилище: войдите с мастер-паролем",
     notFound: (what: string) => `Не найдено: ${what}`,
     passphraseRequired: "Ключ защищён паролем",
     wrongPassphrase: "Неверный пароль ключа",

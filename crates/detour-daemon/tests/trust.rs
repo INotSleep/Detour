@@ -102,3 +102,31 @@ async fn anyone_may_stop_a_core_that_holds_nothing() {
     let stranger = hello(&socket, "mcp").await;
     assert_eq!(kind(stranger.call("quit", json!({})).await), "notTrusted");
 }
+
+#[tokio::test]
+async fn quick_unlock_is_the_master_passwords_equal() {
+    let socket = start("quick", None).await;
+    let first = hello(&socket, "cli").await;
+    first.call("vault_create", json!({ "masterPassword": "master" })).await.unwrap();
+    let on = |pw: &str| json!({ "masterPassword": pw, "credential": "Detour test", "challenge": "Y2hhbGxlbmdl", "secret": "c2lnbmF0dXJl" });
+    // Turning it on takes the master password, even for a trusted client.
+    assert_eq!(kind(first.call("quick_unlock_enable", on("nope")).await), "wrongMasterPassword");
+    assert_eq!(kind(first.call("quick_unlock_enable", on("master")).await), "ok");
+    first.call("vault_lock", json!({})).await.unwrap();
+
+    // Locked: anyone may ask what to sign, and the signature unlocks and trusts, as the password does.
+    let cli = hello(&socket, "cli").await;
+    assert_eq!(cli.call("vault_status", json!({})).await.unwrap()["quickUnlock"], json!(true));
+    assert_eq!(cli.call("quick_unlock_info", json!({})).await.unwrap()["challenge"], json!("Y2hhbGxlbmdl"));
+    assert_eq!(kind(cli.call("quick_unlock_disable", json!({})).await), "notTrusted");
+    assert_eq!(kind(cli.call("vault_unlock_quick", json!({ "secret": "b3RoZXI=" })).await), "quickUnlockFailed");
+    assert_eq!(kind(cli.call("vault_get", json!({})).await), "notTrusted");
+    assert_eq!(kind(cli.call("vault_unlock_quick", json!({ "secret": "c2lnbmF0dXJl" })).await), "ok");
+    assert_eq!(kind(cli.call("vault_get", json!({})).await), "ok");
+
+    // Unlocked already: the signature trusts another client.
+    let other = hello(&socket, "cli").await;
+    assert_eq!(kind(other.call("vault_unlock_quick", json!({ "secret": "c2lnbmF0dXJl" })).await), "ok");
+    assert_eq!(kind(other.call("quick_unlock_disable", json!({})).await), "ok");
+    assert_eq!(other.call("vault_status", json!({})).await.unwrap()["quickUnlock"], json!(false));
+}
