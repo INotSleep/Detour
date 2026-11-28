@@ -1,9 +1,9 @@
 import { Fragment, isValidElement, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AppWindow, ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, Download, Ellipsis, File, FilePen, FolderOpen, FolderPlus, Folder, House, KeyRound, Link2, Loader2, Pencil, RotateCw, Server, ShieldAlert, ShieldQuestion, SquareTerminal, Trash2, Upload, X,
+  AppWindow, ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, Download, Ellipsis, File, FilePen, FileSymlink, FolderOpen, FolderPlus, Folder, House, KeyRound, Link2, Loader2, Pencil, RotateCw, Server, ShieldAlert, ShieldQuestion, SquareTerminal, Trash2, Upload, UserCog, X,
 } from "lucide-react";
 import { PanelLeftOpen, type LucideIcon } from "lucide-react";
-import { api, errorText, isCoreError, trustMore, type Editor, type FileEntry, type LocalFile, type SecretKind } from "../lib/api";
+import { api, errorText, isCoreError, trustMore, type Editor, type FileEntry, type FileNames, type LocalFile, type SecretKind } from "../lib/api";
 import { hit, keysOf } from "../lib/shortcuts";
 import { copyText, uid, useStore } from "../lib/store";
 import { locale, tr, useT } from "../i18n";
@@ -379,6 +379,14 @@ export function sortEntries(list: FileEntry[], by: SortBy, desc: boolean) {
 /** A shell command that goes to `path`. */
 const cdTo = (path: string) => `cd '${path.replace(/'/g, `'\\''`)}'`;
 
+/** "www-data:www-data", with ids where the server didn't give names. */
+function ownerText(e: FileEntry, names: FileNames | null) {
+  if (e.uid == null && e.gid == null) return "";
+  const user = e.uid == null ? "" : (names?.users[e.uid] ?? String(e.uid));
+  const group = e.gid == null ? "" : (names?.groups[e.gid] ?? String(e.gid));
+  return `${user}:${group}`;
+}
+
 const SPLIT_KEY = "detour.sftpSplit";
 
 /** The share of an SFTP tab's width this computer's side last had. */
@@ -532,6 +540,9 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   const [deleting, setDeleting] = useState<string[]>([]);
   const [replacing, setReplacing] = useState<{ items: LocalFile[]; existing: string[] } | null>(null);
   const [chmodding, setChmodding] = useState<FileEntry | null>(null);
+  const [chowning, setChowning] = useState<FileEntry | null>(null);
+  const [linking, setLinking] = useState<{ target: string } | null>(null);
+  const [names, setNames] = useState<FileNames | null>(null);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [editingPath, setEditingPath] = useState<string | null>(null);
@@ -560,6 +571,8 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
       try {
         const opened = await api.filesOpen(host, answer.secret ?? null, answer.trust ?? null);
         setPhase({ kind: "ready", ...opened });
+        // Owners show as ids until (and unless) the server tells their names.
+        api.filesNames(opened.id).then(setNames, () => {});
         update((w) => ({ ...w, hosts: w.hosts.map((h) => (h.id === host.id ? { ...h, lastConnected: Date.now() } : h)) }));
         if (answer.secret && answer.remember && answer.secretKind) {
           try {
@@ -880,6 +893,27 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     }
   };
 
+  const chown = async (e: FileEntry, uid: number, gid: number) => {
+    if (!conn) return;
+    try {
+      await api.filesChown(conn.id, join(path, e.name), uid, gid);
+      toast({ text: tr().files.ownerSet(e.name, ownerText({ ...e, uid, gid }, names)), tone: "success" });
+      void refresh(e.name);
+    } catch (err) {
+      toast({ text: errorText(err), tone: "error" });
+    }
+  };
+
+  const symlink = async (name: string, target: string) => {
+    if (!conn) return;
+    try {
+      await api.filesSymlink(conn.id, join(path, name), target);
+      void refresh(name);
+    } catch (err) {
+      toast({ text: errorText(err), tone: "error" });
+    }
+  };
+
   const closeMenu = useCallback(() => setMenuAt(null), []);
 
   const copyPath = async (e: FileEntry) => {
@@ -894,7 +928,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   }, [active, ready]);
 
   const onListKey = (ev: React.KeyboardEvent) => {
-    if (!sorted || renaming || creating || removing || replacing || chmodding || (ev.target as HTMLElement).tagName === "INPUT") return;
+    if (!sorted || renaming || creating || removing || replacing || chmodding || chowning || linking || (ev.target as HTMLElement).tagName === "INPUT") return;
     const i = sorted.findIndex((e) => e.name === cursor);
     const cur = sorted[i];
     const move = (to: number) => {
@@ -944,6 +978,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
       { label: t.files.menu.copyPath, icon: Copy, onSelect: () => void copyPath(e) },
       ...(e.kind === "dir" ? [{ label: t.files.bar.terminalHere, icon: SquareTerminal, onSelect: () => openTerminal(host.id, cdTo(join(path, e.name))) }] : []),
       { label: t.files.menu.permissions, icon: KeyRound, onSelect: () => setChmodding(e) },
+      ...(e.uid != null ? [{ label: t.files.menu.owner, icon: UserCog, onSelect: () => setChowning(e) }] : []),
       { label: t.common.rename, icon: Pencil, hint: keysOf("rename"), onSelect: () => setRenaming(e.name) },
       { label: t.common.delete, icon: Trash2, danger: true, hint: keysOf("removeFile"), onSelect: () => setRemoving([e]) },
     ];
@@ -987,6 +1022,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
           )}
           <span className="files-size">{e.kind === "dir" ? "" : formatBytes(e.size)}</span>
           <span className="files-date">{formatModified(e.modified)}</span>
+          <span className="files-owner mono" title={ownerText(e, names)}>{ownerText(e, names)}</span>
           <span className="files-mode mono">{formatMode(e.permissions)}</span>
           <RowActions show={isSel}>
             <IconButton icon={Download} label={localDir ? t.files.downloadTo(lastPart(localDir)) : t.files.download} onClick={(ev) => (ev.stopPropagation(), void live.current.download([e]))} />
@@ -998,7 +1034,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
         </div>
       );
     },
-    [sel, cursor, deleting, path, renaming, localDir, t],
+    [sel, cursor, deleting, path, renaming, localDir, t, names],
   );
 
   /* ---------- view ---------- */
@@ -1061,6 +1097,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
         <IconButton icon={RotateCw} label={t.files.bar.refresh} onClick={() => void refresh()} />
         <IconButton icon={SquareTerminal} label={t.files.bar.terminalHere} onClick={() => openTerminal(host.id, cdTo(path))} />
         <IconButton icon={FolderPlus} label={t.files.bar.newFolder} onClick={() => setCreating(true)} />
+        <IconButton icon={FileSymlink} label={t.files.bar.newLink} onClick={() => setLinking({ target: cursor ? join(path, cursor) : "" })} />
         <Button size="sm" variant="primary" icon={Download} disabled={picked.length === 0} title={localDir ? t.files.downloadTo(localDir) : t.files.download} onClick={() => void download(picked)}>
           <span className="btn-label">{t.files.download}</span>
         </Button>
@@ -1082,6 +1119,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
           <button className="files-sort" onClick={() => toggleSort("name")}>{t.files.columns.name} <SortMark by="name" /></button>
           <button className="files-sort files-size" onClick={() => toggleSort("size")}><SortMark by="size" /> {t.files.columns.size}</button>
           <button className="files-sort" onClick={() => toggleSort("modified")}>{t.files.columns.modified} <SortMark by="modified" /></button>
+          <span>{t.files.columns.owner}</span>
           <span>{t.files.columns.permissions}</span>
           <span />
         </div>
@@ -1089,6 +1127,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
           <div className="files-row selected" role="row">
             <Folder size={15} className="files-icon dir" />
             <NameInput initial={t.files.newFolderName} onDone={(v) => void mkdir(v ?? "")} />
+            <span />
             <span />
             <span />
             <span />
@@ -1151,6 +1190,28 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
             focusList();
           }}
           onSave={(mode) => void chmod(chmodding, mode)}
+        />
+      )}
+      {chowning && (
+        <OwnerDialog
+          entry={chowning}
+          names={names}
+          onClose={() => {
+            setChowning(null);
+            focusList();
+          }}
+          onSave={(uid, gid) => void chown(chowning, uid, gid)}
+        />
+      )}
+      {linking && (
+        <LinkDialog
+          dir={path}
+          initialTarget={linking.target}
+          onClose={() => {
+            setLinking(null);
+            focusList();
+          }}
+          onCreate={(name, target) => void symlink(name, target)}
         />
       )}
     </div>
@@ -1224,6 +1285,95 @@ function PermissionsDialog({ entry, onClose, onSave }: { entry: FileEntry; onClo
             if (v.length >= 3) setMode((mode & ~0o7777) | parseInt(v, 8));
           }}
         />
+      </Field>
+    </Modal>
+  );
+}
+
+/** A name or an id from `known` (id -> name); null when it is neither. */
+function idOf(text: string, known: Record<string, string> | undefined): number | null {
+  const v = text.trim();
+  if (/^\d{1,10}$/.test(v) && Number(v) <= 0xffffffff) return Number(v);
+  const hit = Object.entries(known ?? {}).find(([, name]) => name === v);
+  return hit ? Number(hit[0]) : null;
+}
+
+/** Owner and group, by name or id, with the server's names to pick from. */
+function OwnerDialog({ entry, names, onClose, onSave }: { entry: FileEntry; names: FileNames | null; onClose: () => void; onSave: (uid: number, gid: number) => void }) {
+  const t = useT();
+  const o = t.files.owner;
+  const nameOf = (id: number | null | undefined, map: Record<string, string> | undefined) => (id == null ? "" : (map?.[id] ?? String(id)));
+  const [user, setUser] = useState(nameOf(entry.uid, names?.users));
+  const [group, setGroup] = useState(nameOf(entry.gid, names?.groups));
+  const [tried, setTried] = useState(false);
+  const uid = idOf(user, names?.users);
+  const gid = idOf(group, names?.groups);
+  return (
+    <Modal
+      title={o.title(entry.name)}
+      width={420}
+      onClose={onClose}
+      onSubmit={() => {
+        setTried(true);
+        if (uid === null || gid === null) return;
+        onSave(uid, gid);
+        onClose();
+      }}
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={onClose}>{t.common.cancel}</Button>
+          <Button type="submit" variant="primary">{t.common.save}</Button>
+        </>
+      }
+    >
+      <Field label={o.user} error={tried && uid === null ? o.unknownUser(user.trim()) : null}>
+        <input className="input mono" list="files-users" value={user} onChange={(e) => setUser(e.target.value)} />
+      </Field>
+      <Field label={o.group} error={tried && gid === null ? o.unknownGroup(group.trim()) : null}>
+        <input className="input mono" list="files-groups" value={group} onChange={(e) => setGroup(e.target.value)} />
+      </Field>
+      <datalist id="files-users">{Object.entries(names?.users ?? {}).map(([id, n]) => <option key={id} value={n} />)}</datalist>
+      <datalist id="files-groups">{Object.entries(names?.groups ?? {}).map(([id, n]) => <option key={id} value={n} />)}</datalist>
+    </Modal>
+  );
+}
+
+const lastSegment = (path: string) => path.replace(/\/+$/, "").split("/").pop() ?? "";
+
+/** A new symbolic link in `dir`: what it points to (absolute, or relative to `dir`) and its name. */
+function LinkDialog({ dir, initialTarget, onClose, onCreate }: { dir: string; initialTarget: string; onClose: () => void; onCreate: (name: string, target: string) => void }) {
+  const t = useT();
+  const l = t.files.link;
+  const [target, setTarget] = useState(initialTarget);
+  // A link to something elsewhere takes its name; one here needs a new one.
+  const [name, setName] = useState(initialTarget && parentOf(initialTarget) !== dir ? lastSegment(initialTarget) : "");
+  const nameRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (initialTarget) requestAnimationFrame(() => nameRef.current?.focus());
+  }, [initialTarget]);
+  const ok = target.trim() !== "" && name.trim() !== "" && !name.includes("/");
+  return (
+    <Modal
+      title={l.title}
+      width={480}
+      onClose={onClose}
+      onSubmit={() => {
+        if (!ok) return;
+        onCreate(name.trim(), target.trim());
+        onClose();
+      }}
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={onClose}>{t.common.cancel}</Button>
+          <Button type="submit" variant="primary" disabled={!ok}>{l.create}</Button>
+        </>
+      }
+    >
+      <Field label={l.target}>
+        <input className="input mono" value={target} onChange={(e) => setTarget(e.target.value)} />
+      </Field>
+      <Field label={l.name}>
+        <input ref={nameRef} className="input mono" value={name} onChange={(e) => setName(e.target.value)} />
       </Field>
     </Modal>
   );

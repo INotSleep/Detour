@@ -323,3 +323,35 @@ async fn permissions_can_be_changed() {
     }
     assert!(matches!(files.chmod(&id, &join(&home, "nope"), 0o600).await, Err(Error::NotFound { .. })));
 }
+
+// Windows' sftp-server can't make links without the privilege to.
+#[cfg(unix)]
+#[tokio::test]
+async fn links_point_where_they_are_told() {
+    let Some((_root, req)) = server().await else { return };
+    let files = Files::new();
+    let (id, home, _) = files.open(&req).await.unwrap();
+    files.mkdir(&id, &join(&home, "real")).await.unwrap();
+    files.symlink(&id, &join(&home, "abs"), &join(&home, "real")).await.unwrap();
+    files.symlink(&id, &join(&home, "rel"), "real").await.unwrap();
+    let list = files.list(&id, &home).await.unwrap();
+    for name in ["abs", "rel"] {
+        assert_eq!(list.iter().find(|e| e.name == name).unwrap().kind, FileKind::Link, "{name}");
+    }
+    assert!(files.list(&id, &join(&home, "rel")).await.is_ok(), "goes to the folder");
+    assert!(files.symlink(&id, &join(&home, "rel"), "real").await.is_err(), "taken");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_owner_stays_when_only_the_group_is_set() {
+    let Some((_root, req)) = server().await else { return };
+    let files = Files::new();
+    let (id, home, _) = files.open(&req).await.unwrap();
+    files.mkdir(&id, &join(&home, "d")).await.unwrap();
+    let before = files.list(&id, &home).await.unwrap().into_iter().find(|e| e.name == "d").unwrap();
+    // To the group it already has: allowed for anyone, and the owner must not become root.
+    files.chown(&id, &join(&home, "d"), None, before.gid).await.unwrap();
+    let after = files.list(&id, &home).await.unwrap().into_iter().find(|e| e.name == "d").unwrap();
+    assert_eq!((after.uid, after.gid), (before.uid, before.gid));
+}

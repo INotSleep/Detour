@@ -921,9 +921,14 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .files-row:hover .files-lead .files-icon, .files-list.multi .files-lead .files-icon { display: none; }
 /* this computer hidden: the server takes the whole width */
 .files-left.hidden, .files-divider.hidden { display: none; }
+/* Narrower, columns go: owner first, then permissions, then the date. */
+@container (max-width: 800px) {
+  .files-row:not(.local) { grid-template-columns: 22px minmax(0, 1fr) 96px 132px 84px 64px; }
+  .files-row:not(.local) > :nth-child(5) { display: none; }
+}
 @container (max-width: 680px) {
   .files-row:not(.local) { grid-template-columns: 22px minmax(0, 1fr) 84px 120px 64px; }
-  .files-row:not(.local) > :nth-child(5) { display: none; }
+  .files-row:not(.local) > :nth-child(6) { display: none; }
 }
 @container (max-width: 460px) {
   .files-row:not(.local) { grid-template-columns: 22px minmax(0, 1fr) 84px 64px; }
@@ -1048,7 +1053,7 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .files-rows { position: relative; }
 .files-slot { position: absolute; left: 0; right: 0; height: 32px; contain: layout style; }
 .files-row {
-  display: grid; grid-template-columns: 22px minmax(0, 1fr) 96px 132px 84px 64px; align-items: center; gap: 10px;
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) 96px 132px 120px 84px 64px; align-items: center; gap: 10px;
   height: 32px; padding: 0 8px; border-radius: 6px; cursor: default; user-select: none;
 }
 .files-row:not(.files-head):hover { background: var(--hover); }
@@ -1060,6 +1065,7 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .files-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-size, .files-date { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .files-size { text-align: right; }
+.files-owner { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Being deleted: shown until it is gone, but out of reach. */
 .files-row.busy { opacity: 0.4; pointer-events: none; }
 .files-row .row-actions { gap: 0; }

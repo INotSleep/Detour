@@ -69,7 +69,7 @@ pub(crate) const READ_ONLY: &[&str] = &[
     "hello", "core_info", "vault_status", "vault_get", "ssh_import_preview", "sync_status", "teams_pending", "sync_recovery_key", "sync_add_device",
     "host_password", "key_export", "my_id", "id_inspect", "recovery_key_new", "teams_list", "team_inspect", "team_inspect_git", "team_log", "team_history", "team_deleted", "team_rollback_plan",
     "github_user", "github_start", "github_repo_access", "drive_accounts", "drive_sign_in", "drive_sign_in_resume", "drive_browse", "drive_link", "team_inspect_drive", "session_input", "session_resize", "session_check", "session_attach", "session_detach", "sessions_list", "session_runs",
-    "files_open", "files_list", "files_resolve", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
+    "files_open", "files_list", "files_resolve", "files_names", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
     "settings_set", "activity", "log_write", "log_tail", "quit", "group_prefs", "trust_request", "trust_answer", "trust_with_password", "hosts_export",
     "hosts_file_counts", "hosts_file_export", "hosts_file_open",
     "agents_pending", "agents_list", "agents_answer", "agents_set", "agents_revoke", "mcp_bundle",
@@ -879,6 +879,18 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
         "files_chmod" => {
             let a = args!(method, p, { id: String, path: String, mode: u32 });
             ok(core.files.chmod(&a.id, &a.path, a.mode).await)
+        }
+        "files_chown" => {
+            let a = args!(method, p, { id: String, path: String, uid: Option<u32>, gid: Option<u32> });
+            ok(core.files.chown(&a.id, &a.path, a.uid, a.gid).await)
+        }
+        "files_symlink" => {
+            let a = args!(method, p, { id: String, path: String, target: String });
+            ok(core.files.symlink(&a.id, &a.path, &a.target).await)
+        }
+        "files_names" => {
+            let a = args!(method, p, { id: String });
+            ok(core.files.names(&a.id).await)
         }
         "files_cancel" => {
             let a = args!(method, p, { transfer: String });
