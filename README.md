@@ -12,6 +12,7 @@ encrypted end to end and signed on every change.
 [![CI](https://github.com/INotSleep/Detour/actions/workflows/ci.yml/badge.svg)](https://github.com/INotSleep/Detour/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-6e9bff)](LICENSE)
 ![macOS | Windows | Linux | iOS](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-3ecf8e)
+[![INotSleep/Detour MCP server](https://glama.ai/mcp/servers/INotSleep/Detour/badges/score.svg)](https://glama.ai/mcp/servers/INotSleep/Detour)
 
 [**Download**](https://github.com/INotSleep/Detour/releases/latest) · [Website](https://detourssh.com) · [App Store](https://apps.apple.com/app/id6836001774) · [Android beta](#android-beta) · [Docs](https://inotsleep.com/projects/detour/wiki) · [Discussions](https://github.com/INotSleep/Detour/discussions) · [Security design](docs/teams.md) · [Build from source](#build-from-source)
 
@@ -69,7 +70,7 @@ Installers for macOS, Windows and Linux are on the [Releases](https://github.com
 
 For iPhone and iPad, get [Detour SSH](https://apps.apple.com/app/id6836001774) from the App Store.
 
-The interface is in English and Russian.
+The interface is in English, Ukrainian, German, Spanish, Brazilian Portuguese, Simplified Chinese and Russian.
 
 ### Android beta
 
