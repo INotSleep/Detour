@@ -1,11 +1,11 @@
 import { Fragment, isValidElement, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AppWindow, ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, Download, Ellipsis, File, FilePen, FolderOpen, FolderPlus, Folder, House, KeyRound, Link2, Loader2, Pencil, RotateCw, Server, ShieldAlert, ShieldQuestion, SquareTerminal, Trash2, Upload, X,
+  AppWindow, ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, Download, Ellipsis, Eye, EyeOff, File, FilePen, FolderOpen, FolderPlus, Folder, House, KeyRound, Link2, ListFilter, Loader2, Pencil, RotateCw, Server, ShieldAlert, ShieldQuestion, SquareTerminal, Trash2, Upload, X,
 } from "lucide-react";
 import { PanelLeftOpen, type LucideIcon } from "lucide-react";
 import { api, errorText, isCoreError, trustMore, type Editor, type FileEntry, type LocalFile, type SecretKind } from "../lib/api";
 import { hit, keysOf } from "../lib/shortcuts";
-import { copyText, uid, useStore } from "../lib/store";
+import { copyText, shortcutKey, uid, useStore } from "../lib/store";
 import { locale, tr, useT } from "../i18n";
 import type { Host } from "../lib/types";
 import { loginUser } from "../lib/groups";
@@ -377,6 +377,17 @@ export function sortEntries(list: FileEntry[], by: SortBy, desc: boolean) {
 /** A shell command that goes to `path`. */
 const cdTo = (path: string) => `cd '${path.replace(/'/g, `'\\''`)}'`;
 
+const HIDDEN_KEY = "detour.sftpHidden";
+
+/** Whether files starting with a dot show; they do unless turned off. */
+function savedHidden() {
+  try {
+    return localStorage.getItem(HIDDEN_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 const SPLIT_KEY = "detour.sftpSplit";
 
 /** The share of an SFTP tab's width this computer's side last had. */
@@ -524,6 +535,10 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   const [deleting, setDeleting] = useState<string[]>([]);
   const [replacing, setReplacing] = useState<{ items: LocalFile[]; existing: string[] } | null>(null);
   const [chmodding, setChmodding] = useState<FileEntry | null>(null);
+  // Null: no filter field. Cleared on going to another folder.
+  const [filter, setFilter] = useState<string | null>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const [showHidden, setShowHidden] = useState(savedHidden);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [editingPath, setEditingPath] = useState<string | null>(null);
@@ -537,7 +552,12 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   const cb = useRef(onStatus);
   cb.current = onStatus;
 
-  const sorted = useMemo(() => (entries ? sortEntries(entries, sort.by, sort.desc) : null), [entries, sort]);
+  const sorted = useMemo(() => {
+    if (!entries) return null;
+    const q = filter?.trim().toLowerCase() ?? "";
+    const shown = entries.filter((e) => (showHidden || !e.name.startsWith(".")) && (!q || e.name.toLowerCase().includes(q)));
+    return sortEntries(shown, sort.by, sort.desc);
+  }, [entries, sort, filter, showHidden]);
   const picked = sorted?.filter((e) => sel.includes(e.name)) ?? [];
 
   useEffect(() => {
@@ -630,10 +650,12 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     setLoading(true);
     try {
       const list = await api.filesList(id, dir);
+      if (dir !== pathRef.current) setFilter(null);
       setPath(dir);
       setEntries(list);
       setListError(null);
-      selectOnly(select !== undefined ? select : sortEntries(list, sort.by, sort.desc)[0]?.name ?? null);
+      const first = () => sortEntries(list.filter((e) => showHidden || !e.name.startsWith(".")), sort.by, sort.desc)[0]?.name ?? null;
+      selectOnly(select !== undefined ? select : first());
       setRenaming(null);
       setCreating(false);
     } catch (e) {
@@ -872,6 +894,32 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     }
   };
 
+  /* ---------- filter and hidden files ---------- */
+
+  const openFilter = (start = "") => {
+    setFilter((f) => (f ?? "") + start);
+    requestAnimationFrame(() => filterRef.current?.focus());
+  };
+  const closeFilter = () => {
+    setFilter(null);
+    focusList();
+  };
+  const toggleHidden = () =>
+    setShowHidden((v) => {
+      try {
+        localStorage.setItem(HIDDEN_KEY, v ? "0" : "1");
+      } catch {
+        /* private mode: this tab keeps it */
+      }
+      return !v;
+    });
+  // The cursor stays on a row that shows.
+  useEffect(() => {
+    if (sorted && !sorted.some((e) => e.name === cursor)) selectOnly(sorted[0]?.name ?? null);
+    // Only when what shows changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sorted]);
+
   const closeMenu = useCallback(() => setMenuAt(null), []);
 
   const copyPath = async (e: FileEntry) => {
@@ -897,6 +945,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
       else selectOnly(e.name);
       revealRow(listRef.current, sorted.indexOf(e));
     };
+    const ctrl = ev.ctrlKey || ev.metaKey;
     if (ev.key === "ArrowDown") move(i + 1);
     else if (ev.key === "ArrowUp") move(i - 1);
     else if (ev.key === "Home") move(0);
@@ -906,6 +955,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     else if (hit(ev, "removeFile") && picked.length) setRemoving(picked);
     else if (hit(ev, "rename") && cur) setRenaming(cur.name);
     else if (ev.key === "Escape" && sel.length > 1) selectOnly(cursor);
+    else if (ev.key === "Escape" && filter !== null) closeFilter();
     else if (hit(ev, "refresh")) {
       ev.preventDefault();
       void refresh();
@@ -915,6 +965,16 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     } else if (hit(ev, "editPath")) {
       ev.preventDefault();
       setEditingPath(path);
+    } else if (ctrl && shortcutKey(ev) === "f") {
+      ev.preventDefault();
+      openFilter();
+    } else if (ctrl && shortcutKey(ev) === "h") {
+      ev.preventDefault();
+      toggleHidden();
+    } else if (!ctrl && !ev.altKey && ev.key.length === 1 && ev.key !== " ") {
+      // Typing filters the folder.
+      ev.preventDefault();
+      openFilter(ev.key);
     }
   };
 
@@ -1050,6 +1110,34 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
           <Crumbs path={path} onGo={(p) => void go(p)} onEdit={() => setEditingPath(path)} />
         )}
         {loading && <Loader2 size={14} className="spin muted" />}
+        {filter !== null ? (
+          <label className="search files-filter">
+            <ListFilter size={14} />
+            <input
+              ref={filterRef}
+              placeholder={t.files.filter}
+              aria-label={t.files.filter}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              onFocus={(e) => e.target.setSelectionRange(e.target.value.length, e.target.value.length)}
+              onBlur={() => !filter && setFilter(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") closeFilter();
+                else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  focusList();
+                } else if (e.key === "Enter") {
+                  const cur = sorted.find((x) => x.name === cursor);
+                  focusList();
+                  if (cur) void enter(cur);
+                }
+              }}
+            />
+            <IconButton icon={X} label={t.files.clearFilter} size={13} onClick={closeFilter} />
+          </label>
+        ) : (
+          <IconButton icon={ListFilter} label={t.files.bar.filter} onClick={() => openFilter()} />
+        )}
         <IconButton icon={RotateCw} label={t.files.bar.refresh} onClick={() => void refresh()} />
         <IconButton icon={SquareTerminal} label={t.files.bar.terminalHere} onClick={() => openTerminal(host.id, cdTo(path))} />
         <IconButton icon={FolderPlus} label={t.files.bar.newFolder} onClick={() => setCreating(true)} />
@@ -1075,7 +1163,9 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
           <button className="files-sort files-size" onClick={() => toggleSort("size")}><SortMark by="size" /> {t.files.columns.size}</button>
           <button className="files-sort" onClick={() => toggleSort("modified")}>{t.files.columns.modified} <SortMark by="modified" /></button>
           <span>{t.files.columns.permissions}</span>
-          <span />
+          <span className="files-head-actions">
+            <IconButton icon={showHidden ? Eye : EyeOff} label={showHidden ? t.files.bar.hideHidden : t.files.bar.showHidden} size={14} tipSide="left" className={showHidden ? "" : "pressed"} onClick={toggleHidden} />
+          </span>
         </div>
         {creating && (
           <div className="files-row selected" role="row">
@@ -1090,7 +1180,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
         <WindowedRows list={listRef} items={sorted} row={renderRow} />
         {sorted.length === 0 && !creating && (
           <div className="files-empty">
-            <span>{t.files.empty}</span>
+            <span>{entries && entries.length > 0 ? t.files.nothingMatches : t.files.empty}</span>
           </div>
         )}
       </div>
