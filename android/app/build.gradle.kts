@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -16,10 +18,24 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    // Google Play's upload key, kept outside the repository (~/.detour-android-signing, or the
+    // folder in DETOUR_ANDROID_SIGNING). Without it, release builds are signed with the debug key.
+    val upload = (System.getenv("DETOUR_ANDROID_SIGNING")?.let(::File) ?: File(System.getProperty("user.home"), ".detour-android-signing"))
+        .resolve("keystore.properties").takeIf { it.exists() }
+        ?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
+    signingConfigs {
+        if (upload != null) create("upload") {
+            storeFile = File(upload.getProperty("storeFile"))
+            storePassword = upload.getProperty("storePassword")
+            keyAlias = upload.getProperty("keyAlias")
+            keyPassword = upload.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (upload != null) "upload" else "debug")
         }
     }
 
