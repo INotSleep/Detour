@@ -154,6 +154,18 @@ export default function App() {
   const [sync, setSync] = useState<SyncInfo | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "idle" });
   const toaster = useToaster();
+  // Back after the window's webview failed (WebView2): say so once, with the way to the log.
+  useEffect(() => {
+    if (!api.real) return;
+    void api
+      .windowFailure()
+      .then((f) => {
+        if (!f) return;
+        const openLog = () => void api.logTail(0).then((l) => api.openLocal(l.dir)).catch(() => {});
+        toaster.push({ text: tr().app.crash.reopened(f.module ?? null), tone: "error", duration: 15000, action: { label: tr().app.crash.openLog, run: openLog } });
+      })
+      .catch(() => {});
+  }, []);
 
   /** Tabs for the core's sessions this window doesn't show: those it had before it closed, an agent's. */
   const restoreSessions = useCallback(async () => {
@@ -309,7 +321,6 @@ export default function App() {
     const timer = setTimeout(() => void checkUpdate(true), 8000);
     return () => clearTimeout(timer);
     // Once per unlock.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
   /** Takes the list of teams from the core again: teams joined or left on another device. */
@@ -788,6 +799,7 @@ export default function App() {
     return (
       <LangContext.Provider value={lang}>
         <LockScreen mode={phase === "setup" ? "setup" : "unlock"} onUnlocked={(v) => void unlocked(v)} />
+        {toaster.view}
       </LangContext.Provider>
     );
 

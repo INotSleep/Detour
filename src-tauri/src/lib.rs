@@ -16,6 +16,8 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
+mod webview;
+
 /// The connection to the core, made on first use and again after the core went away.
 struct Core {
     data_dir: PathBuf,
@@ -42,7 +44,8 @@ impl Core {
         // A core of another version (the app was just updated, or rebuilt) is replaced when nothing runs in it.
         let other = hello["coreVersion"] != json!(detour_core::VERSION) || hello["protocol"] != json!(detour_ipc::PROTOCOL);
         if other && client.call("sessions_list", json!({})).await?.as_array().is_some_and(|l| l.is_empty()) && client.call("tunnels_status", json!({})).await?.as_array().is_some_and(|l| l.is_empty()) {
-            let _ = client.call("quit", json!({})).await;
+            let reason = format!("replaced by the window of {}", detour_core::VERSION);
+            let _ = client.call("quit", json!({ "reason": reason })).await;
             client.closed().await;
             client = start().await.map_err(io)?;
             hello = client.call("hello", json!({ "client": "desktop" })).await?;
@@ -95,6 +98,7 @@ pub fn run_core_if_asked() -> bool {
     }
     let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let dir = after("--data-dir").unwrap_or_else(data_dir);
+    detour_core::logfile::catch_crashes(&dir, true);
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let _ = rt.block_on(detour_daemon::run(&dir, after("--app")));
     true
@@ -479,10 +483,11 @@ fn tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
                 let core = app.state::<Arc<Core>>().inner().clone();
                 let method = if what == "lock" { "vault_lock" } else { "quit" };
                 if let Ok(link) = core.link(&app).await {
-                    let _ = link.client.call(method, json!({})).await;
+                    let _ = link.client.call(method, json!({ "reason": "Quit in the tray" })).await;
                 }
                 // Quitting ends the core and its sessions, then the app.
                 if what == "quit" {
+                    detour_core::logfile::stop("Quit in the tray");
                     app.exit(0);
                 }
             });
@@ -530,12 +535,14 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             window_show,
             cli_status,
             cli_install,
+            webview::window_failure,
         ])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     detour_core::logfile::init(&data_dir(), "app");
+    detour_core::logfile::catch_crashes(&data_dir(), false);
     let mut app = tauri::Builder::default();
     let tray_only = std::env::args_os().any(|a| a == "--tray");
     // Started again, Detour comes forward instead of opening a second window. A vault folder
@@ -546,7 +553,12 @@ pub fn run() {
     // The updater reads its key and address from tauri.conf.json, which test builds don't have.
     builder(app.plugin(tauri_plugin_updater::Builder::new().build()), data_dir())
         .manage(TrayOnly(AtomicBool::new(tray_only)))
+        .manage(webview::Failure::from_env())
         .setup(move |app| {
+            // Here, not at the start: a second Detour has handed over to the first and gone by now.
+            let webview = tauri::webview_version().unwrap_or_else(|_| "unknown".into());
+            let os = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+            detour_core::logfile::start(&data_dir(), "app", &format!("Detour window {} started ({os}, webview {webview})", detour_core::VERSION));
             // The window is made here, not from the config: a vault folder of its own (a test vault,
             // a portable copy) runs beside the installed Detour, and two webviews sharing one data
             // folder but started differently fail to start (WebView2 0x8007139F).
@@ -555,7 +567,7 @@ pub fn run() {
             if std::env::var_os("DETOUR_DATA_DIR").is_some() {
                 window = window.data_directory(data_dir().join("webview"));
             }
-            window.build()?;
+            webview::watch(&window.build()?);
             // No tray on this system (some Linux desktops): the window just closes, as before.
             let _ = tray(app.handle());
             // The window starts hidden; in the tray it stays so until it is wanted.
@@ -573,6 +585,11 @@ pub fn run() {
                 let _ = w.hide();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Detour");
+        .build(tauri::generate_context!())
+        .expect("error while running Detour")
+        .run(|_, e| {
+            if let tauri::RunEvent::Exit = e {
+                detour_core::logfile::stop("closed");
+            }
+        });
 }

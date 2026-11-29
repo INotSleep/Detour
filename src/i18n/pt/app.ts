@@ -14,6 +14,7 @@ const pt: typeof en = {
     copy: "Copiar o erro",
     copied: "Copiado",
     openLog: "Abrir o log",
+    reopened: (module: string | null) => (module ? `A janela travou (${module}) e foi reaberta` : "A janela travou e foi reaberta"),
   },
   tabs: {
     close: "Fechar",

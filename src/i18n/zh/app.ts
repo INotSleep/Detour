@@ -14,6 +14,7 @@ const zh: typeof en = {
     copy: "复制错误信息",
     copied: "已复制",
     openLog: "打开日志",
+    reopened: (module: string | null) => (module ? `窗口崩溃（${module}），已重新打开` : "窗口崩溃，已重新打开"),
   },
   tabs: {
     close: "关闭",

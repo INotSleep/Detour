@@ -416,6 +416,7 @@ async fn main() -> ExitCode {
     let dir = data_dir(cli.data_dir);
     detour_core::logfile::init(&dir, "cli");
     if let Command::Daemon { app } = cli.command {
+        detour_core::logfile::catch_crashes(&dir, true);
         return match detour_daemon::run_with_tray(&dir, app.or_else(app_beside)).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

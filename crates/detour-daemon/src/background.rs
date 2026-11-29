@@ -84,7 +84,7 @@ async fn lock_and_exit(core: Arc<Core>) {
         }
         let busy = unlocked(&core) || !core.sessions.is_empty() || !core.tunnels.statuses().is_empty() || core.has_clients();
         if !busy && core.idle_for() > IDLE_EXIT {
-            core.quit.notify_one();
+            core.quit("nothing open for 5 minutes");
             return;
         }
     }

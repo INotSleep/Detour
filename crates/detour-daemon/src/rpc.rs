@@ -81,6 +81,14 @@ const OPEN: &[&str] = &["hello", "core_info", "vault_status", "vault_create", "v
 /// How long a terminal waits for "Allow" in the window.
 const ASK_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Why a client stops the core, for the log: what it says (`reason`), else who asked.
+fn quit_reason(core: &Core, ctx: &Ctx, p: &Value) -> String {
+    match p["reason"].as_str() {
+        Some(r) => r.to_string(),
+        None => format!("asked by {}", core.client_name(ctx.id)),
+    }
+}
+
 pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) -> Out {
     // Agents prove themselves with a token in each call (see `agents`).
     if method.starts_with("agent_") {
@@ -90,7 +98,7 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
     // A core that holds nothing (no unlocked vault, no sessions, no tunnels) anyone may stop.
     let idle = || !core.store.lock().is_ok_and(|s| s.is_unlocked()) && core.sessions.is_empty() && core.tunnels.statuses().is_empty();
     if method == "quit" && idle() {
-        core.quit.notify_one();
+        core.quit(&quit_reason(core, ctx, &p));
         return Ok(Value::Null);
     }
     if !OPEN.contains(&method) && !core.is_trusted(ctx.id) {
@@ -189,7 +197,7 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             Ok(Value::Null)
         }
         "quit" => {
-            core.quit.notify_one();
+            core.quit(&quit_reason(core, ctx, &p));
             Ok(Value::Null)
         }
 

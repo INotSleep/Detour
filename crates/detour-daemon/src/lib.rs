@@ -80,7 +80,9 @@ pub struct Core {
     next_conn: AtomicU64,
     /// When someone last did something (for auto-lock and for ending when idle).
     last_activity: Mutex<Instant>,
-    pub(crate) quit: Notify,
+    quit: Notify,
+    /// Why it quits, for the log.
+    quit_reason: Mutex<String>,
 }
 
 impl Core {
@@ -101,6 +103,7 @@ impl Core {
             next_conn: AtomicU64::new(1),
             last_activity: Mutex::new(Instant::now()),
             quit: Notify::new(),
+            quit_reason: Mutex::new(String::new()),
         });
         // How far a long download from a drive is (a team opened from a folder), for its progress bar.
         let weak = Arc::downgrade(&core);
@@ -150,6 +153,22 @@ impl Core {
 
     pub(crate) fn idle_for(&self) -> std::time::Duration {
         self.last_activity.lock().unwrap().elapsed()
+    }
+
+    /// Ends the core: what it holds closes and it exits.
+    pub(crate) fn quit(&self, reason: &str) {
+        *self.quit_reason.lock().unwrap() = reason.chars().take(200).collect();
+        self.quit.notify_one();
+    }
+
+    /// What kind of program a connection is, as the log names it.
+    pub(crate) fn client_name(&self, conn: u64) -> &'static str {
+        match self.conns.lock().unwrap().get(&conn).map(|c| c.kind) {
+            Some(ClientKind::Desktop) => "the window",
+            Some(ClientKind::Cli) => "the command line",
+            Some(ClientKind::Mcp) => "an agent's MCP server",
+            None => "a client",
+        }
     }
 
     pub(crate) fn has_clients(&self) -> bool {
@@ -230,8 +249,12 @@ fn tray_app(core: Arc<Core>, app: PathBuf) {
 
 async fn serve(data_dir: &Path, trust: Trust, tray: bool) -> std::io::Result<()> {
     let listener = detour_ipc::listen(&detour_ipc::socket_name(data_dir)).await?;
-    detour_core::logfile::init(data_dir, "core");
-    detour_core::logfile::info(&format!("Detour core {} started ({} {})", detour_core::VERSION, std::env::consts::OS, std::env::consts::ARCH));
+    let os = match (sysinfo::System::long_os_version(), sysinfo::System::kernel_version()) {
+        (Ok(name), Ok(build)) => format!("{name}, build {build}"),
+        (Ok(name), _) => name,
+        _ => std::env::consts::OS.to_string(),
+    };
+    detour_core::logfile::start(data_dir, "core", &format!("Detour core {} started ({os}, {})", detour_core::VERSION, std::env::consts::ARCH));
     let app = match &trust {
         Trust::App(app) => app.clone(),
         Trust::Everyone => None,
@@ -250,6 +273,7 @@ async fn serve(data_dir: &Path, trust: Trust, tray: bool) -> std::io::Result<()>
             _ = core.quit.notified() => break,
         }
     }
+    detour_core::logfile::stop(&core.quit_reason.lock().unwrap());
     core.tunnels.stop_all();
     core.files.close_all();
     for s in core.sessions.list() {
@@ -310,14 +334,25 @@ impl Embedded {
 }
 
 /// A call that failed, by its method and error (never its arguments). What is asked of the
-/// person on the way (a password, a key to trust, unlocking) is not an error.
+/// person on the way (a password, a key to trust, unlocking) and refusals that are how things
+/// work (an agent without the access, an old token, a request already answered, a file
+/// browser whose session closed) are not errors.
 fn logged(method: &str, err: &Value) {
-    const ASKS: &[&str] = &["needSecret", "hostKeyUnknown", "locked", "notTrusted", "denied"];
-    let kind = err["kind"].as_str().unwrap_or("");
-    if ASKS.contains(&kind) || method == "log_write" {
+    if !worth_logging(method, err) {
         return;
     }
     detour_core::logfile::write("warn", &format!("{method}: {err}"));
+}
+
+fn worth_logging(method: &str, err: &Value) -> bool {
+    const NORMAL: &[&str] = &["needSecret", "hostKeyUnknown", "locked", "notTrusted", "denied", "tokenInvalid", "agentScope", "notYourFiles"];
+    let kind = err["kind"].as_str().unwrap_or("");
+    let normal = NORMAL.contains(&kind)
+        || method == "log_write"
+        || (kind == "sftp" && err["message"] == "session closed")
+        || (method == "agents_answer" && kind == "notFound")
+        || (method == "trust_request" && kind == "timedOut");
+    !normal
 }
 
 async fn serve_conn(core: Arc<Core>, stream: detour_ipc::Stream) {
@@ -374,4 +409,24 @@ async fn serve_conn(core: Arc<Core>, stream: detour_ipc::Stream) {
     core.conns.lock().unwrap().remove(&id);
     core.sessions.drop_conn(id);
     write_task.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::worth_logging;
+    use serde_json::json;
+
+    #[test]
+    fn only_real_failures_go_into_the_log() {
+        assert!(!worth_logging("agent_whoami", &json!({ "kind": "tokenInvalid" })));
+        assert!(!worth_logging("agent_call", &json!({ "kind": "agentScope", "scope": "files:read" })));
+        assert!(!worth_logging("agent_call", &json!({ "kind": "sftp", "message": "session closed" })));
+        assert!(!worth_logging("agents_answer", &json!({ "kind": "notFound", "what": "request" })));
+        assert!(!worth_logging("trust_request", &json!({ "kind": "timedOut" })));
+        assert!(!worth_logging("session_open", &json!({ "kind": "needSecret" })));
+        assert!(worth_logging("session_open", &json!({ "kind": "unreachable", "endpoint": "10.0.0.1:22" })));
+        assert!(worth_logging("agent_call", &json!({ "kind": "sftp", "message": "permission denied" })));
+        assert!(worth_logging("session_open", &json!({ "kind": "hostKeyChanged" })));
+        assert!(worth_logging("vault_unlock", &json!({ "kind": "notFound", "what": "vault" })));
+    }
 }

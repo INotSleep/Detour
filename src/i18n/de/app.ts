@@ -14,6 +14,7 @@ const de: typeof en = {
     copy: "Fehler kopieren",
     copied: "Kopiert",
     openLog: "Protokoll öffnen",
+    reopened: (module: string | null) => (module ? `Das Fenster ist abgestürzt (${module}) und wurde neu geöffnet` : "Das Fenster ist abgestürzt und wurde neu geöffnet"),
   },
   tabs: {
     close: "Schließen",

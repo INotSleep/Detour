@@ -541,7 +541,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "local_modified", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_show", "cli_status", "cli_install"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "local_modified", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_show", "cli_status", "cli_install", "window_failure"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -928,6 +928,11 @@ export const api = {
   /** Writes an error of the window into the log (the core's file: the window can't write one). */
   logWrite(level: "error" | "warn" | "info", message: string): Promise<void> {
     return real ? invoke("log_write", { level, message }) : Promise.resolve();
+  },
+
+  /** What failed in the window's webview before this page loaded (once): it was loaded or started again. */
+  windowFailure(): Promise<{ process: string; reason?: string; exitCode?: string; module?: string } | null> {
+    return real ? invoke("window_failure") : Promise.resolve(null);
   },
 
   /** The end of the log, and where it is. */

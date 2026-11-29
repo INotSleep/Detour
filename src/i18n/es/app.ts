@@ -14,6 +14,7 @@ const es: typeof en = {
     copy: "Copiar el error",
     copied: "Copiado",
     openLog: "Abrir el registro",
+    reopened: (module: string | null) => (module ? `La ventana falló (${module}) y se abrió de nuevo` : "La ventana falló y se abrió de nuevo"),
   },
   tabs: {
     close: "Cerrar",

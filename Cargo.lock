@@ -1578,6 +1578,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "ml-kem",
  "rand 0.10.3",
  "ring",
@@ -1633,6 +1634,8 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "trash",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

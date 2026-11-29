@@ -14,6 +14,7 @@ const ru: typeof en = {
     copy: "Скопировать ошибку",
     copied: "Скопировано",
     openLog: "Открыть журнал",
+    reopened: (module: string | null) => (module ? `Окно упало (${module}) и открыто заново` : "Окно упало и открыто заново"),
   },
   tabs: {
     close: "Закрыть",

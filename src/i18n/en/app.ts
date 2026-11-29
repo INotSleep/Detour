@@ -13,6 +13,7 @@ const en = {
     copy: "Copy the error",
     copied: "Copied",
     openLog: "Open the log",
+    reopened: (module: string | null) => (module ? `The window crashed (${module}) and was reopened` : "The window crashed and was reopened"),
   },
   tabs: {
     close: "Close",
