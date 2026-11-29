@@ -87,6 +87,10 @@ lang=${DETOUR_SHOT_LANG:-en}
 shoot() {
   local dev=$1 kind=$2 n=1
   xcrun simctl install "$dev" "$app"
+  # A launch before the shots: the vault is made, and the banners a new simulator shows once
+  # (Apple Intelligence on the iPad) come and go before the first shot.
+  xcrun simctl launch "$dev" dev.detour.ios -shot hosts -AppleLanguages "($lang)" -AppleLocale "${lang/-/_}"
+  sleep 40
   for screen in $screens; do
     xcrun simctl terminate "$dev" dev.detour.ios 2>/dev/null || true
     xcrun simctl launch "$dev" dev.detour.ios -shot "$screen" -AppleLanguages "($lang)" -AppleLocale "${lang/-/_}"
