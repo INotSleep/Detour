@@ -25,7 +25,10 @@
       "args": [
         "${__dirname}/server/launch.sh"
       ],
-      "env": {},
+      "env": {
+        "DETOUR_MCPB_VERSION": "0.0.0",
+        "DETOUR_CHECK_UPDATES": "${user_config.check_updates}"
+      },
       "platform_overrides": {
         "win32": {
           "command": "cmd.exe",
@@ -36,6 +39,15 @@
           ]
         }
       }
+    }
+  },
+  "user_config": {
+    "check_updates": {
+      "type": "boolean",
+      "title": "Check for Detour updates",
+      "description": "Once a day, when Detour is not installed on this computer and the extension runs its own copy.",
+      "default": true,
+      "required": false
     }
   },
   "tools": [],

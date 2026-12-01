@@ -72,7 +72,7 @@ pub(crate) const READ_ONLY: &[&str] = &[
     "files_open", "files_list", "files_resolve", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
     "settings_set", "activity", "log_write", "log_tail", "quit", "group_prefs", "trust_request", "trust_answer", "trust_with_password", "hosts_export",
     "hosts_file_counts", "hosts_file_export", "hosts_file_open",
-    "agents_pending", "agents_list", "agents_answer", "agents_set", "agents_revoke",
+    "agents_pending", "agents_list", "agents_answer", "agents_set", "agents_revoke", "mcp_bundle",
 ];
 
 /// What a client may call before it is trusted: enough to become trusted.
@@ -174,6 +174,8 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
         /* ---------- the core itself ---------- */
         "hello" => Ok(json!({ "connId": ctx.id, "coreVersion": detour_core::VERSION, "protocol": detour_ipc::PROTOCOL, "pid": std::process::id() })),
         "core_info" => Ok(json!({ "coreVersion": detour_core::VERSION, "os": std::env::consts::OS })),
+        // The MCP bundle an agent's server last came from: its version and whether it needs updating.
+        "mcp_bundle" => Ok(core.mcp_bundle.lock().unwrap().clone().unwrap_or(Value::Null)),
         "activity" => Ok(Value::Null),
         // An error of the window (it can't write files of its own), and the log's end for it.
         "log_write" => {

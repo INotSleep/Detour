@@ -22,7 +22,7 @@ const pt: typeof en = {
     deny: "Negar",
   },
   scopes: {
-    connect: "Abrir terminais (cada comando é perguntado)",
+    connect: "Abrir terminais",
     exec: "Executar comandos sem perguntar",
     "files:read": "Ler arquivos",
     "files:write": "Alterar arquivos",
@@ -86,6 +86,8 @@ const pt: typeof en = {
   runs: { running: "Executando", timedOut: "tempo esgotado", noOutput: "Sem saída" },
   clients: {
     title: "Detour em clientes de IA",
+    bundleOld: (version: string) => `A extensão do Detour ${version} no Claude precisa ser atualizada`,
+    bundleGet: "Baixar",
     add: "Adicionar",
     update: "Atualizar",
     remove: "Remover",

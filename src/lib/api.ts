@@ -22,6 +22,8 @@ import { demoSync } from "./mockSync";
 export interface CoreInfo {
   coreVersion: string;
   os: string;
+  /** The core that runs, when it is another version than the window (until it restarts). */
+  runningVersion?: string | null;
 }
 
 /** Errors from detour-core, see `detour_core::Error`. */
@@ -541,7 +543,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "local_modified", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_show", "cli_status", "cli_install", "window_failure"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "local_modified", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_show", "cli_status", "cli_install", "window_failure", "core_restart"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -718,6 +720,16 @@ export const api = {
 
   async coreInfo(): Promise<CoreInfo | null> {
     return real ? invoke<CoreInfo>("core_info") : null;
+  },
+
+  /** The MCP bundle an agent's server last came from, and whether it needs updating. */
+  mcpBundle(): Promise<{ version: string; launcher: number; stale: boolean } | null> {
+    return real ? invoke("mcp_bundle") : Promise.resolve(null);
+  },
+
+  /** Stops the core that runs (sessions and tunnels end) and starts the window's version. */
+  coreRestart(): Promise<void> {
+    return real ? invoke("core_restart") : Promise.resolve();
   },
 
   /** Asks where to save and writes the file. Returns where it went, or null if cancelled. */

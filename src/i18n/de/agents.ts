@@ -22,7 +22,7 @@ const de: typeof en = {
     deny: "Ablehnen",
   },
   scopes: {
-    connect: "Terminals öffnen (jeder Befehl wird erfragt)",
+    connect: "Terminals öffnen",
     exec: "Befehle ohne Nachfrage ausführen",
     "files:read": "Dateien lesen",
     "files:write": "Dateien ändern",
@@ -86,6 +86,8 @@ const de: typeof en = {
   runs: { running: "Läuft", timedOut: "Zeitüberschreitung", noOutput: "Keine Ausgabe" },
   clients: {
     title: "Detour in KI-Clients",
+    bundleOld: (version: string) => `Die Detour-Erweiterung ${version} in Claude muss aktualisiert werden`,
+    bundleGet: "Herunterladen",
     add: "Hinzufügen",
     update: "Aktualisieren",
     remove: "Entfernen",

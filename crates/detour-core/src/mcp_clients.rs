@@ -19,6 +19,10 @@ use crate::{Error, Result};
 const NAME: &str = "detour";
 /// The variable the server reads its tokens from: an agent's access made ahead, in Settings.
 pub const TOKEN_VAR: &str = "DETOUR_TOKEN";
+/// The oldest launcher of the MCP bundle (`packaging/mcpb/launch.*`, `DETOUR_MCPB_LAUNCHER`) that
+/// still starts this Detour right. Raised when the way it is started changes, so a bundle
+/// installed before says it needs updating.
+pub const MCPB_LAUNCHER: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {

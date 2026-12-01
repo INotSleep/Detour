@@ -22,7 +22,7 @@ const uk: typeof en = {
     deny: "Відхилити",
   },
   scopes: {
-    connect: "Відкривати термінали (кожну команду підтверджувати)",
+    connect: "Відкривати термінали",
     exec: "Виконувати команди без запитань",
     "files:read": "Читати файли",
     "files:write": "Змінювати файли",
@@ -86,6 +86,8 @@ const uk: typeof en = {
   runs: { running: "Виконується", timedOut: "час вичерпано", noOutput: "Виводу немає" },
   clients: {
     title: "Detour у ШІ-клієнтах",
+    bundleOld: (version: string) => `Розширення Detour ${version} у Claude треба оновити`,
+    bundleGet: "Завантажити",
     add: "Додати",
     update: "Оновити",
     remove: "Прибрати",

@@ -21,7 +21,7 @@ const en = {
     deny: "Deny",
   },
   scopes: {
-    connect: "Open terminals (each command is asked)",
+    connect: "Open terminals",
     exec: "Run commands without asking",
     "files:read": "Read files",
     "files:write": "Change files",
@@ -85,6 +85,8 @@ const en = {
   runs: { running: "Running", timedOut: "timed out", noOutput: "No output" },
   clients: {
     title: "Detour in AI clients",
+    bundleOld: (version: string) => `The Detour extension ${version} in Claude needs updating`,
+    bundleGet: "Download",
     add: "Add",
     update: "Update",
     remove: "Remove",

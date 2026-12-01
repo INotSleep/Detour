@@ -445,6 +445,12 @@ pub struct Detour {
     pending: Arc<Mutex<HashMap<String, Pending>>>,
     /// File browsers opened, by token and host (`vault/host`): their id and home directory.
     files: Arc<Mutex<HashMap<(String, String), Browser>>>,
+    /// The MCP bundle that started this server, if one did.
+    bundle: Arc<Option<crate::bundle::Bundle>>,
+    /// What the agent should pass on about this Detour (`bundle`): in the instructions, and
+    /// once with the hosts, as an agent starts there.
+    notice: Arc<Mutex<Option<String>>>,
+    told: Arc<std::sync::atomic::AtomicBool>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -522,7 +528,39 @@ impl Detour {
     pub fn new(dir: PathBuf) -> Self {
         let preset = std::env::var("DETOUR_TOKEN").unwrap_or_default();
         let grants = preset.split([',', ' ']).filter(|t| !t.is_empty()).map(|t| Grant::new(t.to_string())).collect();
-        Self { dir, link: Arc::default(), grants: Arc::new(Mutex::new(grants)), pending: Arc::default(), files: Arc::default(), tool_router: Self::tool_router() }
+        let bundle = crate::bundle::Bundle::from_env();
+        let notice = Arc::new(Mutex::new(None));
+        if let Some(b) = &bundle {
+            let (latest, due) = crate::bundle::cached(&dir);
+            *notice.lock().unwrap() = b.notice(latest.as_deref());
+            // Asked of GitHub at most once a day, in the background: the answer counts from the next call on.
+            if b.checks() && due && tokio::runtime::Handle::try_current().is_ok() {
+                let (dir, notice, b) = (dir.clone(), notice.clone(), crate::bundle::Bundle::from_env());
+                tokio::task::spawn_blocking(move || {
+                    let latest = crate::bundle::refresh(&dir);
+                    if let Some(b) = b {
+                        *notice.lock().unwrap() = b.notice(latest.as_deref());
+                    }
+                });
+            }
+        }
+        Self {
+            dir,
+            link: Arc::default(),
+            grants: Arc::new(Mutex::new(grants)),
+            pending: Arc::default(),
+            files: Arc::default(),
+            bundle: Arc::new(bundle),
+            notice,
+            told: Arc::default(),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    /// What the agent should pass on about this Detour, the first time it is asked for.
+    fn notice_once(&self) -> Option<String> {
+        let n = self.notice.lock().unwrap().clone()?;
+        (!self.told.swap(true, std::sync::atomic::Ordering::Relaxed)).then_some(n)
     }
 
     /// A call to the core, starting it (or reconnecting) when needed.
@@ -531,7 +569,11 @@ impl Detour {
         if link.as_ref().is_none_or(Client::is_closed) {
             let me = std::env::current_exe().map_err(|e| json!({ "message": e.to_string() }))?;
             let c = detour_ipc::connect_or_start(&me, &self.dir).await.map_err(|e| json!({ "kind": "disconnected", "message": e.to_string() }))?;
-            let hello = c.call("hello", json!({ "client": "mcp" })).await?;
+            let mut hello = json!({ "client": "mcp" });
+            if let Some(b) = self.bundle.as_ref() {
+                hello["bundle"] = b.hello();
+            }
+            let hello = c.call("hello", hello).await?;
             if hello["protocol"].as_u64().unwrap_or(0) < detour_ipc::PROTOCOL {
                 return Err(json!({ "kind": "oldCore" }));
             }
@@ -763,7 +805,13 @@ impl Detour {
                 json!({ "name": name, "address": h["address"], "port": h["port"], "user": h["user"], "group": h["group"], "tags": h["tags"], "access": access })
             })
             .collect();
-        Ok(serde_json::to_string_pretty(&list).unwrap_or_default())
+        let list = serde_json::to_string_pretty(&list).unwrap_or_default();
+        Ok(match self.notice_once() {
+            Some(n) => format!("{list}
+
+{n}"),
+            None => list,
+        })
     }
 
     #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Ask the person for access to hosts. They see your name, the hosts, the scopes and your reason, and may \
@@ -1325,7 +1373,12 @@ impl ServerHandler for Detour {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("detour", detour_core::VERSION))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(match self.notice.lock().unwrap().clone() {
+                Some(n) => format!("{INSTRUCTIONS}
+
+{n}"),
+                None => INSTRUCTIONS.to_string(),
+            })
     }
 }
 

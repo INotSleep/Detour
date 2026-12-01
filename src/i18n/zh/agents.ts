@@ -22,7 +22,7 @@ const zh: typeof en = {
     deny: "拒绝",
   },
   scopes: {
-    connect: "打开终端（每条命令都需确认）",
+    connect: "打开终端",
     exec: "无需确认直接运行命令",
     "files:read": "读取文件",
     "files:write": "修改文件",
@@ -86,6 +86,8 @@ const zh: typeof en = {
   runs: { running: "运行中", timedOut: "已超时", noOutput: "无输出" },
   clients: {
     title: "AI 客户端中的 Detour",
+    bundleOld: (version: string) => `Claude 中的 Detour 扩展 ${version} 需要更新`,
+    bundleGet: "下载",
     add: "添加",
     update: "更新",
     remove: "移除",

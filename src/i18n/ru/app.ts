@@ -8,6 +8,12 @@ const ru: typeof en = {
   quickConnect: "Подключиться",
   newConnection: "Новое подключение · Ctrl K",
   newSftp: "Новая вкладка SFTP",
+  coreOther: {
+    text: (core: string, window: string) => `Работает ядро Detour ${core}, окно ${window}`,
+    restart: "Перезапустить ядро",
+    title: "Перезапустить ядро?",
+    closes: "Открытые сессии и туннели закроются.",
+  },
   crash: {
     title: "В Detour произошла ошибка",
     reload: "Перезагрузить окно",

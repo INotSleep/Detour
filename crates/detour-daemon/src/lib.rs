@@ -83,6 +83,8 @@ pub struct Core {
     quit: Notify,
     /// Why it quits, for the log.
     quit_reason: Mutex<String>,
+    /// The MCP bundle an agent's server last came from (`hello`), for the window to say when it needs updating.
+    pub(crate) mcp_bundle: Mutex<Option<Value>>,
 }
 
 impl Core {
@@ -104,6 +106,7 @@ impl Core {
             last_activity: Mutex::new(Instant::now()),
             quit: Notify::new(),
             quit_reason: Mutex::new(String::new()),
+            mcp_bundle: Mutex::new(None),
         });
         // How far a long download from a drive is (a team opened from a folder), for its progress bar.
         let weak = Arc::downgrade(&core);
@@ -254,11 +257,13 @@ async fn serve(data_dir: &Path, trust: Trust, tray: bool) -> std::io::Result<()>
         (Ok(name), _) => name,
         _ => std::env::consts::OS.to_string(),
     };
-    detour_core::logfile::start(data_dir, "core", &format!("Detour core {} started ({os}, {})", detour_core::VERSION, std::env::consts::ARCH));
     let app = match &trust {
         Trust::App(app) => app.clone(),
         Trust::Everyone => None,
     };
+    // Which window it trusts: none means the window asks for the master password.
+    let window = app.as_ref().map_or("no window".to_string(), |a| format!("window {}", a.display()));
+    detour_core::logfile::start(data_dir, "core", &format!("Detour core {} started ({os}, {}), {window}", detour_core::VERSION, std::env::consts::ARCH));
     let core = Core::new(data_dir.to_path_buf(), trust);
     background::spawn(core.clone());
     if let Some(app) = app.filter(|a| tray && a.is_file() && desktop_session()) {
@@ -383,6 +388,13 @@ async fn serve_conn(core: Arc<Core>, stream: detour_ipc::Stream) {
                 Trust::App(app) => app.clone(),
                 Trust::Everyone => None,
             };
+            if kind == ClientKind::Mcp
+                && let Some(b) = params.get("bundle").filter(|b| b.is_object())
+            {
+                let launcher = b["launcher"].as_u64().unwrap_or(0);
+                let stale = launcher < u64::from(detour_core::mcp_clients::MCPB_LAUNCHER);
+                *core.mcp_bundle.lock().unwrap() = Some(serde_json::json!({ "version": b["version"], "launcher": launcher, "stale": stale }));
+            }
             if let Some(c) = core.conns.lock().unwrap().get_mut(&id) {
                 c.kind = kind;
                 c.trusted = match kind {

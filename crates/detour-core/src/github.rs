@@ -167,6 +167,25 @@ async fn post_form<T: serde::de::DeserializeOwned + Send + 'static>(url: String,
     .await
 }
 
+/// The version of Detour's latest release (`0.6.1`), asked of GitHub without a login.
+pub fn latest_release() -> Result<String> {
+    let mut resp = AGENT
+        .get("https://api.github.com/repos/INotSleep/Detour/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .call()
+        .map_err(net_error)?;
+    let body = resp.body_mut().read_to_string().map_err(net_error)?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| git(&format!("github answered {}", resp.status().as_u16())))?;
+    v["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| git(&format!("github answered {}", resp.status().as_u16())))
+}
+
+/// Whether version `a` (`0.6.10`) is newer than `b` (`0.6.9`).
+pub fn newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(a) > parts(b)
+}
+
 /// GETs from GitHub's API with a token: the status and the body.
 async fn api_get(url: String, token: String) -> Result<(u16, String)> {
     blocking(move || {

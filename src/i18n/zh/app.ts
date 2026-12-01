@@ -8,6 +8,12 @@ const zh: typeof en = {
   quickConnect: "连接",
   newConnection: "新建连接 · Ctrl K",
   newSftp: "新建 SFTP 标签页",
+  coreOther: {
+    text: (core: string, window: string) => `正在运行 Detour 核心 ${core}，窗口为 ${window}`,
+    restart: "重启核心",
+    title: "重启核心？",
+    closes: "已打开的会话和隧道将关闭。",
+  },
   crash: {
     title: "Detour 出错了",
     reload: "重新加载窗口",

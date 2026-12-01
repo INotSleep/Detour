@@ -8,6 +8,12 @@ const es: typeof en = {
   quickConnect: "Conectar",
   newConnection: "Nueva conexión · Ctrl K",
   newSftp: "Nueva pestaña SFTP",
+  coreOther: {
+    text: (core: string, window: string) => `Se ejecuta el núcleo de Detour ${core}, la ventana es ${window}`,
+    restart: "Reiniciar el núcleo",
+    title: "¿Reiniciar el núcleo?",
+    closes: "Las sesiones y los túneles abiertos se cerrarán.",
+  },
   crash: {
     title: "Detour ha encontrado un error",
     reload: "Recargar la ventana",

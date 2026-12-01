@@ -22,7 +22,7 @@ const ru: typeof en = {
     deny: "Отклонить",
   },
   scopes: {
-    connect: "Открывать терминалы (каждую команду спрашивать)",
+    connect: "Открывать терминалы",
     exec: "Выполнять команды без вопросов",
     "files:read": "Читать файлы",
     "files:write": "Менять файлы",
@@ -86,6 +86,8 @@ const ru: typeof en = {
   runs: { running: "Выполняется", timedOut: "время вышло", noOutput: "Вывода нет" },
   clients: {
     title: "Detour в ИИ-клиентах",
+    bundleOld: (version: string) => `Расширение Detour ${version} в Claude нужно обновить`,
+    bundleGet: "Скачать",
     add: "Добавить",
     update: "Обновить",
     remove: "Убрать",

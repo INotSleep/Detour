@@ -8,6 +8,12 @@ const de: typeof en = {
   quickConnect: "Verbinden",
   newConnection: "Neue Verbindung · Ctrl K",
   newSftp: "Neuer SFTP-Tab",
+  coreOther: {
+    text: (core: string, window: string) => `Detour-Kern ${core} läuft, das Fenster ist ${window}`,
+    restart: "Kern neu starten",
+    title: "Kern neu starten?",
+    closes: "Offene Sitzungen und Tunnel werden geschlossen.",
+  },
   crash: {
     title: "In Detour ist ein Fehler aufgetreten",
     reload: "Fenster neu laden",

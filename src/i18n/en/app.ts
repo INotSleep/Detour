@@ -7,6 +7,12 @@ const en = {
   quickConnect: "Connect",
   newConnection: "New connection · Ctrl K",
   newSftp: "New SFTP tab",
+  coreOther: {
+    text: (core: string, window: string) => `Detour core ${core} runs, the window is ${window}`,
+    restart: "Restart the core",
+    title: "Restart the core?",
+    closes: "Open sessions and tunnels will close.",
+  },
   crash: {
     title: "Detour hit an error",
     reload: "Reload the window",

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bot, Check, ChevronDown, ChevronUp, Loader2, Plus } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronUp, Loader2, Plus, TriangleAlert } from "lucide-react";
 import { AGENT_SCOPES, api, errorText, type AgentReach, type AgentRequest, type AgentRun, type McpClient, type AgentScope, type AgentToken, type AgentTtl } from "../lib/api";
 import { copyText, formatAgo, useStore } from "../lib/store";
 import { listGroups } from "../lib/groups";
@@ -455,8 +455,10 @@ export function McpClients() {
   const { toast } = useStore();
   const [clients, setClients] = useState<McpClient[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [bundle, setBundle] = useState<{ version: string; stale: boolean } | null>(null);
 
   useEffect(() => void api.mcpClients().then(setClients).catch(() => {}), []);
+  useEffect(() => void api.mcpBundle().then(setBundle).catch(() => {}), []);
 
   const set = async (c: McpClient, on: boolean) => {
     setBusy(c.id);
@@ -470,10 +472,19 @@ export function McpClients() {
     setBusy(null);
   };
 
-  if (!clients.length) return null;
+  if (!clients.length && !bundle?.stale) return null;
   return (
     <section className="settings-group">
       <h3 className="section-title">{t.title}</h3>
+      {bundle?.stale && (
+        <div className="banner warn">
+          <TriangleAlert size={16} />
+          <span className="grow">{t.bundleOld(bundle.version)}</span>
+          <Button size="sm" variant="primary" onClick={() => void api.openInBrowser("https://github.com/INotSleep/Detour/releases/latest")}>
+            {t.bundleGet}
+          </Button>
+        </div>
+      )}
       {clients.map((c) => (
         <div key={c.id} className="setting">
           <span>{c.name}</span>

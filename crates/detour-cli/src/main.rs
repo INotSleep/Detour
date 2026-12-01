@@ -3,6 +3,7 @@
 //! `detour daemon` is the core itself.
 
 mod agents;
+mod bundle;
 mod cmds;
 mod conn;
 mod help;
@@ -403,11 +404,26 @@ fn data_dir(given: Option<PathBuf>) -> PathBuf {
     given.or_else(|| std::env::var_os("DETOUR_DATA_DIR").map(Into::into)).unwrap_or_else(detour_core::store::Store::default_dir)
 }
 
-/// The window's program next to this one, as installers put them.
-fn app_beside() -> Option<PathBuf> {
+/// The window's program: next to this one, as installers put them, or else where Detour is
+/// installed (this `detour` came from the MCP bundle or an archive). The core trusts that
+/// window and brings it up in the tray for what an agent or a terminal asks.
+fn installed_app() -> Option<PathBuf> {
     let me = std::env::current_exe().ok()?;
-    let app = me.with_file_name(format!("detour-desktop{}", std::env::consts::EXE_SUFFIX));
-    app.exists().then_some(app)
+    let beside = me.with_file_name(format!("detour-desktop{}", std::env::consts::EXE_SUFFIX));
+    std::iter::once(beside).chain(install_places()).find(|p| p.is_file())
+}
+
+/// Where the installers put the window's program.
+fn install_places() -> Vec<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    if cfg!(windows) {
+        [env("LOCALAPPDATA"), env("ProgramFiles")].into_iter().flatten().map(|d| d.join("Detour").join("detour-desktop.exe")).collect()
+    } else if cfg!(target_os = "macos") {
+        let app = |d: PathBuf| d.join("Detour.app/Contents/MacOS/detour-desktop");
+        [Some(PathBuf::from("/Applications")), env("HOME").map(|h| h.join("Applications"))].into_iter().flatten().map(app).collect()
+    } else {
+        ["/usr/bin/detour-desktop", "/usr/local/bin/detour-desktop"].into_iter().map(PathBuf::from).collect()
+    }
 }
 
 #[tokio::main]
@@ -417,7 +433,7 @@ async fn main() -> ExitCode {
     detour_core::logfile::init(&dir, "cli");
     if let Command::Daemon { app } = cli.command {
         detour_core::logfile::catch_crashes(&dir, true);
-        return match detour_daemon::run_with_tray(&dir, app.or_else(app_beside)).await {
+        return match detour_daemon::run_with_tray(&dir, app.or_else(installed_app)).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("detour daemon: {e}");

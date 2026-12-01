@@ -106,6 +106,8 @@ def main():
 
         manifest = json.load(open(os.path.join(SRC, "manifest.json"), encoding="utf-8"))
         manifest["version"] = version
+        # The running detour reads it: its own copy checks for newer ones, and an old bundle is told.
+        manifest["server"]["mcp_config"]["env"]["DETOUR_MCPB_VERSION"] = version
         manifest["tools"] = tools(exe)
 
         out = os.path.join(work, f"detour-{version}.mcpb")

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, Bot, Code, Columns2, FolderOpen, FolderPlus, KeyRound, Plus, Rows2, Server, Settings as SettingsIcon, Shield, Users, X } from "lucide-react";
+import { ArrowLeftRight, Bot, Code, Columns2, FolderOpen, FolderPlus, KeyRound, Plus, Rows2, Server, Settings as SettingsIcon, Shield, TriangleAlert, Users, X } from "lucide-react";
 import { LangContext, lang as currentLang, resolveLang, setLang, tr, useT } from "./i18n";
 import { api, errorText, fromView, isCoreError, type AgentRequest, type CoreInfo, type SyncInfo, type TeamView, type VaultView } from "./lib/api";
 import { shownSessions } from "./lib/realSession";
@@ -136,6 +136,9 @@ export default function App() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState("home");
   const [palette, setPalette] = useState(false);
+  /** The core is another version than the window: asking before its sessions end, and restarting it. */
+  const [restartAsk, setRestartAsk] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [conflictVaultId, setConflictVaultId] = useState<string | null>(null);
   /** A terminal waiting for "Allow" to use Detour from the command line. */
   const [trustAsk, setTrustAsk] = useState<{ id: number; terminal: { name: string; pid: number; host: string | null } | null } | null>(null);
@@ -154,6 +157,17 @@ export default function App() {
   const [sync, setSync] = useState<SyncInfo | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "idle" });
   const toaster = useToaster();
+  /** The core starts again in the window's version; the window then loads afresh (its vault is locked again). */
+  const restartCore = () => {
+    setRestarting(true);
+    api
+      .coreRestart()
+      .then(() => location.reload())
+      .catch((e) => {
+        setRestarting(false);
+        toaster.push({ text: errorText(e), tone: "error" });
+      });
+  };
   // Back after the window's webview failed (WebView2): say so once, with the way to the log.
   useEffect(() => {
     if (!api.real) return;
@@ -812,6 +826,24 @@ export default function App() {
           <Sidebar homeActive={activeId === "home"} />
 
           <main className="main">
+            {coreInfo?.runningVersion && coreInfo.runningVersion !== coreInfo.coreVersion && (
+              <div className="banner warn core-other">
+                <TriangleAlert size={16} />
+                <span className="grow">{tr().app.coreOther.text(coreInfo.runningVersion, coreInfo.coreVersion)}</span>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={restarting}
+                  onClick={async () => {
+                    const tunnels = await api.tunnelsStatus().catch(() => []);
+                    if (sessions.length || tunnels.length) setRestartAsk(true);
+                    else restartCore();
+                  }}
+                >
+                  {tr().app.coreOther.restart}
+                </Button>
+              </div>
+            )}
             <div
               className="tabbar"
               onWheel={(e) => {
@@ -951,6 +983,28 @@ export default function App() {
         )}
         {!trustAsk && phase === "ready" && agentAsks[0] && (
           <AgentRequestDialog key={agentAsks[0].id} request={agentAsks[0]} onDone={() => setAgentAsks((list) => list.slice(1))} />
+        )}
+        {restartAsk && (
+          <Modal
+            title={tr().app.coreOther.title}
+            onClose={() => setRestartAsk(false)}
+            onSubmit={() => {
+              setRestartAsk(false);
+              restartCore();
+            }}
+            footer={
+              <>
+                <Button type="button" variant="ghost" onClick={() => setRestartAsk(false)}>
+                  {tr().common.cancel}
+                </Button>
+                <Button type="submit" variant="primary" autoFocus>
+                  {tr().app.coreOther.restart}
+                </Button>
+              </>
+            }
+          >
+            <div className="modal-text">{tr().app.coreOther.closes}</div>
+          </Modal>
         )}
         {toaster.view}
         {phase === "locked" && <LockScreen mode="unlock" onUnlocked={(v) => void unlocked(v)} />}

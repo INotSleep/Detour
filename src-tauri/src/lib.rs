@@ -29,6 +29,26 @@ struct Link {
     client: Client,
     /// This window's connection id: events it caused itself are not sent back to it.
     me: u64,
+    /// The version of the core it reaches, which can be older than the window's.
+    version: String,
+}
+
+/// Whether a core runs nothing (no sessions, no tunnels), so it can make way for this window's
+/// version. A core that doesn't trust the window yet (started without it) won't list them:
+/// then its own rule decides, as it stops for such a client only when it holds nothing.
+async fn runs_nothing(client: &Client) -> bool {
+    match (client.call("sessions_list", json!({})).await, client.call("tunnels_status", json!({})).await) {
+        (Ok(s), Ok(t)) => s.as_array().is_some_and(|l| l.is_empty()) && t.as_array().is_some_and(|l| l.is_empty()),
+        _ => true,
+    }
+}
+
+/// Asks the core to stop and waits until it has: false if it won't.
+async fn stop_core(client: &Client, reason: &str) -> bool {
+    if client.call("quit", json!({ "reason": reason })).await.is_err() {
+        return false;
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), client.closed()).await.is_ok()
 }
 
 impl Core {
@@ -41,12 +61,11 @@ impl Core {
         let io = |e: std::io::Error| json!({ "kind": "io", "message": e.to_string() });
         let mut client = start().await.map_err(io)?;
         let mut hello = client.call("hello", json!({ "client": "desktop" })).await?;
-        // A core of another version (the app was just updated, or rebuilt) is replaced when nothing runs in it.
+        // A core of another version (the app was just updated, or rebuilt, or the core was started
+        // by another `detour`) is replaced when nothing runs in it; otherwise the window says so
+        // and offers to restart it (`core_restart`).
         let other = hello["coreVersion"] != json!(detour_core::VERSION) || hello["protocol"] != json!(detour_ipc::PROTOCOL);
-        if other && client.call("sessions_list", json!({})).await?.as_array().is_some_and(|l| l.is_empty()) && client.call("tunnels_status", json!({})).await?.as_array().is_some_and(|l| l.is_empty()) {
-            let reason = format!("replaced by the window of {}", detour_core::VERSION);
-            let _ = client.call("quit", json!({ "reason": reason })).await;
-            client.closed().await;
+        if other && runs_nothing(&client).await && stop_core(&client, &format!("replaced by the window of {}", detour_core::VERSION)).await {
             client = start().await.map_err(io)?;
             hello = client.call("hello", json!({ "client": "desktop" })).await?;
         }
@@ -72,7 +91,8 @@ impl Core {
                 app2.exit(0);
             }
         });
-        let l = Link { client, me };
+        let version = hello["coreVersion"].as_str().unwrap_or_default().to_string();
+        let l = Link { client, me, version };
         *link = Some(l.clone());
         Ok(l)
     }
@@ -166,11 +186,24 @@ async fn core_me<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: State<'_, Ar
 struct CoreInfo {
     core_version: &'static str,
     os: &'static str,
+    /// The version of the core that runs, when there is one: older than the window's until it restarts.
+    running_version: Option<String>,
 }
 
 #[tauri::command]
-fn core_info() -> CoreInfo {
-    CoreInfo { core_version: detour_core::VERSION, os: std::env::consts::OS }
+async fn core_info<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: State<'_, Arc<Core>>) -> std::result::Result<CoreInfo, Value> {
+    let running_version = core.link(&app).await.ok().map(|l| l.version);
+    Ok(CoreInfo { core_version: detour_core::VERSION, os: std::env::consts::OS, running_version })
+}
+
+/// Stops the core that runs (its sessions and tunnels end) and starts this window's version.
+#[tauri::command]
+async fn core_restart<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: State<'_, Arc<Core>>) -> std::result::Result<(), Value> {
+    let link = core.link(&app).await?;
+    if !stop_core(&link.client, &format!("restarted from the window of {}", detour_core::VERSION)).await {
+        return Err(json!({ "kind": "notTrusted" }));
+    }
+    core.link(&app).await.map(|_| ())
 }
 
 /// Writes a file the user picked in the native save dialog (key export).
@@ -536,6 +569,7 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             cli_status,
             cli_install,
             webview::window_failure,
+            core_restart,
         ])
 }
 
