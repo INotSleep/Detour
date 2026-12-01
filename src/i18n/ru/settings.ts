@@ -77,6 +77,7 @@ const ru: typeof en = {
       find: "Найти",
       splitRight: "Разделить вправо",
       splitDown: "Разделить вниз",
+      splitSftp: "SFTP справа",
       focusLeft: "Панель слева",
       focusRight: "Панель справа",
       focusUp: "Панель выше",

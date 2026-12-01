@@ -77,6 +77,7 @@ const de: typeof en = {
       find: "Suchen",
       splitRight: "Rechts teilen",
       splitDown: "Unten teilen",
+      splitSftp: "SFTP rechts",
       focusLeft: "Bereich links",
       focusRight: "Bereich rechts",
       focusUp: "Bereich oben",

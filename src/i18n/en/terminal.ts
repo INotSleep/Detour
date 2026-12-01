@@ -20,6 +20,9 @@ const en = {
     splitRightWith: "Split right with…",
     splitDownWith: "Split down with…",
     toTab: "Move to new tab",
+    sftpRight: "SFTP on the right",
+    sftpDown: "SFTP below",
+    closePane: "Close pane",
   },
   hostKey: {
     label: "Host key",

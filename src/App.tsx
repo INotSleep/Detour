@@ -7,7 +7,7 @@ import { applyTeamEntries, applyTeamView, dataOf, removeVault, writable } from "
 import { mockWorkspace } from "./lib/mockData";
 import { StoreContext, uid, type Section, type Store, type UpdateState } from "./lib/store";
 import { hit, keysOf, recording, setOverrides } from "./lib/shortcuts";
-import { MAX_PANES, carried, insert, isPane, neighbour, panes as panesOf, remove as removePane, type Layout, type Side, type SplitDir } from "./lib/panes";
+import { MAX_PANES, carried, insert, isPane, mapPane, neighbour, panes as panesOf, remove as removePane, type Layout, type Side, type SplitDir } from "./lib/panes";
 import { checkForUpdate, installUpdate as installFound, updateErrorText } from "./lib/updates";
 import type { Settings, Workspace } from "./lib/types";
 import { SAME_AS_APP, SYSTEM, appColors, builtinThemes, findTheme, isLight, terminalColors, type Theme } from "./lib/themes";
@@ -20,7 +20,6 @@ import { SettingsView, SnippetsView } from "./components/OtherViews";
 import { KeysView } from "./components/KeysView";
 import { TunnelsView } from "./components/TunnelsView";
 import { ProxiesView, savedAfter } from "./components/ProxiesView";
-import { FilesView } from "./components/FilesView";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConflictDialog } from "./components/ConflictDialog";
 import { Button, ContextMenu, IconButton, Modal, TipLayer, modalOpen, useToaster, type MenuItem } from "./components/ui";
@@ -40,12 +39,12 @@ interface Session {
   attach?: string;
   /** The AI agent whose session it is. */
   agent?: string;
-  /** A terminal tab's panes, and the one with focus. */
+  /** The tab's panes (terminals and file browsers), and the one with focus. */
   layout?: Layout;
   focused?: string;
 }
 
-const onePane = (hostId: string, extra: { command?: string; attach?: string } = {}) => {
+const onePane = (hostId: string | null, extra: { command?: string; attach?: string; kind?: "files" } = {}) => {
   const id = uid("p");
   return { layout: { pane: { id, hostId, ...extra } } as Layout, focused: id };
 };
@@ -572,7 +571,7 @@ export default function App() {
       const id = uid("s");
       setSessions((list) => {
         const same = list.filter((s) => s.hostId === hostId && s.kind === kind).length;
-        return [...list, { id, hostId, kind, title: same ? `${host.label} (${same + 1})` : host.label, status: "connecting", command, ...(kind === "terminal" ? onePane(hostId, { command }) : {}) }];
+        return [...list, { id, hostId, kind, title: same ? `${host.label} (${same + 1})` : host.label, status: "connecting", command, ...onePane(hostId, kind === "files" ? { kind } : { command }) }];
       });
       setActiveId(id);
     },
@@ -583,15 +582,20 @@ export default function App() {
   /** An SFTP tab that first asks which host to open. */
   const newFiles = () => {
     const id = uid("s");
-    setSessions((list) => [...list, { id, hostId: null, kind: "files", title: tr().app.sftp, status: "closed" }]);
+    setSessions((list) => [...list, { id, hostId: null, kind: "files", title: tr().app.sftp, status: "closed", ...onePane(null, { kind: "files" }) }]);
     setActiveId(id);
   };
-  const pickHost = (id: string, hostId: string) => {
+  /** The host a file browser waiting for one opens; a tab without a host yet takes its name. */
+  const pickHost = (id: string, pane: string, hostId: string) => {
     const host = ws?.hosts.find((h) => h.id === hostId);
     if (!host) return;
     setSessions((list) => {
       const same = list.filter((s) => s.hostId === hostId && s.kind === "files").length;
-      return list.map((s) => (s.id === id ? { ...s, hostId, title: same ? `${host.label} (${same + 1})` : host.label, status: "connecting" } : s));
+      return list.map((s) => {
+        if (s.id !== id || !s.layout) return s;
+        const layout = mapPane(s.layout, pane, (p) => ({ ...p, hostId }));
+        return s.hostId === null ? { ...s, layout, hostId, title: same ? `${host.label} (${same + 1})` : host.label, status: "connecting" } : { ...s, layout };
+      });
     });
   };
 
@@ -615,12 +619,14 @@ export default function App() {
 
   /** Where a split waits for the host to open in it. */
   const [splitPick, setSplitPick] = useState<{ tab: string; pane: string; dir: SplitDir } | null>(null);
-  const splitPane = (tab: string, pane: string, dir: SplitDir, hostId?: string) => {
+  /** Opens a terminal (or with `files`, a file browser) beside or below the pane: to its host, or to `hostId`. */
+  const splitPane = (tab: string, pane: string, dir: SplitDir, hostId?: string, files = false) => {
     const s = sessionsRef.current.find((x) => x.id === tab);
     if (!s?.layout || panesOf(s.layout).length >= MAX_PANES) return;
     const from = panesOf(s.layout).find((p) => p.id === pane);
-    if (!from) return;
-    const add = { id: uid("p"), hostId: hostId ?? from.hostId };
+    const to = hostId ?? from?.hostId;
+    if (!to) return;
+    const add = { id: uid("p"), hostId: to, ...(files ? { kind: "files" as const } : {}) };
     patchSession(tab, (x) => ({ layout: insert(x.layout!, pane, dir === "row" ? "right" : "bottom", { pane: add }), focused: add.id }));
   };
   const closePane = (tab: string, pane: string) => {
@@ -649,7 +655,8 @@ export default function App() {
     const id = uid("s");
     const at = list.indexOf(s);
     const focus = s.focused === pane ? panesOf(rest)[0]!.id : s.focused;
-    setSessions([...list.slice(0, at), { ...s, layout: rest, focused: focus }, { id, hostId: p.hostId, kind: "terminal", title: host?.label ?? s.title, status: "connected", layout: moved, focused: pane }, ...list.slice(at + 1)]);
+    const kind = p.kind === "files" ? "files" : "terminal";
+    setSessions([...list.slice(0, at), { ...s, layout: rest, focused: focus }, { id, hostId: p.hostId, kind, title: host?.label ?? tr().app.sftp, status: kind === "files" ? "connecting" : "connected", layout: moved, focused: pane }, ...list.slice(at + 1)]);
     setActiveId(id);
   };
   /** The terminal tab `from` put into the tab `to`, on `side` of its pane `pane`. */
@@ -672,7 +679,7 @@ export default function App() {
       return [...rest.slice(0, at), s, ...rest.slice(at)];
     });
 
-  /** A tab being dragged: to a new place in the row, or (a terminal) into a pane of the tab in front. */
+  /** A tab being dragged: to a new place in the row, or into a pane of the tab in front. */
   const [tabDrag, setTabDrag] = useState<{ id: string; drop: { pane: string; side: Side; rect: { left: number; top: number; width: number; height: number } } | null } | null>(null);
   const draggedTab = useRef(false);
   const startTabDrag = (id: string, e: React.MouseEvent) => {
@@ -751,18 +758,34 @@ export default function App() {
     const at = sessions.findIndex((s) => s.id === id);
     const t = tr().app.tabs;
     const s = sessions[at]!;
+    const m = tr().terminal.menu;
     const pane = s.layout && s.focused;
-    const split = s.layout && pane && panesOf(s.layout).length < MAX_PANES
+    const all = s.layout ? panesOf(s.layout) : [];
+    const hasHost = !!all.find((p) => p.id === pane)?.hostId;
+    const split: MenuItem[] = pane && all.length < MAX_PANES
       ? [
-          { label: tr().terminal.menu.splitRight, icon: Columns2, hint: keysOf("splitRight"), onSelect: () => splitPane(id, pane, "row") },
-          { label: tr().terminal.menu.splitDown, icon: Rows2, hint: keysOf("splitDown"), onSelect: () => splitPane(id, pane, "col") },
-          { label: tr().terminal.menu.splitRightWith, icon: Columns2, onSelect: () => setSplitPick({ tab: id, pane, dir: "row" }) },
-          { label: tr().terminal.menu.splitDownWith, icon: Rows2, onSelect: () => setSplitPick({ tab: id, pane, dir: "col" }) },
+          ...(hasHost
+            ? [
+                { label: m.splitRight, icon: Columns2, hint: keysOf("splitRight"), onSelect: () => splitPane(id, pane, "row") },
+                { label: m.splitDown, icon: Rows2, hint: keysOf("splitDown"), onSelect: () => splitPane(id, pane, "col") },
+              ]
+            : []),
+          { label: m.splitRightWith, icon: Columns2, onSelect: () => setSplitPick({ tab: id, pane, dir: "row" }) },
+          { label: m.splitDownWith, icon: Rows2, onSelect: () => setSplitPick({ tab: id, pane, dir: "col" }) },
+          ...(hasHost
+            ? [
+                { label: m.sftpRight, icon: FolderOpen, hint: keysOf("splitSftp"), onSelect: () => splitPane(id, pane, "row", undefined, true) },
+                { label: m.sftpDown, icon: FolderOpen, onSelect: () => splitPane(id, pane, "col", undefined, true) },
+              ]
+            : []),
         ]
       : [];
+    // In a split tab the pane with focus closes on its own.
+    const closeOne: MenuItem[] = pane && all.length > 1 ? [{ label: m.closePane, icon: X, hint: activeId === id ? keysOf("closeTab") : undefined, sepBefore: split.length > 0, onSelect: () => closePane(id, pane) }] : [];
     return [
       ...split,
-      { label: t.close, hint: activeId === id ? keysOf("closeTab") : undefined, sepBefore: split.length > 0, onSelect: () => closeSession(id) },
+      ...closeOne,
+      { label: t.close, hint: activeId === id && !closeOne.length ? keysOf("closeTab") : undefined, sepBefore: split.length > 0 && !closeOne.length, onSelect: () => closeSession(id) },
       ...(sessions.length > 1 ? [{ label: t.closeOthers, onSelect: () => closeSessions((i) => i !== at, id) }] : []),
       ...(at > 0 ? [{ label: t.closeLeft, onSelect: () => closeSessions((i) => i < at, id) }] : []),
       ...(at < sessions.length - 1 ? [{ label: t.closeRight, onSelect: () => closeSessions((i) => i > at, id) }] : []),
@@ -870,7 +893,7 @@ export default function App() {
                     }}
                   >
                     <span className={`session-dot ${s.status}`} />
-                    {s.kind === "files" && <FolderOpen size={13} className="tab-kind" />}
+                    {(s.layout ? panesOf(s.layout).every((p) => p.kind === "files") : s.kind === "files") && <FolderOpen size={13} className="tab-kind" />}
                     {s.agent && <Bot size={13} className="tab-kind" />}
                     <span className="tab-label">{s.title}</span>
                     <button
@@ -900,8 +923,7 @@ export default function App() {
                 {section === "settings" && <SettingsView />}
               </div>
               {sessions.map((s) => {
-                const host = ws!.hosts.find((h) => h.id === s.hostId) ?? null;
-                if (s.kind === "terminal" && s.layout && s.focused) {
+                if (s.layout && s.focused) {
                   return (
                     <div key={s.id} data-view={s.id} className={`view ${activeId === s.id ? "" : "hidden"}`}>
                       <TerminalTab
@@ -913,20 +935,16 @@ export default function App() {
                         onLayout={(fn) => patchSession(s.id, (x) => ({ layout: fn(x.layout!) }))}
                         onFocus={(pane) => patchSession(s.id, () => ({ focused: pane }))}
                         onStatus={(st) => setStatus(s.id, st)}
-                        onSplit={(pane, dir, other) => (other ? setSplitPick({ tab: s.id, pane, dir }) : splitPane(s.id, pane, dir))}
+                        onSplit={(pane, dir, how) => (how === "other" ? setSplitPick({ tab: s.id, pane, dir }) : splitPane(s.id, pane, dir, undefined, how === "files"))}
                         onClosePane={(pane) => closePane(s.id, pane)}
                         onMoveFocus={(pane, side) => moveFocus(s.id, pane, side)}
                         onDetach={(pane) => detachPane(s.id, pane)}
+                        onPickHost={(pane, hostId) => pickHost(s.id, pane, hostId)}
                       />
                     </div>
                   );
                 }
-                if (!host && !(s.kind === "files" && s.hostId === null)) return null;
-                return (
-                  <div key={s.id} data-view={s.id} className={`view ${activeId === s.id ? "" : "hidden"}`}>
-                    <FilesView host={host} active={activeId === s.id} onStatus={(st) => setStatus(s.id, st)} onClose={() => closeSession(s.id)} onPickHost={(hostId) => pickHost(s.id, hostId)} />
-                  </div>
-                );
+                return null;
               })}
               {tabDrag?.drop && <div className="pane-drop" style={tabDrag.drop.rect} />}
             </div>

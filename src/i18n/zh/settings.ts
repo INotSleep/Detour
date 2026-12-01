@@ -77,6 +77,7 @@ const zh: typeof en = {
       find: "查找",
       splitRight: "向右拆分",
       splitDown: "向下拆分",
+      splitSftp: "在右侧打开 SFTP",
       focusLeft: "左侧窗格",
       focusRight: "右侧窗格",
       focusUp: "上方窗格",

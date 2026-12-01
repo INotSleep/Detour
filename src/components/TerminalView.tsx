@@ -3,7 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
-import { AppWindow, ChevronDown, ChevronUp, ClipboardPaste, Columns2, Copy, Rows2, Search, ShieldAlert, ShieldQuestion, X } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronUp, ClipboardPaste, Columns2, Copy, FolderOpen, Rows2, Search, ShieldAlert, ShieldQuestion, X } from "lucide-react";
 import type { Host } from "../lib/types";
 import { terminalColors } from "../lib/themes";
 import { runFakeSession, type SessionSecret, type SessionStatus } from "../lib/fakeShell";
@@ -18,6 +18,8 @@ import { tr, useT } from "../i18n";
 import { Button, IconButton } from "./ui";
 
 export type { SplitDir };
+/** What a split opens: a terminal to the same host, to one chosen, or a file browser of the same host. */
+export type SplitWith = "same" | "other" | "files";
 
 interface Props {
   host: Host;
@@ -29,12 +31,14 @@ interface Props {
   onExit: () => void;
   /** The pane this terminal is, for showing its session again when the pane moves. */
   paneId?: string;
-  /** Splits the pane, opening another session beside or below: to this host, or to one chosen (`other`). */
-  onSplit?: (dir: SplitDir, other: boolean) => void;
+  /** Splits the pane, opening another session beside or below. */
+  onSplit?: (dir: SplitDir, how: SplitWith) => void;
   /** Focus goes to the pane on that side. */
   onMoveFocus?: (side: Side) => void;
   /** Takes the pane out into a tab of its own. */
   onDetach?: () => void;
+  /** Closes this pane of a split, the others staying. */
+  onClosePane?: () => void;
   /** Keys typed here go to this pane. */
   onFocus?: () => void;
 }
@@ -48,7 +52,7 @@ const SEARCH_COLORS = {
   activeMatchColorOverviewRuler: "#e5a54b",
 };
 
-export function TerminalView({ host, paneId, active, initialCommand, attach, onStatus, onExit, onSplit, onMoveFocus, onDetach, onFocus }: Props) {
+export function TerminalView({ host, paneId, active, initialCommand, attach, onStatus, onExit, onSplit, onMoveFocus, onDetach, onClosePane, onFocus }: Props) {
   const { settings, themes, ws, update, toast, applyTeamView } = useStore();
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -114,8 +118,9 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
       if (hit(e, "paste") || (ssh && plain && shortcutKey(e) === "v")) return take(() => void paste());
       if (hit(e, "find")) return take(() => setSearching(true));
       const split = cb.current.onSplit;
-      if (split && hit(e, "splitRight")) return take(() => split("row", false));
-      if (split && hit(e, "splitDown")) return take(() => split("col", false));
+      if (split && hit(e, "splitRight")) return take(() => split("row", "same"));
+      if (split && hit(e, "splitDown")) return take(() => split("col", "same"));
+      if (split && hit(e, "splitSftp")) return take(() => split("row", "files"));
       const focus = cb.current.onMoveFocus;
       if (focus) {
         for (const [id, side] of [["focusLeft", "left"], ["focusRight", "right"], ["focusUp", "top"], ["focusDown", "bottom"]] as const) {
@@ -272,8 +277,9 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
           onCopy={() => void copySelection()}
           onPaste={() => void paste()}
           onSearch={() => setSearching(true)}
-          onSplit={(dir, other) => onSplit?.(dir, other)}
+          onSplit={(dir, how) => onSplit?.(dir, how)}
           onDetach={onDetach}
+          onClosePane={onClosePane}
         />
       )}
       {question && <HostKeyCard host={ws.hosts.find((h) => h.id === question.via) ?? host} question={question} />}
@@ -342,6 +348,7 @@ function TerminalMenu({
   onSearch,
   onSplit,
   onDetach,
+  onClosePane,
 }: {
   at: { x: number; y: number };
   canCopy: boolean;
@@ -352,8 +359,9 @@ function TerminalMenu({
   onCopy: () => void;
   onPaste: () => void;
   onSearch: () => void;
-  onSplit: (dir: SplitDir, other: boolean) => void;
+  onSplit: (dir: SplitDir, how: SplitWith) => void;
   onDetach?: () => void;
+  onClosePane?: () => void;
 }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -394,18 +402,17 @@ function TerminalMenu({
       {canSplit && (
         <>
           <div className="menu-sep" />
-          {item(t.terminal.menu.splitRight, Columns2, keysOf("splitRight"), () => onSplit("row", false))}
-          {item(t.terminal.menu.splitDown, Rows2, keysOf("splitDown"), () => onSplit("col", false))}
-          {item(t.terminal.menu.splitRightWith, Columns2, "", () => onSplit("row", true))}
-          {item(t.terminal.menu.splitDownWith, Rows2, "", () => onSplit("col", true))}
+          {item(t.terminal.menu.splitRight, Columns2, keysOf("splitRight"), () => onSplit("row", "same"))}
+          {item(t.terminal.menu.splitDown, Rows2, keysOf("splitDown"), () => onSplit("col", "same"))}
+          {item(t.terminal.menu.splitRightWith, Columns2, "", () => onSplit("row", "other"))}
+          {item(t.terminal.menu.splitDownWith, Rows2, "", () => onSplit("col", "other"))}
+          {item(t.terminal.menu.sftpRight, FolderOpen, keysOf("splitSftp"), () => onSplit("row", "files"))}
+          {item(t.terminal.menu.sftpDown, FolderOpen, "", () => onSplit("col", "files"))}
         </>
       )}
-      {onDetach && (
-        <>
-          <div className="menu-sep" />
-          {item(t.terminal.menu.toTab, AppWindow, "", onDetach)}
-        </>
-      )}
+      {(onDetach || onClosePane) && <div className="menu-sep" />}
+      {onDetach && item(t.terminal.menu.toTab, AppWindow, "", onDetach)}
+      {onClosePane && item(t.terminal.menu.closePane, X, keysOf("closeTab"), onClosePane)}
     </div>
   );
 }

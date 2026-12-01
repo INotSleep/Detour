@@ -305,8 +305,8 @@ export function LocalPane({ dir, onDir, refreshKey, target, onUpload, onDragRows
         {loading && <Loader2 size={14} className="spin muted" />}
         <IconButton icon={RotateCw} label={t.files.bar.refresh} onClick={() => void go(here, cursor)} />
         {here && <IconButton icon={FolderPlus} label={t.files.bar.newFolder} onClick={() => setCreating(true)} />}
-        <Button size="sm" variant="primary" icon={Upload} disabled={!canUpload} title={target ? t.files.local.uploadTo(target) : undefined} onClick={() => upload(picked)}>
-          {t.files.local.upload}
+        <Button size="sm" variant="primary" icon={Upload} disabled={!canUpload} title={target ? t.files.local.uploadTo(target) : t.files.local.upload} onClick={() => upload(picked)}>
+          <span className="btn-label">{t.files.local.upload}</span>
         </Button>
         {onHide && <IconButton icon={PanelLeftClose} label={t.files.local.hide} onClick={onHide} />}
       </div>

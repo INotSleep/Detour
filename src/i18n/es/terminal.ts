@@ -22,6 +22,9 @@ const es: typeof en = {
     splitRightWith: "Dividir a la derecha con…",
     splitDownWith: "Dividir hacia abajo con…",
     toTab: "Mover a una pestaña nueva",
+    sftpRight: "SFTP a la derecha",
+    sftpDown: "SFTP abajo",
+    closePane: "Cerrar panel",
   },
   hostKey: {
     label: "Clave del host",

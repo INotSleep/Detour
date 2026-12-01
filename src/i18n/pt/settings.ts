@@ -77,6 +77,7 @@ const pt: typeof en = {
       find: "Localizar",
       splitRight: "Dividir à direita",
       splitDown: "Dividir abaixo",
+      splitSftp: "SFTP à direita",
       focusLeft: "Painel à esquerda",
       focusRight: "Painel à direita",
       focusUp: "Painel acima",

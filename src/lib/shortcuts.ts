@@ -22,6 +22,7 @@ export const ACTIONS = {
   find: { area: "terminal", keys: "Mod+Shift+F" },
   splitRight: { area: "terminal", keys: "Mod+Shift+D" },
   splitDown: { area: "terminal", keys: "Mod+Shift+E" },
+  splitSftp: { area: "terminal", keys: "Mod+Shift+S" },
   focusLeft: { area: "terminal", keys: "Alt+Left" },
   focusRight: { area: "terminal", keys: "Alt+Right" },
   focusUp: { area: "terminal", keys: "Alt+Up" },

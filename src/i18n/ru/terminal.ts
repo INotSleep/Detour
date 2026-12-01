@@ -22,6 +22,9 @@ const ru: typeof en = {
     splitRightWith: "Разделить вправо с…",
     splitDownWith: "Разделить вниз с…",
     toTab: "Вынести в новую вкладку",
+    sftpRight: "SFTP справа",
+    sftpDown: "SFTP снизу",
+    closePane: "Закрыть панель",
   },
   hostKey: {
     label: "Ключ хоста",

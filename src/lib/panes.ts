@@ -8,7 +8,10 @@ export type Side = "left" | "right" | "top" | "bottom";
 
 export interface Pane {
   id: string;
-  hostId: string;
+  /** Null for a file browser whose host is not chosen yet. */
+  hostId: string | null;
+  /** A file browser instead of a terminal. */
+  kind?: "files";
   command?: string;
   /** A session the core already holds, shown instead of opening one. */
   attach?: string;
@@ -179,6 +182,8 @@ export const movingPanes = new Set<string>();
 /** The layout `l` ready to be shown elsewhere: each pane shows the session it had. */
 export function carried(l: Layout): Layout {
   if (isPane(l)) {
+    // A file browser opens its folders again where it goes.
+    if (l.pane.kind === "files") return l;
     movingPanes.add(l.pane.id);
     const attach = paneSession.get(l.pane.id) ?? l.pane.attach;
     return { pane: { ...l.pane, attach, command: attach ? undefined : l.pane.command } };

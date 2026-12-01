@@ -22,6 +22,9 @@ const de: typeof en = {
     splitRightWith: "Rechts teilen mit…",
     splitDownWith: "Unten teilen mit…",
     toTab: "In neuen Tab verschieben",
+    sftpRight: "SFTP rechts",
+    sftpDown: "SFTP unten",
+    closePane: "Bereich schließen",
   },
   hostKey: {
     label: "Host-Schlüssel",

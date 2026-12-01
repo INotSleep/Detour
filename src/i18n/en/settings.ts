@@ -76,6 +76,7 @@ const en = {
       find: "Find",
       splitRight: "Split right",
       splitDown: "Split down",
+      splitSftp: "SFTP on the right",
       focusLeft: "Pane on the left",
       focusRight: "Pane on the right",
       focusUp: "Pane above",

@@ -17,6 +17,8 @@ import { EditorChooser, openIn } from "./Editors";
 interface Props {
   /** Null until a host is chosen for a new SFTP tab. */
   host: Host | null;
+  /** In a pane of a split tab, where this computer's side is hidden unless shown. */
+  inPane?: boolean;
   active: boolean;
   onStatus: (s: SessionStatus) => void;
   onClose: () => void;
@@ -443,9 +445,19 @@ function useSplit() {
 }
 
 const LOCAL_HIDDEN = "detour.files.localHidden";
+const LOCAL_HIDDEN_PANE = "detour.files.localHiddenPane";
 
-/** An SFTP tab: this computer on the left, the server on the right (or which host to open). */
-export function FilesView({ host, active, onStatus, onClose, onPickHost }: Props) {
+function savedHidden(key: string, fallback: boolean) {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+/** An SFTP tab or pane: this computer on the left, the server on the right (or which host to open). */
+export function FilesView({ host, inPane = false, active, onStatus, onClose, onPickHost }: Props) {
   const [localDir, setLocalDir] = useState<string | null>(null);
   const [localRefresh, setLocalRefresh] = useState(0);
   const [remoteDir, setRemoteDir] = useState<string | null>(null);
@@ -454,18 +466,14 @@ export function FilesView({ host, active, onStatus, onClose, onPickHost }: Props
   const t = useT().files;
   const drag = usePaneDrag((to) => (to === "remote" ? (target ? t.local.uploadTo(target) : null) : localDir ? t.downloadTo(localDir) : null));
   const split = useSplit();
-  // This computer's side can be hidden when only the server matters; remembered on this device.
-  const [localHidden, setLocalHidden] = useState(() => {
-    try {
-      return localStorage.getItem(LOCAL_HIDDEN) === "1";
-    } catch {
-      return false;
-    }
-  });
+  // This computer's side can be hidden when only the server matters; remembered on this device,
+  // apart for a pane of a split, which is narrow and shows only the server unless asked.
+  const [hiddenIn, setHiddenIn] = useState(() => ({ tab: savedHidden(LOCAL_HIDDEN, false), pane: savedHidden(LOCAL_HIDDEN_PANE, true) }));
+  const localHidden = inPane ? hiddenIn.pane : hiddenIn.tab;
   const hideLocal = (on: boolean) => {
-    setLocalHidden(on);
+    setHiddenIn((h) => (inPane ? { ...h, pane: on } : { ...h, tab: on }));
     try {
-      localStorage.setItem(LOCAL_HIDDEN, on ? "1" : "0");
+      localStorage.setItem(inPane ? LOCAL_HIDDEN_PANE : LOCAL_HIDDEN, on ? "1" : "0");
     } catch {
       /* private mode: for this run */
     }
@@ -1053,8 +1061,8 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
         <IconButton icon={RotateCw} label={t.files.bar.refresh} onClick={() => void refresh()} />
         <IconButton icon={SquareTerminal} label={t.files.bar.terminalHere} onClick={() => openTerminal(host.id, cdTo(path))} />
         <IconButton icon={FolderPlus} label={t.files.bar.newFolder} onClick={() => setCreating(true)} />
-        <Button size="sm" variant="primary" icon={Download} disabled={picked.length === 0} title={localDir ? t.files.downloadTo(localDir) : undefined} onClick={() => void download(picked)}>
-          {t.files.download}
+        <Button size="sm" variant="primary" icon={Download} disabled={picked.length === 0} title={localDir ? t.files.downloadTo(localDir) : t.files.download} onClick={() => void download(picked)}>
+          <span className="btn-label">{t.files.download}</span>
         </Button>
       </div>
 

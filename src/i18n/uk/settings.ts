@@ -77,6 +77,7 @@ const uk: typeof en = {
       find: "Знайти",
       splitRight: "Розділити праворуч",
       splitDown: "Розділити донизу",
+      splitSftp: "SFTP праворуч",
       focusLeft: "Панель ліворуч",
       focusRight: "Панель праворуч",
       focusUp: "Панель вище",

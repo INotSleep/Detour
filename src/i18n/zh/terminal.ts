@@ -22,6 +22,9 @@ const zh: typeof en = {
     splitRightWith: "向右拆分并打开…",
     splitDownWith: "向下拆分并打开…",
     toTab: "移到新标签页",
+    sftpRight: "在右侧打开 SFTP",
+    sftpDown: "在下方打开 SFTP",
+    closePane: "关闭窗格",
   },
   hostKey: {
     label: "主机密钥",

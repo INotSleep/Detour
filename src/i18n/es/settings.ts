@@ -77,6 +77,7 @@ const es: typeof en = {
       find: "Buscar",
       splitRight: "Dividir a la derecha",
       splitDown: "Dividir hacia abajo",
+      splitSftp: "SFTP a la derecha",
       focusLeft: "Panel de la izquierda",
       focusRight: "Panel de la derecha",
       focusUp: "Panel de arriba",

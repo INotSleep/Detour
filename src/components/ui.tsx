@@ -373,7 +373,7 @@ export function ContextMenu({ at, items, onClose }: { at: { x: number; y: number
   }, [onClose]);
 
   return createPortal(
-    <div ref={menu} className="menu" role="menu" style={pos ? { top: pos.top, left: pos.left } : { visibility: "hidden", top: 0, left: 0 }} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={menu} className="menu context-menu" role="menu" style={pos ? { top: pos.top, left: pos.left } : { visibility: "hidden", top: 0, left: 0 }} onContextMenu={(e) => e.preventDefault()}>
       {items.map((it) => (
         <Fragment key={it.label}>
           {it.sepBefore && <div className="menu-sep" />}

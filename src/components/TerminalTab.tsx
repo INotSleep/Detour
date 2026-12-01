@@ -1,9 +1,14 @@
 import { useEffect, useReducer, useRef } from "react";
+import { FolderOpen, X } from "lucide-react";
 import type { SessionStatus } from "../lib/fakeShell";
 import { useStore } from "../lib/store";
+import { hit, keysOf } from "../lib/shortcuts";
 import { MAX_PANES, panes as panesOf, place, resize, sharesAt, type Layout, type Side, type SplitDir } from "../lib/panes";
-import { TerminalView } from "./TerminalView";
+import { useT } from "../i18n";
+import { TerminalView, type SplitWith } from "./TerminalView";
+import { FilesView } from "./FilesView";
 import { AgentRuns } from "./Agents";
+import { IconButton } from "./ui";
 
 interface Props {
   layout: Layout;
@@ -16,30 +21,36 @@ interface Props {
   onFocus: (paneId: string) => void;
   /** The status of the pane with focus. */
   onStatus: (s: SessionStatus) => void;
-  onSplit: (paneId: string, dir: SplitDir, otherHost: boolean) => void;
+  onSplit: (paneId: string, dir: SplitDir, how: SplitWith) => void;
   onClosePane: (paneId: string) => void;
   onMoveFocus: (paneId: string, side: Side) => void;
   /** Takes the pane out into a tab of its own. */
   onDetach: (paneId: string) => void;
+  /** A file browser waiting for a host opens this one. */
+  onPickHost: (paneId: string, hostId: string) => void;
 }
 
-/** A terminal tab: one session, or several split any way, each pane to its own host. */
-export function TerminalTab({ layout, focused, active, agent, agentSession, onLayout, onFocus, onStatus, onSplit, onClosePane, onMoveFocus, onDetach }: Props) {
+const FOCUS_KEYS = [["focusLeft", "left"], ["focusRight", "right"], ["focusUp", "top"], ["focusDown", "bottom"]] as const;
+
+/** A tab: one terminal or file browser, or several split any way, each pane to its own host. */
+export function TerminalTab({ layout, focused, active, agent, agentSession, onLayout, onFocus, onStatus, onSplit, onClosePane, onMoveFocus, onDetach, onPickHost }: Props) {
   const { ws } = useStore();
+  const t = useT();
   const statuses = useRef(new Map<string, SessionStatus>());
   // Pane labels show each pane's status: drawn again when one changes.
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const box = useRef<HTMLDivElement>(null);
   const { panes, dividers } = place(layout);
   const many = panes.length > 1;
-  // With panes on different hosts each says where it is connected.
-  const labelled = new Set(panes.map((p) => p.pane.hostId)).size > 1;
+  // In a split each pane says where it is connected and can be closed on its own.
+  const labelled = many;
+  const canSplit = panes.length < MAX_PANES;
 
   const report = () => onStatus(statuses.current.get(focused) ?? "connecting");
   useEffect(report, [focused]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A pane whose host was deleted goes.
-  const gone = panes.filter((p) => !ws.hosts.some((h) => h.id === p.pane.hostId)).map((p) => p.pane.id);
+  const gone = panes.filter((p) => p.pane.hostId !== null && !ws.hosts.some((h) => h.id === p.pane.hostId)).map((p) => p.pane.id);
   useEffect(() => {
     for (const id of gone) onClosePane(id);
   }, [gone.join()]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -71,39 +82,79 @@ export function TerminalTab({ layout, focused, active, agent, agentSession, onLa
     <>
       <div className="term-panes" ref={box} data-tab-panes>
         {panes.map(({ pane: p, rect }) => {
-          const host = ws.hosts.find((h) => h.id === p.hostId);
-          if (!host) return null;
+          const host = p.hostId === null ? null : ws.hosts.find((h) => h.id === p.hostId);
+          const files = p.kind === "files";
+          if (host === undefined || (!files && !host)) return null;
+          const status = (s: SessionStatus) => {
+            statuses.current.set(p.id, s);
+            if (p.id === focused) report();
+            if (labelled) redraw();
+          };
+          // A file browser has no terminal to catch the keys of a split: they are caught here.
+          const filesKey = (e: React.KeyboardEvent) => {
+            if ((e.target as HTMLElement).closest("input, textarea")) return;
+            const take = (run: () => void) => {
+              e.preventDefault();
+              e.stopPropagation();
+              run();
+            };
+            if (canSplit && host && hit(e.nativeEvent, "splitRight")) return take(() => onSplit(p.id, "row", "same"));
+            if (canSplit && host && hit(e.nativeEvent, "splitDown")) return take(() => onSplit(p.id, "col", "same"));
+            if (canSplit && host && hit(e.nativeEvent, "splitSftp")) return take(() => onSplit(p.id, "row", "files"));
+            for (const [id, side] of FOCUS_KEYS) if (hit(e.nativeEvent, id)) return take(() => onMoveFocus(p.id, side));
+          };
           return (
             <div
               key={p.id}
-              className={`term-pane ${many && focused === p.id ? "focused" : ""} ${labelled ? "labelled" : ""}`}
+              className={`term-pane ${files ? "files-in-pane" : ""} ${many && focused === p.id ? "focused" : ""} ${labelled ? "labelled" : ""}`}
               data-pane={p.id}
               style={{ left: pct(rect.x), top: pct(rect.y), width: pct(rect.w), height: pct(rect.h) }}
+              onMouseDownCapture={files ? () => focused !== p.id && onFocus(p.id) : undefined}
+              onFocusCapture={files ? () => focused !== p.id && onFocus(p.id) : undefined}
+              onKeyDown={files ? filesKey : undefined}
             >
               {labelled && (
-                <div className="term-pane-host">
+                <div className="term-pane-host" onMouseDown={() => focused !== p.id && onFocus(p.id)}>
                   <span className={`session-dot ${statuses.current.get(p.id) ?? "connecting"}`} />
-                  <span className="ellipsis">{host.label}</span>
+                  {files && <FolderOpen size={12} />}
+                  <span className="ellipsis grow">{host?.label ?? t.app.sftp}</span>
+                  <IconButton
+                    icon={X}
+                    size={12}
+                    className="term-pane-close"
+                    label={focused === p.id && active ? `${t.terminal.menu.closePane} · ${keysOf("closeTab")}` : t.terminal.menu.closePane}
+                    tipSide="left"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={() => onClosePane(p.id)}
+                  />
                 </div>
               )}
               <div className="term-pane-body">
-                <TerminalView
-                  host={host}
-                  paneId={p.id}
-                  active={active && focused === p.id}
-                  initialCommand={p.command}
-                  attach={p.attach}
-                  onStatus={(s) => {
-                    statuses.current.set(p.id, s);
-                    if (p.id === focused) report();
-                    if (labelled) redraw();
-                  }}
-                  onExit={() => onClosePane(p.id)}
-                  onSplit={panes.length < MAX_PANES ? (d, other) => onSplit(p.id, d, other) : undefined}
-                  onMoveFocus={(side) => onMoveFocus(p.id, side)}
-                  onDetach={many ? () => onDetach(p.id) : undefined}
-                  onFocus={() => focused !== p.id && onFocus(p.id)}
-                />
+                {files ? (
+                  <FilesView
+                    host={host}
+                    inPane={many}
+                    active={active && focused === p.id}
+                    onStatus={status}
+                    onClose={() => onClosePane(p.id)}
+                    onPickHost={(hostId) => onPickHost(p.id, hostId)}
+                  />
+                ) : (
+                  <TerminalView
+                    host={host!}
+                    paneId={p.id}
+                    active={active && focused === p.id}
+                    initialCommand={p.command}
+                    attach={p.attach}
+                    onStatus={status}
+                    onExit={() => onClosePane(p.id)}
+                    onSplit={canSplit ? (d, how) => onSplit(p.id, d, how) : undefined}
+                    onMoveFocus={(side) => onMoveFocus(p.id, side)}
+                    onDetach={many ? () => onDetach(p.id) : undefined}
+                    onClosePane={many ? () => onClosePane(p.id) : undefined}
+                    onFocus={() => focused !== p.id && onFocus(p.id)}
+                  />
+                )}
               </div>
             </div>
           );
