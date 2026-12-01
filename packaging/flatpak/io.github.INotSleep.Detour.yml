@@ -1,0 +1,80 @@
+# Detour for Flathub, built from source without network: the crates and npm packages come from
+# cargo-sources.json and node-sources.json (made from Cargo.lock and package-lock.json, see README.md).
+id: io.github.INotSleep.Detour
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node24
+command: detour-desktop
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # SSH, SFTP, tunnels, sync with Git hosts and cloud drives.
+  - --share=network
+  # Keys of the system's ssh-agent (SSH_AUTH_SOCK).
+  - --socket=ssh-auth
+  # The SFTP view's side for this computer, ~/.ssh/config and keys to import, the config to export,
+  # files to upload and the place downloads go; the AI clients' configs Detour adds itself to and
+  # the `detour` command it puts in ~/.local/bin.
+  - --filesystem=home
+  # USB drives and other disks, for the same side of the SFTP view.
+  - --filesystem=/media
+  - --filesystem=/run/media
+  # The tray icon (StatusNotifierItem): the window hides there while sessions or tunnels run.
+  - --talk-name=org.kde.StatusNotifierWatcher
+
+modules:
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+
+  - name: detour
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node24/bin
+      env:
+        CARGO_HOME: /run/build/detour/cargo
+        CARGO_NET_OFFLINE: 'true'
+        XDG_CACHE_HOME: /run/build/detour/flatpak-node/cache
+        npm_config_cache: /run/build/detour/flatpak-node/npm-cache
+        npm_config_offline: 'true'
+        # The app ID the window has (Wayland app_id, GApplication): the one this package has.
+        TAURI_CONFIG: '{"identifier":"io.github.INotSleep.Detour"}'
+    build-commands:
+      - npm ci --offline --ignore-scripts
+      - npm run build
+      # The window, with its pages built in (Tauri's custom-protocol), and the command line.
+      - cargo --offline build --release --locked -p detour-desktop --features tauri/custom-protocol
+      - cargo --offline build --release --locked -p detour-cli
+      - install -Dm755 target/release/detour-desktop -t /app/bin
+      - install -Dm755 target/release/detour -t /app/bin
+      - install -Dm644 packaging/flatpak/io.github.INotSleep.Detour.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/io.github.INotSleep.Detour.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 src-tauri/icons/32x32.png /app/share/icons/hicolor/32x32/apps/io.github.INotSleep.Detour.png
+      - install -Dm644 src-tauri/icons/64x64.png /app/share/icons/hicolor/64x64/apps/io.github.INotSleep.Detour.png
+      - install -Dm644 src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/io.github.INotSleep.Detour.png
+      - install -Dm644 src-tauri/icons/128x128@2x.png /app/share/icons/hicolor/256x256/apps/io.github.INotSleep.Detour.png
+      - install -Dm644 src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.INotSleep.Detour.png
+    sources:
+      # source:begin (flathub.py puts the release's tag here for Flathub)
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - node_modules
+          - dist
+          - android
+          - ios
+          - promo
+          - packaging/flatpak/build
+          - packaging/flatpak/repo
+          - packaging/flatpak/.flatpak-builder
+          - packaging/flatpak/shared-modules
+          - src-tauri/binaries
+      # source:end
+      - cargo-sources.json
+      - node-sources.json

@@ -688,6 +688,8 @@ async function demoTransfer(transfer: string, total: number, onProgress: OnProgr
 /* ---------- api ---------- */
 
 const real = isTauri();
+/** Installed from Flathub (the window says so before the page loads): Flathub updates it, and the sandbox can't start other programs. */
+const flatpak = real && (window as { __DETOUR_FLATPAK__?: boolean }).__DETOUR_FLATPAK__ === true;
 
 /* Demo agents: an access given ahead, and the AI clients of a typical computer. */
 let demoTokens: AgentToken[] = [
@@ -712,6 +714,8 @@ const demoClients: McpClient[] = [
 export const api = {
   /** True inside the Tauri window. */
   real,
+  /** In Flathub's sandbox: no built-in updates, no other programs to open files in. */
+  flatpak,
 
   /** Does this vault live in detour-core (as opposed to demo data)? */
   usesCore(_vaultId: string) {

@@ -26,7 +26,12 @@ fn name(id: &str) -> io::Result<Name<'static>> {
 fn name(id: &str) -> io::Result<Name<'static>> {
     use interprocess::local_socket::GenericFilePath;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let mut base = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    // In a Flatpak sandbox the runtime folder is each sandbox's own; this one is shared by all of
+    // the app's sandboxes (a second window, `flatpak run --command=detour`), so they find one core.
+    if let Some(id) = std::env::var_os("FLATPAK_ID").filter(|id| !id.is_empty()) {
+        base = base.join("app").join(id);
+    }
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let dir = base.join(format!("detour-{uid}"));

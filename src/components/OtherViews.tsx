@@ -176,6 +176,7 @@ export function SettingsView() {
         </div>
       </section>
 
+      {!api.flatpak && (
       <section className="settings-group">
         <h3 className="section-title">{t.files}</h3>
         <div className="setting">
@@ -183,6 +184,7 @@ export function SettingsView() {
           <EditorSetting />
         </div>
       </section>
+      )}
 
       <ShortcutsSetting />
 
@@ -235,7 +237,7 @@ export function SettingsView() {
             <Button size="sm" onClick={() => void api.logTail(0).then((l) => api.openLocal(l.dir)).catch((e) => toast({ text: errorText(e), tone: "error" }))}>{t.openLog}</Button>
           </div>
         )}
-        {api.real && (
+        {api.real && !api.flatpak && (
           <>
             <div className="setting">
               <span>{t.updates}</span>

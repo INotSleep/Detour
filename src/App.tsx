@@ -331,7 +331,7 @@ export default function App() {
 
   // Look for a new version a little after start.
   useEffect(() => {
-    if (!api.real || phase !== "ready" || !settings.autoUpdate) return;
+    if (!api.real || api.flatpak || phase !== "ready" || !settings.autoUpdate) return;
     const timer = setTimeout(() => void checkUpdate(true), 8000);
     return () => clearTimeout(timer);
     // Once per unlock.

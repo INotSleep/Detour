@@ -57,7 +57,13 @@ pub struct Dirs {
 impl Dirs {
     pub fn of_user() -> Option<Self> {
         let d = directories::BaseDirs::new()?;
-        Some(Self { home: d.home_dir().to_path_buf(), config: d.config_dir().to_path_buf() })
+        let home = d.home_dir().to_path_buf();
+        // In a Flatpak sandbox XDG_CONFIG_HOME is the app's own folder; the clients' configs are the computer's.
+        if std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty()) {
+            let config = std::env::var_os("HOST_XDG_CONFIG_HOME").filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+            return Some(Self { home, config });
+        }
+        Some(Self { home, config: d.config_dir().to_path_buf() })
     }
 }
 

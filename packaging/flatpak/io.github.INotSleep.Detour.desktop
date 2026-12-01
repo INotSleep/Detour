@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Application
+Name=Detour
+GenericName=SSH Client
+GenericName[de]=SSH-Client
+GenericName[es]=Cliente SSH
+GenericName[pt]=Cliente SSH
+GenericName[ru]=SSH-клиент
+GenericName[uk]=SSH-клієнт
+GenericName[zh_CN]=SSH 客户端
+Comment=Serverless SSH client for teams
+Comment[de]=SSH-Client für Teams, ohne Server dazwischen
+Comment[es]=Cliente SSH para equipos, sin servidor en medio
+Comment[pt]=Cliente SSH para equipes, sem servidor no meio
+Comment[ru]=SSH-клиент для команд без сервера посередине
+Comment[uk]=SSH-клієнт для команд без сервера посередині
+Comment[zh_CN]=面向团队的 SSH 客户端，无需中间服务器
+Exec=detour-desktop
+Icon=io.github.INotSleep.Detour
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=ssh;sftp;terminal;tunnel;mcp;
+Keywords[ru]=ssh;sftp;терминал;туннель;mcp;
+StartupNotify=true

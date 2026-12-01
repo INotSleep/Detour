@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.INotSleep.Detour</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+
+  <name>Detour</name>
+  <summary>Serverless SSH client for teams</summary>
+  <developer id="io.github.inotsleep">
+    <name>INotSleep</name>
+  </developer>
+
+  <description>
+    <p>
+      Detour is an SSH client with a terminal, SFTP and tunnels. Hosts, keys and passwords are
+      shared with your team through a Git repository or a folder you already have, encrypted end
+      to end and signed on every change. There is no Detour server and no account.
+    </p>
+    <ul>
+      <li>Terminal with tabs, split panes, search and themes</li>
+      <li>SFTP: files and whole folders with progress, permissions and a terminal in the current folder</li>
+      <li>Local, remote and SOCKS port forwarding</li>
+      <li>Jump hosts and proxies: SOCKS5, HTTP, WireGuard and VLESS, only for Detour</li>
+      <li>Import from ~/.ssh/config with its keys and known_hosts, and from other SSH clients</li>
+      <li>Your vault syncs between your devices, including the iPhone and Android apps</li>
+      <li>Teams: access per host, key and snippet, per person, enforced by encryption</li>
+      <li>AI agents work on your servers over MCP only where and for as long as you allow, without seeing a password or key</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.INotSleep.Detour.desktop</launchable>
+  <provides>
+    <binary>detour</binary>
+    <binary>detour-desktop</binary>
+  </provides>
+
+  <url type="homepage">https://detourssh.com</url>
+  <url type="bugtracker">https://github.com/INotSleep/Detour/issues</url>
+  <url type="vcs-browser">https://github.com/INotSleep/Detour</url>
+  <url type="help">https://inotsleep.com/projects/detour/wiki</url>
+  <url type="donation">https://ko-fi.com/inotsleep</url>
+  <url type="contact">https://github.com/INotSleep/Detour/discussions</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/INotSleep/Detour/main/packaging/flatpak/screenshots/1-hosts.png</image>
+      <caption>Hosts in groups, and one of them open</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/INotSleep/Detour/main/packaging/flatpak/screenshots/2-files.png</image>
+      <caption>Files on a server over SFTP</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/INotSleep/Detour/main/packaging/flatpak/screenshots/3-tunnels.png</image>
+      <caption>Port forwarding</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/INotSleep/Detour/main/packaging/flatpak/screenshots/4-access.png</image>
+      <caption>A team's access per host and person</caption>
+    </screenshot>
+  </screenshots>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#c9d0ff</color>
+    <color type="primary" scheme_preference="dark">#2a3170</color>
+  </branding>
+
+  <content_rating type="oars-1.1"/>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">900</display_length>
+  </requires>
+
+  <keywords>
+    <keyword>SSH</keyword>
+    <keyword>SFTP</keyword>
+    <keyword>Terminal</keyword>
+    <keyword>Tunnel</keyword>
+    <keyword>MCP</keyword>
+  </keywords>
+
+  <releases>
+    <release version="0.6.0" date="2026-11-27"/>
+    <release version="0.5.0" date="2026-11-17"/>
+    <release version="0.4.0" date="2026-11-11"/>
+  </releases>
+</component>

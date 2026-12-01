@@ -4,3 +4,9 @@ dist/
 .DS_Store
 /target/
 src-tauri/target/
+
+# Flatpak builds (packaging/flatpak/README.md)
+packaging/flatpak/build/
+packaging/flatpak/repo/
+packaging/flatpak/.flatpak-builder/
+packaging/flatpak/shared-modules/

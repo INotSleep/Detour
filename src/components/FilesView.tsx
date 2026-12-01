@@ -931,7 +931,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     return [
       ...(e.kind === "dir" ? [{ label: t.files.menu.open, icon: FolderOpen, onSelect: () => void enter(e) }] : []),
       ...(isFile ? [{ label: settings.editor ? `${t.files.menu.edit} · ${settings.editor.name}` : t.files.menu.edit, icon: FilePen, onSelect: () => void edit(e, settings.editor) }] : []),
-      ...(isFile ? [{ label: t.files.menu.editIn, icon: AppWindow, onSelect: () => setChoosing(e) }] : []),
+      ...(isFile && !api.flatpak ? [{ label: t.files.menu.editIn, icon: AppWindow, onSelect: () => setChoosing(e) }] : []),
       { label: localDir ? t.files.downloadTo(lastPart(localDir)) : t.files.download, icon: Download, onSelect: () => void download([e]) },
       { label: t.files.menu.copyPath, icon: Copy, onSelect: () => void copyPath(e) },
       ...(e.kind === "dir" ? [{ label: t.files.bar.terminalHere, icon: SquareTerminal, onSelect: () => openTerminal(host.id, cdTo(join(path, e.name))) }] : []),

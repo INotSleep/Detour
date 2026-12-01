@@ -18,6 +18,12 @@ use tauri::{Emitter, Manager, State};
 
 mod webview;
 
+/// Installed from Flathub: the app runs in its sandbox, Flathub updates it, and the
+/// programs and config files of the computer around it are out of reach.
+fn flatpak_id() -> Option<String> {
+    std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty())
+}
+
 /// The connection to the core, made on first use and again after the core went away.
 struct Core {
     data_dir: PathBuf,
@@ -231,6 +237,10 @@ struct Editor {
 /// Editors installed here, the common ones in their usual places.
 #[tauri::command]
 fn editors() -> Vec<Editor> {
+    // A sandbox can't start the computer's programs: files open through the system's chooser.
+    if flatpak_id().is_some() {
+        return Vec::new();
+    }
     let mut found: Vec<(&str, std::path::PathBuf)> = Vec::new();
     #[cfg(windows)]
     {
@@ -287,6 +297,9 @@ fn editors() -> Vec<Editor> {
 /// Opens a file on this computer in a given program.
 #[tauri::command]
 fn open_with(path: String, program: String) -> Result<()> {
+    if flatpak_id().is_some() {
+        return Err(Error::Forbidden);
+    }
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = std::process::Command::new("open");
@@ -303,7 +316,13 @@ fn open_with(path: String, program: String) -> Result<()> {
 fn edit_copy_path(name: String) -> Result<String> {
     let safe: String = name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join("detour-edit").join(format!("{stamp:x}"));
+    // A sandbox's temp folder is its own: the app that edits the copy (outside) gets it from the
+    // app's cache folder, which the computer sees at the same path.
+    let base = match flatpak_id() {
+        Some(_) => std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir),
+        None => std::env::temp_dir(),
+    };
+    let dir = base.join("detour-edit").join(format!("{stamp:x}"));
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join(safe).display().to_string())
 }
@@ -348,10 +367,18 @@ fn cli_beside() -> Option<PathBuf> {
     cli.is_file().then_some(cli)
 }
 
-fn mcp_server(core: &Core, cli: PathBuf) -> detour_core::mcp_clients::Server {
+/// The MCP server as AI clients start it: the command line beside the app, or from Flathub
+/// `flatpak run --command=detour <app id> mcp` (the sandbox's paths mean nothing outside it).
+/// None without the command line.
+fn mcp_server(core: &Core) -> Option<detour_core::mcp_clients::Server> {
     // A vault folder of its own goes with it: the client won't have $DETOUR_DATA_DIR.
     let own = (core.data_dir != detour_core::store::Store::default_dir()).then_some(core.data_dir.as_path());
-    detour_core::mcp_clients::Server::new(cli, own)
+    if let Some(id) = flatpak_id() {
+        let mut server = detour_core::mcp_clients::Server::new("flatpak".into(), own);
+        server.args.splice(0..0, ["run".to_string(), "--command=detour".into(), id]);
+        return Some(server);
+    }
+    cli_beside().map(|cli| detour_core::mcp_clients::Server::new(cli, own))
 }
 
 fn home_dirs() -> Result<detour_core::mcp_clients::Dirs> {
@@ -361,8 +388,8 @@ fn home_dirs() -> Result<detour_core::mcp_clients::Dirs> {
 /// The AI clients on this computer and whether they have Detour; none without the command line.
 #[tauri::command]
 async fn mcp_clients(core: State<'_, Arc<Core>>) -> Result<Vec<detour_core::mcp_clients::ClientState>> {
-    let Some(cli) = cli_beside() else { return Ok(Vec::new()) };
-    let (server, dirs) = (mcp_server(&core, cli), home_dirs()?);
+    let Some(server) = mcp_server(&core) else { return Ok(Vec::new()) };
+    let dirs = home_dirs()?;
     tauri::async_runtime::spawn_blocking(move || detour_core::mcp_clients::clients(&dirs, &server).into_iter().filter(|c| c.installed).collect())
         .await
         .map_err(|e| Error::Internal { message: e.to_string() })
@@ -371,8 +398,8 @@ async fn mcp_clients(core: State<'_, Arc<Core>>) -> Result<Vec<detour_core::mcp_
 /// Adds Detour to an AI client, or takes it out.
 #[tauri::command]
 async fn mcp_client_set(core: State<'_, Arc<Core>>, id: String, on: bool) -> Result<()> {
-    let cli = cli_beside().ok_or_else(|| Error::NotFound { what: "detour".into() })?;
-    let (server, dirs) = (mcp_server(&core, cli), home_dirs()?);
+    let server = mcp_server(&core).ok_or_else(|| Error::NotFound { what: "detour".into() })?;
+    let dirs = home_dirs()?;
     tauri::async_runtime::spawn_blocking(move || if on { detour_core::mcp_clients::add(&dirs, &id, &server, true) } else { detour_core::mcp_clients::remove(&dirs, &id, true).map(|_| ()) })
         .await
         .map_err(|e| Error::Internal { message: e.to_string() })?
@@ -381,20 +408,30 @@ async fn mcp_client_set(core: State<'_, Arc<Core>>, id: String, on: bool) -> Res
 /// Puts an agent's token (its access made ahead) into an AI client's config of the MCP server.
 #[tauri::command]
 async fn mcp_client_token(core: State<'_, Arc<Core>>, id: String, token: String) -> Result<()> {
-    let cli = cli_beside().ok_or_else(|| Error::NotFound { what: "detour".into() })?;
-    let (server, dirs) = (mcp_server(&core, cli), home_dirs()?);
+    let server = mcp_server(&core).ok_or_else(|| Error::NotFound { what: "detour".into() })?;
+    let dirs = home_dirs()?;
     tauri::async_runtime::spawn_blocking(move || detour_core::mcp_clients::add_token(&dirs, &id, &server, true, &token))
         .await
         .map_err(|e| Error::Internal { message: e.to_string() })?
 }
 
-/* ---------- the command line on the PATH (macOS) ---------- */
+/* ---------- the command line on the PATH (macOS, Flathub) ---------- */
 
 /// Where macOS gets `detour` from: the app bundle holds it, a link here puts it on the PATH.
 #[cfg(target_os = "macos")]
 const CLI_LINK: &str = "/usr/local/bin/detour";
 
-/// Whether `detour` can be put on the PATH from here (macOS: installers elsewhere do it), and is.
+/// From Flathub `detour` is a script in ~/.local/bin that runs the command line in the app's sandbox.
+fn cli_wrapper(id: &str) -> Option<(PathBuf, String)> {
+    let home = detour_core::mcp_clients::Dirs::of_user()?.home;
+    let text = format!("#!/bin/sh
+# Detour's command line, from its Flatpak (put here by the app).
+exec flatpak run --command=detour {id} \"$@\"
+");
+    Some((home.join(".local").join("bin").join("detour"), text))
+}
+
+/// Whether `detour` can be put on the PATH from here (macOS, Flathub: installers elsewhere do it), and is.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CliStatus {
@@ -404,6 +441,9 @@ struct CliStatus {
 
 #[tauri::command]
 fn cli_status() -> CliStatus {
+    if let Some((path, text)) = flatpak_id().and_then(|id| cli_wrapper(&id)) {
+        return CliStatus { can_install: true, installed: std::fs::read_to_string(path).is_ok_and(|t| t == text) };
+    }
     #[cfg(target_os = "macos")]
     if let Some(cli) = cli_beside() {
         let installed = std::fs::canonicalize(CLI_LINK).ok() == std::fs::canonicalize(&cli).ok();
@@ -415,6 +455,23 @@ fn cli_status() -> CliStatus {
 /// Links `detour` into /usr/local/bin, asking for the administrator password as macOS does.
 #[tauri::command]
 async fn cli_install() -> Result<()> {
+    if let Some(id) = flatpak_id() {
+        let (path, text) = cli_wrapper(&id).ok_or_else(|| Error::NotFound { what: "home directory".into() })?;
+        // Another `detour` there is the person's own: it stays.
+        if std::fs::read_to_string(&path).is_ok_and(|t| t != text) || (path.exists() && std::fs::read_to_string(&path).is_err()) {
+            return Err(Error::Io { message: format!("{}: {}", path.display(), std::io::Error::from(std::io::ErrorKind::AlreadyExists)) });
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     {
         let cli = cli_beside().ok_or_else(|| Error::NotFound { what: "detour".into() })?;
@@ -500,6 +557,11 @@ fn window_show<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
 /// The tray icon, when this system has a tray; the menu comes from the window (`tray_set`).
 fn tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
     let mut b = TrayIconBuilder::with_id(TRAY).tooltip("Detour").show_menu_on_left_click(false);
+    // The tray (outside the sandbox) reads the icon from a file: one in a folder it sees too.
+    #[cfg(target_os = "linux")]
+    if let (Some(id), Some(run)) = (flatpak_id(), std::env::var_os("XDG_RUNTIME_DIR")) {
+        b = b.temp_dir_path(PathBuf::from(run).join("app").join(id).join("tray-icon"));
+    }
     if let Some(icon) = app.default_window_icon() {
         b = b.icon(icon.clone());
     }
@@ -582,10 +644,19 @@ pub fn run() {
     // Started again, Detour comes forward instead of opening a second window. A vault folder
     // of its own (tests, a portable copy) is another Detour and may run beside it.
     if std::env::var_os("DETOUR_DATA_DIR").is_none() {
-        app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)));
+        let mut single = tauri_plugin_single_instance::Builder::new().callback(|app, _, _| show_window(app));
+        // On Linux the first Detour is found on D-Bus; a sandbox may own only names under its app ID.
+        if let Some(id) = flatpak_id() {
+            single = single.dbus_id(id);
+        }
+        app = app.plugin(single.build());
     }
     // The updater reads its key and address from tauri.conf.json, which test builds don't have.
-    builder(app.plugin(tauri_plugin_updater::Builder::new().build()), data_dir())
+    // From Flathub, Flathub updates the app.
+    if flatpak_id().is_none() {
+        app = app.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder(app, data_dir())
         .manage(TrayOnly(AtomicBool::new(tray_only)))
         .manage(webview::Failure::from_env())
         .setup(move |app| {
@@ -600,6 +671,10 @@ pub fn run() {
             let mut window = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
             if std::env::var_os("DETOUR_DATA_DIR").is_some() {
                 window = window.data_directory(data_dir().join("webview"));
+            }
+            // The UI leaves out what a sandbox can't do (updates, other programs), see `api.flatpak`.
+            if flatpak_id().is_some() {
+                window = window.initialization_script("window.__DETOUR_FLATPAK__ = true;");
             }
             webview::watch(&window.build()?);
             // No tray on this system (some Linux desktops): the window just closes, as before.
