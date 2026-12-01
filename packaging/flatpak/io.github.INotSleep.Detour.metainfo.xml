@@ -84,6 +84,16 @@
   </keywords>
 
   <releases>
+    <release version="0.6.1" date="2026-12-02">
+      <description>
+        <ul>
+          <li>Split tabs hold file browsers too: SFTP beside or below a terminal</li>
+          <li>The window says when the core that runs is another version, and restarts it</li>
+          <li>The Claude extension says when it needs updating</li>
+          <li>First release on Flathub</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-11-27"/>
     <release version="0.5.0" date="2026-11-17"/>
     <release version="0.4.0" date="2026-11-11"/>
