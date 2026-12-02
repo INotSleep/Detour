@@ -3,7 +3,7 @@
   "name": "io.github.INotSleep/detour",
   "title": "Detour",
   "description": "Work on your SSH servers without seeing passwords or keys: you approve each host and right.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "websiteUrl": "https://inotsleep.com/projects/detour/wiki/command-line/agents",
   "repository": {
     "url": "https://github.com/INotSleep/Detour",
@@ -12,9 +12,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/INotSleep/Detour/releases/download/v0.6.0/detour-0.6.0.mcpb",
-      "version": "0.6.0",
-      "fileSha256": "75998f65fabb84a08a518533dcd6957b5407fc344df47157a0af5bf17463096e",
+      "identifier": "https://github.com/INotSleep/Detour/releases/download/v0.6.1/detour-0.6.1.mcpb",
+      "version": "0.6.1",
+      "fileSha256": "eabe977b7b7cc61e7398bfb996be6e39bd67e55c66b264a6eccc5c1c8c868d50",
       "transport": {
         "type": "stdio"
       }
