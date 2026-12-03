@@ -225,6 +225,24 @@ impl Draft {
     fn is_empty(&self) -> bool {
         self.team.is_empty() && self.records.is_empty() && self.drops.is_empty()
     }
+
+    /// Adds another draft's record changes and drops (not team changes).
+    fn merge(&mut self, other: Draft) {
+        for (rid, s, ops) in other.records {
+            for op in ops {
+                self.rec(&rid, s, op);
+            }
+        }
+        for (id, (to, keys)) in other.drops {
+            let slot = &mut self.drops.entry(id).or_insert_with(|| (to, Vec::new())).1;
+            for k in keys {
+                if !slot.contains(&k) {
+                    slot.push(k);
+                }
+            }
+        }
+        self.new_keys.extend(other.new_keys);
+    }
 }
 
 impl TeamVault {
@@ -263,8 +281,10 @@ impl TeamVault {
         let mut v = Self { folder, meta, device: device.to_string(), me: me.clone(), state: State::default(), drops: DropCache::new(), verifier: Default::default(), replayed: None, known: BTreeMap::new() };
         let key = log::new_key();
         let mut d = Draft { new_team_key: Some(key), ..Default::default() };
-        d.team.push(TeamOp::Epoch { epoch: 1, kid: log::key_id(&key), holders: members.iter().map(|m| m.id.clone()).collect() });
-        d.team.push(TeamOp::Genesis { name: name.to_string(), members: members.clone() });
+        let proof = Some(log::slot_proof(&v.meta.id, &state::team_place(), 1, &key));
+        d.team.push(TeamOp::Epoch { epoch: 1, kid: log::key_id(&key), holders: members.iter().map(|m| m.id.clone()).collect(), proof });
+        // The creator signs what this vault is, so the storage can't pass one kind off as the other.
+        d.team.push(TeamOp::Genesis { name: name.to_string(), members: members.clone(), personal: Some(personal) });
         for m in &members {
             d.give(m, [key]);
         }
@@ -294,6 +314,11 @@ impl TeamVault {
         let mut v = Self { folder, meta, device: device.to_string(), me: me.clone(), state: State::default(), drops, verifier, replayed: None, known };
         v.reload()?;
         Ok(v)
+    }
+
+    /// One person's synced vault rather than a team, as its creator signed it.
+    pub fn is_personal(&self) -> bool {
+        self.meta.personal
     }
 
     pub fn id(&self) -> &str {
@@ -356,11 +381,28 @@ impl TeamVault {
         if !self.folder.exists() {
             return Err(Error::Unavailable { path: self.folder.path().display().to_string() });
         }
+        let personal = self.meta.personal;
+        let not_this = move || if personal { Error::NotASyncVault } else { Error::NotATeamVault };
+        // `vault.json` is not signed: it must stay what it was when the vault was opened.
+        match self.folder.read_meta()? {
+            Some(m) if m.root != self.meta.root => return Err(Error::RootChanged),
+            Some(m) if m.id == self.meta.id && m.personal == self.meta.personal => {}
+            Some(_) => return Err(not_this()),
+            None => return Err(Error::Unavailable { path: self.folder.path().display().to_string() }),
+        }
         let root = PublicIdentity::parse(&self.meta.root)?.key_id();
-        let verified = state::verify_all(self.folder.scan()?, &self.known, &mut self.verifier);
+        let now = crate::model::now_ms().max(0) as u64;
+        let verified = state::verify_all(self.folder.scan()?, &self.known, &mut self.verifier, &self.meta.id, &root, now);
         let before = self.replayed.take();
         let prev = before.as_ref().map(|r| (std::mem::take(&mut self.state), r));
         let (state, replayed) = state::replay_from(prev, &verified, &root, &self.me, &mut self.drops);
+        // What the vault is comes from its creator's signed first entry. A team can't be read
+        // before being added; one person's own vault always can.
+        match state.personal {
+            Some(p) if p != self.meta.personal => return Err(not_this()),
+            None if self.meta.personal => return Err(not_this()),
+            _ => {}
+        }
         self.state = state;
         self.replayed = Some(replayed);
         // Never forget a head: a storage showing less later is a rollback.
@@ -399,33 +441,38 @@ impl TeamVault {
 
     /* ---------- writing ---------- */
 
-    fn key_of(&self, kid: &str) -> Result<Key> {
-        self.state.keys.get(kid).copied().ok_or_else(denied)
-    }
+    /* Keys are only ever used, or handed to anyone, for the place they were announced for
+    (`State::team_key`, `State::record_key`): a key id named somewhere else gets nothing. */
 
     fn team_key(&self) -> Result<Key> {
-        self.key_of(&self.state.epoch.as_ref().ok_or(Error::Locked)?.kid)
+        self.state.team_key(self.state.epoch.as_ref().ok_or(Error::Locked)?).ok_or_else(denied)
     }
 
     fn section_key(&self, rid: &str, s: Section) -> Result<Key> {
         let g = self.state.records.get(rid).and_then(|r| r.gens.get(&s)).ok_or_else(denied)?;
-        self.key_of(&g.kid)
+        self.state.record_key(rid, s, g).ok_or_else(denied)
+    }
+
+    /// The current key of a section is announced but this member can't use it: it isn't theirs,
+    /// or another place names the same key id. Whoever may rotate it does.
+    fn section_unusable(&self, rid: &str, s: Section) -> bool {
+        self.state.records.get(rid).and_then(|r| r.gens.get(&s)).is_some() && self.section_key(rid, s).is_err()
     }
 
     /// Every key of a record this member holds, for sections up to `level`.
     fn record_keys_up_to(&self, rid: &str, level: Level) -> Vec<Key> {
         let Some(r) = self.state.records.get(rid) else { return vec![] };
-        r.history.iter().filter(|(s, _)| level >= s.level()).flat_map(|(_, kids)| kids.iter().filter_map(|k| self.state.keys.get(k).copied())).collect()
+        r.history.iter().filter(|(s, _)| level >= s.level()).flat_map(|(s, gens)| gens.iter().filter_map(|g| self.state.record_key(rid, *s, g))).collect()
     }
 
     /// Holds the current key of every section up to `level`: a grant hands them over.
     fn holds_current(&self, rid: &str, level: Level) -> bool {
         let Some(r) = self.state.records.get(rid) else { return false };
-        r.gens.iter().filter(|(s, _)| level >= s.level()).all(|(_, g)| self.state.keys.contains_key(&g.kid))
+        r.gens.iter().filter(|(s, _)| level >= s.level()).all(|(s, g)| self.state.record_key(rid, *s, g).is_some())
     }
 
     fn team_keys(&self) -> Vec<Key> {
-        self.state.epoch_history.iter().filter_map(|k| self.state.keys.get(k).copied()).collect()
+        self.state.epoch_history.iter().filter_map(|g| self.state.team_key(g)).collect()
     }
 
     /// Encrypts, signs and writes one entry, then re-reads the vault.
@@ -487,10 +534,11 @@ impl TeamVault {
 
         let levels: Vec<(Member, Level)> = self.state.members.values().map(|m| (m.clone(), if m.id == me { Level::Edit } else { Self::default_level(m, coll) })).collect();
         let holders = |min: Level| levels.iter().filter(|(_, l)| *l >= min).map(|(m, _)| m.id.clone()).collect::<Vec<_>>();
+        let proof = |s: Section, k: &Key| Some(log::slot_proof(&self.meta.id, &state::record_place(rid, s), 1, k));
         d.rec(rid, Section::Meta, RecordOp::Set { coll, fields: meta_fields });
-        d.rec(rid, Section::Meta, RecordOp::Rotate { section: Section::Meta, generation: 1, kid: log::key_id(&km), holders: holders(Level::View) });
+        d.rec(rid, Section::Meta, RecordOp::Rotate { section: Section::Meta, generation: 1, kid: log::key_id(&km), holders: holders(Level::View), proof: proof(Section::Meta, &km) });
         if coll.has_secret() {
-            d.rec(rid, Section::Meta, RecordOp::Rotate { section: Section::Secret, generation: 1, kid: log::key_id(&ks), holders: holders(Level::Secret) });
+            d.rec(rid, Section::Meta, RecordOp::Rotate { section: Section::Secret, generation: 1, kid: log::key_id(&ks), holders: holders(Level::Secret), proof: proof(Section::Secret, &ks) });
         }
         for (m, level) in &levels {
             if m.id != me {
@@ -888,15 +936,17 @@ impl TeamVault {
         Ok(true)
     }
 
-    /// Commits after rotating keys that people who lost access still hold.
+    /// Commits after rotating keys that people who lost access still hold, or that this member
+    /// can't use for where they are announced.
     fn write(&mut self, mut d: Draft) -> Result<()> {
         let touched: BTreeSet<(String, Section)> = d.records.iter().map(|(r, s, _)| (r.clone(), *s)).collect();
-        for (rid, s) in touched {
-            if !d.new_keys.contains_key(&(rid.clone(), s)) && self.state.section_stale(&rid, s) {
-                self.rotate(&mut d, &rid, s)?;
-            }
+        // Meta first: a secret key's announcement travels under the meta key.
+        let mut rotate: Vec<(String, Section)> = touched.iter().filter(|(r, s)| !d.new_keys.contains_key(&(r.clone(), *s)) && (self.state.section_stale(r, *s) || self.section_unusable(r, *s))).cloned().collect();
+        rotate.sort_by_key(|(_, s)| *s);
+        for (rid, s) in rotate {
+            self.rotate(&mut d, &rid, s)?;
         }
-        if !d.team.is_empty() && d.new_team_key.is_none() && self.state.team_key_stale() && self.my_role().is_some_and(Role::can_manage) {
+        if !d.team.is_empty() && d.new_team_key.is_none() && (self.state.team_key_stale() || self.team_key().is_err()) && self.my_role().is_some_and(Role::can_manage) {
             self.rotate_team(&mut d)?;
         }
         self.commit(d)
@@ -904,43 +954,53 @@ impl TeamVault {
 
     /// Starts a new key generation for a record section, handed to everyone who has that access now.
     fn rotate(&self, d: &mut Draft, rid: &str, s: Section) -> Result<()> {
-        let generation = self.state.records.get(rid).and_then(|r| r.gens.get(&s)).map_or(1, |g| g.generation + 1);
+        // The announcement travels in the meta section: under the new key when that is the one rotating.
+        if s == Section::Secret && !d.new_keys.contains_key(&(rid.to_string(), Section::Meta)) {
+            self.section_key(rid, Section::Meta)?;
+        }
+        let generation = match self.state.records.get(rid).and_then(|r| r.gens.get(&s)) {
+            Some(g) => g.generation.checked_add(1).ok_or_else(denied)?,
+            None => 1,
+        };
         let key = log::new_key();
         let holders: Vec<Member> = self.state.members.values().filter(|m| self.state.level_of(&m.id, rid) >= s.level()).cloned().collect();
         for m in &holders {
             d.give(m, [key]);
         }
         d.new_keys.insert((rid.to_string(), s), key);
-        let op = RecordOp::Rotate { section: s, generation, kid: log::key_id(&key), holders: holders.iter().map(|m| m.id.clone()).collect() };
-        // The announcement travels in the meta section: under the new key when that is the one rotating.
-        if s == Section::Secret && !d.new_keys.contains_key(&(rid.to_string(), Section::Meta)) {
-            self.section_key(rid, Section::Meta)?;
-        }
+        let proof = Some(log::slot_proof(&self.meta.id, &state::record_place(rid, s), generation, &key));
+        let op = RecordOp::Rotate { section: s, generation, kid: log::key_id(&key), holders: holders.iter().map(|m| m.id.clone()).collect(), proof };
         d.records.insert(0, (rid.to_string(), Section::Meta, vec![op]));
         Ok(())
     }
 
     fn rotate_team(&self, d: &mut Draft) -> Result<()> {
-        let epoch = self.state.epoch.as_ref().map_or(1, |g| g.generation + 1);
+        let epoch = match &self.state.epoch {
+            Some(g) => g.generation.checked_add(1).ok_or_else(denied)?,
+            None => 1,
+        };
         let key = log::new_key();
         let members: Vec<Member> = self.state.members.values().cloned().collect();
         for m in &members {
             d.give(m, [key]);
         }
         d.new_team_key = Some(key);
-        d.team.insert(0, TeamOp::Epoch { epoch, kid: log::key_id(&key), holders: members.iter().map(|m| m.id.clone()).collect() });
+        let proof = Some(log::slot_proof(&self.meta.id, &state::team_place(), epoch, &key));
+        d.team.insert(0, TeamOp::Epoch { epoch, kid: log::key_id(&key), holders: members.iter().map(|m| m.id.clone()).collect(), proof });
         Ok(())
     }
 
-    /// Housekeeping after a read: rotate keys people who lost access still hold,
-    /// hand current keys to members who missed them, acknowledge others' entries.
+    /// Housekeeping after a read: rotate keys people who lost access still hold (or that can't
+    /// be used where they are announced), hand current keys to members who missed them,
+    /// acknowledge others' entries. Each record is handled on its own, so one that can't be
+    /// done leaves the rest, the team key and the acknowledgement alone.
     /// Returns true if an entry was written.
     pub fn maintain(&mut self) -> Result<bool> {
         let me = self.my_id();
         let Some(role) = self.my_role() else { return Ok(false) };
         let mut d = Draft::default();
 
-        if role.can_manage() && self.state.team_key_stale() {
+        if role.can_manage() && (self.state.team_key_stale() || self.team_key().is_err()) {
             self.rotate_team(&mut d)?;
         } else if let Some(g) = &self.state.epoch
             && let Ok(key) = self.team_key()
@@ -951,41 +1011,72 @@ impl TeamVault {
             }
         }
 
-        for (rid, r) in &self.state.records {
-            let Some(_) = r.coll else { continue };
-            let mine = self.level(rid);
-            for (s, g) in &r.gens {
-                if mine < s.level() {
-                    continue;
-                }
-                if self.state.section_stale(rid, *s) {
-                    if mine >= Level::Edit || role.can_manage() {
-                        self.rotate(&mut d, rid, *s)?;
-                    }
-                    continue;
-                }
-                let Ok(key) = self.key_of(&g.kid) else { continue };
-                for m in self.state.members.values().filter(|m| !g.holders.contains(&m.id) && self.state.level_of(&m.id, rid) >= s.level()) {
-                    d.give(m, [key]);
-                    d.rec(rid, Section::Meta, RecordOp::Share { member: m.id.clone(), section: *s, generation: g.generation });
-                }
+        // A record this member can't do its part for now is left to the next sync or to others.
+        for rid in self.state.records.keys() {
+            let mut one = Draft::default();
+            if self.maintain_record(&mut one, rid, role).is_ok() {
+                d.merge(one);
+            }
+        }
+        let mut failed = None;
+
+        if !d.is_empty() {
+            match self.commit(d) {
+                Ok(()) => return Ok(true),
+                Err(e) => failed = Some(e),
             }
         }
 
-        if !d.is_empty() {
-            self.commit(d)?;
-            return Ok(true);
-        }
-
-        // Acknowledge what others wrote, so the storage can't drop it unnoticed.
+        // Acknowledge what others wrote, so the storage can't drop it unnoticed. The time since
+        // this device last wrote is measured against its clock: entries are never dated more than
+        // `MAX_SKEW_MS` ahead of it.
         let mine = self.state.last_at.get(&self.device).copied();
         let newer_from_others = self.state.last_at.iter().any(|(dev, at)| dev != &self.device && mine.is_none_or(|m| *at > m));
-        let quiet = mine.is_none_or(|m| Hlc::tick(Hlc::default()).ms.saturating_sub(m.ms) >= ACK_AFTER_MS);
+        let now = crate::model::now_ms().max(0) as u64;
+        let quiet = mine.is_none_or(|m| now.saturating_sub(m.ms) >= ACK_AFTER_MS);
         if newer_from_others && quiet && self.state.members.contains_key(&me) {
             self.append(Vec::new())?;
             return Ok(true);
         }
-        Ok(false)
+        failed.map_or(Ok(false), Err)
+    }
+
+    /// One record's housekeeping, added to `d` only if all of it can be written.
+    fn maintain_record(&self, d: &mut Draft, rid: &str, role: Role) -> Result<()> {
+        let Some(r) = self.state.records.get(rid).filter(|r| r.coll.is_some()) else { return Ok(()) };
+        let mine = self.level(rid);
+        if mine < Level::View {
+            return Ok(());
+        }
+        let may_rotate = mine >= Level::Edit || role.can_manage();
+        let mut sections: Vec<&Section> = r.gens.keys().collect();
+        sections.sort();
+        for s in sections {
+            if mine < s.level() {
+                continue;
+            }
+            if self.state.section_stale(rid, *s) || self.section_unusable(rid, *s) {
+                if may_rotate {
+                    self.rotate(d, rid, *s)?;
+                }
+                continue;
+            }
+            let g = &r.gens[s];
+            let key = self.section_key(rid, *s)?;
+            let missing: Vec<&Member> = self.state.members.values().filter(|m| !g.holders.contains(&m.id) && self.state.level_of(&m.id, rid) >= s.level()).collect();
+            if missing.is_empty() {
+                continue;
+            }
+            // Shares travel under the meta key.
+            if !d.new_keys.contains_key(&(rid.to_string(), Section::Meta)) {
+                self.section_key(rid, Section::Meta)?;
+            }
+            for m in missing {
+                d.give(m, [key]);
+                d.rec(rid, Section::Meta, RecordOp::Share { member: m.id.clone(), section: *s, generation: g.generation });
+            }
+        }
+        Ok(())
     }
 
     pub fn set_host_password(&mut self, host_id: &str, password: Option<String>) -> Result<()> {

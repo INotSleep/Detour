@@ -44,10 +44,24 @@ pub struct Hlc {
     pub c: u32,
 }
 
+/// How far ahead of this device's clock an entry may be dated. Later ones wait until
+/// their time comes, so nobody can push everyone's clock (and the counter) far ahead.
+pub const MAX_SKEW_MS: u64 = 60 * 60 * 1000;
+
 impl Hlc {
     pub fn tick(latest_seen: Hlc) -> Hlc {
-        let now = crate::model::now_ms().max(0) as u64;
-        if now > latest_seen.ms { Hlc { ms: now, c: 0 } } else { Hlc { ms: latest_seen.ms, c: latest_seen.c + 1 } }
+        Self::tick_at(latest_seen, crate::model::now_ms().max(0) as u64)
+    }
+
+    pub fn tick_at(latest_seen: Hlc, now: u64) -> Hlc {
+        if now > latest_seen.ms {
+            Hlc { ms: now, c: 0 }
+        } else {
+            match latest_seen.c.checked_add(1) {
+                Some(c) => Hlc { ms: latest_seen.ms, c },
+                None => Hlc { ms: latest_seen.ms.saturating_add(1), c: 0 },
+            }
+        }
     }
 }
 
@@ -111,6 +125,21 @@ pub fn key_id(key: &Key) -> String {
     B64.encode(&h.finalize()[..16])
 }
 
+/// Ties a key to the one place it is announced for: a team epoch, or a record's section and
+/// generation. Only someone holding the key can make it, so an announcement that names the key
+/// id of another place doesn't make that key usable there.
+pub fn slot_proof(vault: &str, place: &[&str], generation: u32, key: &Key) -> String {
+    let mut h = Sha256::new();
+    h.update(b"detour key slot v1");
+    for p in std::iter::once(vault).chain(place.iter().copied()) {
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p.as_bytes());
+    }
+    h.update(generation.to_le_bytes());
+    h.update(key);
+    B64.encode(&h.finalize()[..16])
+}
+
 #[derive(Serialize, Deserialize)]
 struct DropPayload {
     keys: Vec<String>,
@@ -168,6 +197,11 @@ pub fn verify(file: &[u8]) -> std::result::Result<Entry, String> {
     let ok = ed25519_dalek::Signature::from_slice(&sig).map(|s| vk.verify_strict(&body_bytes, &s).is_ok()).unwrap_or(false);
     if !ok {
         return Err("bad signature".into());
+    }
+    // An entry has exactly one encoding: the same signed body stored with other bytes would
+    // look like a second version its author signed.
+    if serde_json::to_vec(&env).ok().as_deref() != Some(file) {
+        return Err("not as written".into());
     }
     Ok(Entry { body, hash: file_hash(file) })
 }

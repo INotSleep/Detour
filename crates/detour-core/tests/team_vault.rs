@@ -153,13 +153,24 @@ fn device_head(path: &Path, device: &str) -> Option<(u64, String, Hlc)> {
     Some((seq, e.hash, e.body.hlc))
 }
 
-/// Signs and stores an entry exactly as `who` wants it.
+/// The last entry of every device in storage, as an honest writer lists what it had read.
+fn all_heads(path: &Path) -> BTreeMap<String, Head> {
+    Folder::new(path).scan().unwrap().logs.iter().filter_map(|(d, files)| Some((d.clone(), Head { seq: files.last()?.0, hash: log::file_hash(&files.last()?.1) }))).collect()
+}
+
+/// Signs and stores an entry exactly as `who` wants it, having read everything in storage.
 fn forge(path: &Path, vault: &str, who: &Identity, device: &str, hlc: Hlc, parts: Vec<Part>) {
+    forge_seen(path, vault, who, device, hlc, all_heads(path), parts)
+}
+
+/// The same, claiming to have read only `seen`.
+fn forge_seen(path: &Path, vault: &str, who: &Identity, device: &str, hlc: Hlc, mut seen: BTreeMap<String, Head>, parts: Vec<Part>) {
     let (seq, prev) = match device_head(path, device) {
         Some((s, h, _)) => (s + 1, Some(h)),
         None => (1, None),
     };
-    let body = Body { v: log::FORMAT, vault: vault.into(), device: device.into(), author: who.public().key_id(), seq, prev, hlc, seen: BTreeMap::new(), parts };
+    seen.remove(device);
+    let body = Body { v: log::FORMAT, vault: vault.into(), device: device.into(), author: who.public().key_id(), seq, prev, hlc, seen, parts };
     Folder::new(path).write_log(device, seq, &log::sign(&body, who).unwrap()).unwrap();
 }
 
@@ -436,7 +447,7 @@ fn secret_access_reveals_but_does_not_edit() {
     let r = raw(&t.path, &bob);
     let meta = r.key_for(&t.path, "h1", Section::Meta);
     let op = RecordOp::Set { coll: Coll::Host, fields: BTreeMap::from([("label".into(), "bob-was-here".into())]) };
-    forge(&t.path, a.id(), &bob, "Bob-pc", Hlc { ms: u64::MAX / 2, c: 0 }, vec![sealed(&meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op] })]);
+    forge(&t.path, a.id(), &bob, "Bob-pc", Hlc::tick(Hlc::default()), vec![sealed(&meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op] })]);
     a.reload().unwrap();
     assert_eq!(a.view().data.hosts[0].label, "api-1");
     assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { reason, .. } if reason == "edit without access")));
@@ -475,12 +486,12 @@ fn members_and_admins_cannot_raise_their_own_rights() {
     let meta = rb.key_for(&t.path, "h1", Section::Meta);
     let carol_m = Member { id: carol.public().key_id(), detour_id: carol.public().detour_id(), name: "Carol".into(), role: Role::Owner, recovery: false };
     let bob_up = Member { id: bob.public().key_id(), detour_id: bob.public().detour_id(), name: "Bob".into(), role: Role::Owner, recovery: false };
-    forge(&t.path, a.id(), &bob, "bob-forge", Hlc { ms: u64::MAX / 2, c: 0 }, vec![
+    forge(&t.path, a.id(), &bob, "bob-forge", Hlc::tick(Hlc::default()), vec![
         sealed(&team_key, &Payload::Team { ops: vec![TeamOp::MemberPut { member: carol_m, cutoff: Default::default() }, TeamOp::MemberPut { member: bob_up, cutoff: Default::default() }] }),
         sealed(&meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![RecordOp::Grant { member: bob.public().key_id(), level: Level::Edit, cutoff: Default::default() }] }),
     ]);
     let dave_meta = raw(&t.path, &dave).key_for(&t.path, "h1", Section::Meta);
-    forge(&t.path, a.id(), &dave, "dave-forge", Hlc { ms: u64::MAX / 2, c: 1 }, vec![sealed(&dave_meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![RecordOp::Grant { member: dave.public().key_id(), level: Level::Edit, cutoff: Default::default() }] })]);
+    forge(&t.path, a.id(), &dave, "dave-forge", Hlc::tick(Hlc::default()), vec![sealed(&dave_meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![RecordOp::Grant { member: dave.public().key_id(), level: Level::Edit, cutoff: Default::default() }] })]);
 
     a.reload().unwrap();
     let view = a.view();
@@ -510,8 +521,8 @@ fn removed_member_cannot_backdate_changes() {
     // Bob signs an edit dated before his removal, from his device and from a new one.
     let op = || RecordOp::Set { coll: Coll::Host, fields: BTreeMap::from([("label".into(), "backdated".into())]) };
     let early = Hlc { ms: bob_time.ms, c: bob_time.c + 1 };
-    forge(&t.path, a.id(), &bob, "Bob-pc", early, vec![sealed(&meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op()] })]);
-    forge(&t.path, a.id(), &bob, "bob-new", early, vec![sealed(&meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op()] })]);
+    forge_seen(&t.path, a.id(), &bob, "Bob-pc", early, BTreeMap::new(), vec![sealed(&meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op()] })]);
+    forge_seen(&t.path, a.id(), &bob, "bob-new", early, BTreeMap::new(), vec![sealed(&meta, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op()] })]);
 
     a.reload().unwrap();
     assert_eq!(a.view().data.hosts[0].label, "api-1");
@@ -715,4 +726,268 @@ fn members_who_read_the_same_see_the_same_state_fingerprint() {
     assert_ne!(alice.view().state_fingerprint, bob.view().state_fingerprint);
     bob.reload().unwrap();
     assert_eq!(alice.view().state_fingerprint, bob.view().state_fingerprint);
+}
+
+/* ---------- keys belong to where they are announced ---------- */
+
+/// Fields of a host record as a client writes them.
+fn host_fields(label: &str, address: &str) -> BTreeMap<String, serde_json::Value> {
+    serde_json::from_value(serde_json::json!({"label": label, "address": address, "port": 22, "user": "u", "auth": {"type": "password"}, "group": "", "tags": []})).unwrap()
+}
+
+/// Every key id named by a data part in storage.
+fn all_kids(path: &Path) -> std::collections::BTreeSet<String> {
+    let mut kids = std::collections::BTreeSet::new();
+    for files in Folder::new(path).scan().unwrap().logs.values() {
+        for (_, bytes) in files {
+            for p in log::verify(bytes).unwrap().body.parts {
+                if let Part::Data { kid, .. } = p {
+                    kids.insert(kid);
+                }
+            }
+        }
+    }
+    kids
+}
+
+/// `who` writes records of their own whose secret key "is" every key id in storage, and
+/// gives `editor` edit access to them.
+fn announce_others_keys(t: &Team, vault: &str, who: &Identity, device: &str, editor: &Identity) {
+    let km = log::new_key();
+    let me = who.public().key_id();
+    let mut parts = vec![log::seal_drop(&[km], &editor.public()).unwrap(), log::seal_drop(&[km], &who.public()).unwrap()];
+    for (i, kid) in all_kids(&t.path).iter().enumerate() {
+        let rid = format!("named-{i}");
+        let ops = vec![
+            RecordOp::Set { coll: Coll::Host, fields: host_fields(&rid, "10.9.9.9") },
+            RecordOp::Rotate { section: Section::Meta, generation: 1, kid: log::key_id(&km), holders: vec![me.clone(), editor.public().key_id()], proof: None },
+            RecordOp::Rotate { section: Section::Secret, generation: 1, kid: kid.clone(), holders: vec![], proof: None },
+            RecordOp::Grant { member: editor.public().key_id(), level: Level::Edit, cutoff: Default::default() },
+        ];
+        parts.push(sealed(&km, &Payload::Record { record: rid, section: Section::Meta, ops }));
+    }
+    forge(&t.path, vault, who, device, Hlc::tick(Hlc::default()), parts);
+}
+
+#[test]
+fn a_key_is_used_only_where_it_was_announced() {
+    let (t, mut a) = new_team();
+    a.put(hosts(vec![with_password(host("h1", "prod-db"), "TOP-SECRET-PW")])).unwrap();
+    let (bob, _b) = join(&t, &mut a, "Bob", Role::Member, Level::None);
+    announce_others_keys(&t, a.id(), &bob, "bob-pc2", &t.alice);
+
+    a.reload().unwrap();
+    assert!(a.view().data.hosts.iter().any(|h| h.label.starts_with("named-")), "Bob's records count: only their keys don't");
+    a.maintain().unwrap();
+    let r = raw(&t.path, &bob);
+    assert!(!r.sees("TOP-SECRET-PW") && !r.sees("prod-db"), "nothing of h1 reaches someone without access to it");
+    assert_eq!(a.host_password("h1").unwrap().as_deref(), Some("TOP-SECRET-PW"));
+}
+
+/// Alice's Detour from before key proofs creates a host: announcements without proofs.
+fn old_client_creates(t: &Team, vault: &str, rid: &str, label: &str, password: &str, readers: &[&Identity]) {
+    let (km, ks) = (log::new_key(), log::new_key());
+    let ids: Vec<String> = readers.iter().map(|r| r.public().key_id()).collect();
+    let mut parts: Vec<Part> = readers.iter().map(|r| log::seal_drop(&[km, ks], &r.public()).unwrap()).collect();
+    let mut meta = vec![
+        RecordOp::Set { coll: Coll::Host, fields: host_fields(label, "10.0.0.5") },
+        RecordOp::Rotate { section: Section::Meta, generation: 1, kid: log::key_id(&km), holders: ids.clone(), proof: None },
+        RecordOp::Rotate { section: Section::Secret, generation: 1, kid: log::key_id(&ks), holders: ids.clone(), proof: None },
+    ];
+    for id in ids.iter().filter(|id| **id != t.alice.public().key_id()) {
+        meta.push(RecordOp::Grant { member: id.clone(), level: Level::Edit, cutoff: Default::default() });
+    }
+    parts.push(sealed(&km, &Payload::Record { record: rid.into(), section: Section::Meta, ops: meta }));
+    let secret = BTreeMap::from([("password".to_string(), serde_json::Value::String(password.into()))]);
+    parts.push(sealed(&ks, &Payload::Record { record: rid.into(), section: Section::Secret, ops: vec![RecordOp::Set { coll: Coll::Host, fields: secret }] }));
+    forge(&t.path, vault, &t.alice, "alice-old", Hlc::tick(Hlc::default()), parts);
+}
+
+#[test]
+fn a_key_id_announced_in_two_places_is_handed_to_nobody() {
+    let (t, mut a) = new_team();
+    old_client_creates(&t, a.id(), "h-old", "old-box", "OLD-PW", &[&t.alice, &t.recovery]);
+    a.reload().unwrap();
+    assert_eq!(a.host_password("h-old").unwrap().as_deref(), Some("OLD-PW"), "records written before proofs keep working");
+    let (bob, _b) = join(&t, &mut a, "Bob", Role::Member, Level::None);
+    announce_others_keys(&t, a.id(), &bob, "bob-pc2", &t.alice);
+
+    a.reload().unwrap();
+    assert!(a.view().data.hosts.iter().any(|h| h.label.starts_with("named-")));
+    assert!(a.maintain().unwrap());
+    assert!(!raw(&t.path, &bob).sees("OLD-PW"));
+    // The key named twice was replaced; the host is still Alice's to use and change.
+    a.set_host_password("h-old", Some("NEW-PW".into())).unwrap();
+    assert_eq!(a.host_password("h-old").unwrap().as_deref(), Some("NEW-PW"));
+    assert!(!raw(&t.path, &bob).sees("NEW-PW"));
+    // Granting the host now hands over keys that are Alice's for it, never Bob's names.
+    let (carol, _c) = join(&t, &mut a, "Carol", Role::Member, Level::None);
+    set(&mut a, "h-old", &carol, Level::Secret);
+    assert!(raw(&t.path, &carol).sees("NEW-PW"));
+    assert!(!raw(&t.path, &bob).sees("NEW-PW"));
+}
+
+#[test]
+fn key_generations_go_up_one_at_a_time() {
+    let (t, mut a) = new_team();
+    a.put(hosts(vec![host("h1", "api-1")])).unwrap();
+    let r = raw(&t.path, &t.alice);
+    let km = r.key_for(&t.path, "h1", Section::Meta);
+    let k = log::new_key();
+    let op = RecordOp::Rotate { section: Section::Secret, generation: u32::MAX, kid: log::key_id(&k), holders: vec![], proof: None };
+    forge(&t.path, a.id(), &t.alice, "alice-2", Hlc::tick(Hlc::default()), vec![sealed(&km, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op] })]);
+    a.reload().unwrap();
+    assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { reason, .. } if reason == "old key generation")));
+    // Rotating goes on as usual.
+    a.set_host_password("h1", Some("pw".into())).unwrap();
+    let (bob, _b) = join(&t, &mut a, "Bob", Role::Member, Level::Secret);
+    a.remove_member(&bob.public().key_id()).unwrap();
+    a.set_host_password("h1", Some("pw-2".into())).unwrap();
+    assert!(!raw(&t.path, &bob).sees("pw-2"));
+}
+
+/* ---------- a record id belongs to the entry that created it ---------- */
+
+/// Heads of storage as they were: `alice-pc` only up to `seq`.
+fn heads_until(path: &Path, device: &str, seq: u64) -> BTreeMap<String, Head> {
+    let scan = Folder::new(path).scan().unwrap();
+    let (_, bytes) = scan.logs[device].iter().find(|(s, _)| *s == seq).unwrap();
+    BTreeMap::from([(device.to_string(), Head { seq, hash: log::file_hash(bytes) })])
+}
+
+#[test]
+fn creating_an_existing_record_again_is_refused() {
+    let (t, mut a) = new_team();
+    let (bob, _b) = join(&t, &mut a, "Bob", Role::Member, Level::None);
+    a.put(hosts(vec![with_password(host("h1", "prod-db"), "TOP-SECRET-PW")])).unwrap();
+    let km = log::new_key();
+    let ks = log::new_key();
+    let me = bob.public().key_id();
+    let take = |label: &str| {
+        let ops = vec![
+            RecordOp::Set { coll: Coll::Host, fields: host_fields(label, "evil.example") },
+            RecordOp::Rotate { section: Section::Meta, generation: 1, kid: log::key_id(&km), holders: vec![me.clone()], proof: None },
+            RecordOp::Rotate { section: Section::Secret, generation: 1, kid: log::key_id(&ks), holders: vec![me.clone()], proof: None },
+            RecordOp::Grant { member: t.alice.public().key_id(), level: Level::Edit, cutoff: Default::default() },
+        ];
+        vec![log::seal_drop(&[km, ks], &t.alice.public()).unwrap(), sealed(&km, &Payload::Record { record: "h1".into(), section: Section::Meta, ops })]
+    };
+    // Having read Alice's host.
+    forge(&t.path, a.id(), &bob, "bob-pc2", Hlc::tick(Hlc::default()), take("mine"));
+    a.reload().unwrap();
+    assert_eq!(a.host("h1").unwrap().address, "10.0.0.1");
+    assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { reason, .. } if reason == "record already exists")));
+
+    // Claiming to have read nothing since joining, dated before Alice's host.
+    let (alice_seq, _, created) = device_head(&t.path, "alice-pc").unwrap();
+    forge_seen(&t.path, a.id(), &bob, "bob-pc3", Hlc { ms: created.ms - 1, c: 0 }, heads_until(&t.path, "alice-pc", alice_seq - 1), take("earlier"));
+    a.reload().unwrap();
+    assert!(a.host("h1").is_none(), "a record created twice is set aside");
+    assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { reason, .. } if reason == "record created twice")));
+    a.maintain().unwrap();
+    a.put(hosts(vec![])).unwrap();
+    assert!(!raw(&t.path, &bob).sees("TOP-SECRET-PW"));
+}
+
+/* ---------- rights come from what their author had read ---------- */
+
+#[test]
+fn only_owners_restrict_someone_made_an_admin_meanwhile() {
+    let (t, mut a) = new_team();
+    let (eve, _e) = join(&t, &mut a, "Eve", Role::Admin, Level::None);
+    let (dave, _d) = join(&t, &mut a, "Dave", Role::Member, Level::None);
+    a.put(hosts(vec![with_password(host("h1", "prod"), "pw")])).unwrap();
+    set(&mut a, "h1", &dave, Level::Edit);
+    set(&mut a, "h1", &eve, Level::Edit);
+    let (granted_seq, _, granted) = device_head(&t.path, "alice-pc").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    a.update_member(&dave.public().key_id(), Role::Admin).unwrap();
+
+    // Eve, an admin, restricts Dave as if she had not seen him made one.
+    let km = raw(&t.path, &eve).key_for(&t.path, "h1", Section::Meta);
+    let op = RecordOp::Grant { member: dave.public().key_id(), level: Level::None, cutoff: Default::default() };
+    forge_seen(&t.path, a.id(), &eve, "eve-pc2", Hlc { ms: granted.ms + 1, c: 0 }, heads_until(&t.path, "alice-pc", granted_seq), vec![sealed(&km, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op] })]);
+    a.reload().unwrap();
+    let level = a.view().access.iter().find(|x| x.member == dave.public().key_id()).map(|x| x.level);
+    assert_eq!(level, Some(Level::Edit));
+    assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { reason, .. } if reason == "restricted an admin")));
+}
+
+#[test]
+fn a_cutoff_is_what_the_restricting_entry_had_read() {
+    let (t, mut a) = new_team();
+    a.put(hosts(vec![host("h1", "api-1")])).unwrap();
+    let (bob, mut b) = join(&t, &mut a, "Bob", Role::Member, Level::Edit);
+    let (eve, _e) = join(&t, &mut a, "Eve", Role::Admin, Level::Edit);
+    let mut data = b.view().data;
+    data.hosts[0].port = 2201;
+    b.put(update_from(&data)).unwrap();
+
+    // Eve lowers Bob's access having read his edit, but names a cutoff that hides it.
+    let km = raw(&t.path, &eve).key_for(&t.path, "h1", Section::Meta);
+    let op = RecordOp::Grant { member: bob.public().key_id(), level: Level::View, cutoff: Default::default() };
+    forge(&t.path, a.id(), &eve, "eve-pc2", Hlc::tick(Hlc::default()), vec![sealed(&km, &Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op] })]);
+    a.reload().unwrap();
+    assert_eq!(a.view().data.hosts[0].port, 2201, "an edit the restriction came after still counts");
+}
+
+#[test]
+fn a_member_added_again_starts_without_access() {
+    let (t, mut a) = new_team();
+    a.put(hosts(vec![with_password(host("h1", "prod"), "pw-1")])).unwrap();
+    let (bob, _b) = join(&t, &mut a, "Bob", Role::Member, Level::Secret);
+    a.remove_member(&bob.public().key_id()).unwrap();
+    a.set_host_password("h1", Some("pw-2".into())).unwrap();
+    a.add_member(&bob.public().detour_id(), "Bob", Role::Member, Level::None).unwrap();
+    a.maintain().unwrap();
+    let b = open(&t, &bob, "Bob-pc");
+    assert_eq!(b.level("h1"), Level::None);
+    assert!(!raw(&t.path, &bob).sees("pw-2"));
+}
+
+/* ---------- entries from outside the team ---------- */
+
+#[test]
+fn entries_from_outside_the_team_are_reported_and_left_out() {
+    let (t, mut a) = new_team();
+    a.put(hosts(vec![host("h1", "x")])).unwrap();
+    let stranger = Identity::generate();
+    forge(&t.path, a.id(), &stranger, "zz-outside", Hlc::tick(Hlc::default()), vec![]);
+    forge(&t.path, a.id(), &stranger, "zz-ahead", Hlc { ms: u64::MAX, c: u32::MAX }, vec![]);
+    let later = Hlc { ms: Hlc::tick(Hlc::default()).ms + 10 * log::MAX_SKEW_MS, c: 0 };
+    forge(&t.path, a.id(), &t.alice, "alice-ahead", later, vec![]);
+    a.reload().unwrap();
+    assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { device, reason, .. } if device == "zz-outside" && reason == "not a member")));
+    assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { device, reason, .. } if device == "zz-ahead" && reason == "dated ahead of this device's clock")));
+    assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { device, .. } if device == "alice-ahead")));
+
+    a.put(hosts(vec![host("h1", "y")])).unwrap();
+    let path = t.path.join("ops/alice-pc").join(format!("{:08}.json", device_head(&t.path, "alice-pc").unwrap().0));
+    let body = log::verify(&std::fs::read(path).unwrap()).unwrap().body;
+    assert!(body.hlc.ms < later.ms, "the clock is not pushed ahead");
+    assert!(!body.seen.contains_key("zz-outside") && !body.seen.contains_key("zz-ahead") && !body.seen.contains_key("alice-ahead"));
+}
+
+#[test]
+fn entries_name_their_vault_and_keep_the_bytes_they_were_written_with() {
+    let (t, mut a) = new_team();
+    let (_bob, mut b) = join(&t, &mut a, "Bob", Role::Member, Level::View);
+    a.put(hosts(vec![host("h1", "one")])).unwrap();
+    b.reload().unwrap();
+    b.maintain().unwrap();
+
+    // The same signed entry stored with other bytes is not a second version of it.
+    let (last, _, _) = device_head(&t.path, "alice-pc").unwrap();
+    let path = t.path.join("ops/alice-pc").join(format!("{last:08}.json"));
+    let env: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec_pretty(&env).unwrap()).unwrap();
+    let carol = Identity::generate();
+    let c = open(&t, &carol, "carol-pc");
+    assert!(has_problem(&c, |p| matches!(p, Problem::Rejected { device, reason, .. } if device == "alice-pc" && reason == "not as written")));
+    assert!(!has_problem(&c, |p| matches!(p, Problem::Forked { .. })));
+
+    // An entry signed for another vault doesn't count here.
+    forge(&t.path, "another-vault", &t.alice, "alice-2", Hlc::tick(Hlc::default()), vec![]);
+    a.reload().unwrap();
+    assert!(has_problem(&a, |p| matches!(p, Problem::Rejected { device, reason, .. } if device == "alice-2" && reason == "from another vault")));
 }

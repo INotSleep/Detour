@@ -546,7 +546,9 @@ impl Store {
         let Ok((me, device)) = self.member() else { return };
         let refs = self.state.as_ref().map(|s| s.vault.teams.clone()).unwrap_or_default();
         for r in refs {
-            match TeamVault::open_cached(&r.path, &r.root, &me, &device, self.known_heads(&r.id), self.load_cache(&r.id)) {
+            // A team is the vault it was joined as: another one put in its place is refused.
+            let opened = TeamVault::open_cached(&r.path, &r.root, &me, &device, self.known_heads(&r.id), self.load_cache(&r.id)).and_then(|t| if t.id() == r.id && !t.is_personal() { Ok(t) } else { Err(Error::NotATeamVault) });
+            match opened {
                 Ok(t) => {
                     self.team_errors.remove(&r.id);
                     self.save_cache(&r.id, &t);
@@ -1148,7 +1150,11 @@ impl Store {
 
     fn open_sync(&mut self) {
         let Some(r) = self.sync_ref() else { return };
-        let opened = self.member().and_then(|(me, device)| TeamVault::open_cached(&r.path, &r.root, &me, &device, self.known_heads(&r.id), self.load_cache(&r.id)));
+        // The synced vault is the one sync was set up with, and one person's vault, never a team.
+        let opened = self
+            .member()
+            .and_then(|(me, device)| TeamVault::open_cached(&r.path, &r.root, &me, &device, self.known_heads(&r.id), self.load_cache(&r.id)))
+            .and_then(|t| if t.id() == r.id && t.is_personal() { Ok(t) } else { Err(Error::NotASyncVault) });
         match opened {
             Ok(t) => {
                 self.save_cache(&r.id, &t);

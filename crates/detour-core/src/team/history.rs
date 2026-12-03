@@ -64,6 +64,10 @@ pub struct ChangeView {
     /// For an access change: whose and to what.
     pub member: Option<String>,
     pub level: Option<Level>,
+    /// Written but not accepted by replay (its author lacked the right, or the record was set
+    /// aside): nothing it says took effect, and its values are not shown.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rejected: bool,
 }
 
 /// An entry of the logs with what it changed that this member can read.
@@ -155,25 +159,37 @@ impl TeamVault {
     /// Every entry, in the order they apply.
     fn verified_entries(&self) -> Result<Verified> {
         let mut verifier = log::Verifier::with_trusted(self.verifier.verified().cloned());
-        Ok(state::verify_all(self.folder.scan()?, &self.known, &mut verifier))
+        let root = PublicIdentity::parse(&self.meta.root)?.key_id();
+        let now = crate::model::now_ms().max(0) as u64;
+        Ok(state::verify_all(self.folder.scan()?, &self.known, &mut verifier, &self.meta.id, &root, now))
     }
 
-    /// What an entry carries that this member can decrypt.
-    fn payloads(&self, e: &log::Entry) -> Vec<Payload> {
+    /// What an entry carries that this member can decrypt, with the index of each part.
+    fn payloads(&self, e: &log::Entry) -> Vec<(usize, Payload)> {
         e.body
             .parts
             .iter()
-            .filter_map(|p| match p {
+            .enumerate()
+            .filter_map(|(i, p)| match p {
                 Part::Data { kid, ct } => {
                     let key = self.state.keys.get(kid)?;
-                    serde_json::from_slice(&log::open_data(key, kid, ct)?).ok()
+                    Some((i, serde_json::from_slice(&log::open_data(key, kid, ct)?).ok()?))
                 }
                 Part::Drop { .. } => None,
             })
             .collect()
     }
 
-    /// Every entry that changed something this member can read, oldest first.
+    /// Did replay take this change into account? Changes it ignored (and everything about a
+    /// record set aside) are listed as rejected, and say nothing about what was there.
+    fn accepted(&self, entry: &str, part: usize, op: usize, record: Option<&str>) -> bool {
+        !self.state.rejected.contains(entry)
+            && !self.state.rejected_ops.contains(&(entry.to_string(), part, op))
+            && record.is_none_or(|r| !self.state.records.get(r).is_some_and(|r| r.contested))
+    }
+
+    /// Every entry that changed something this member can read, oldest first. Changes that
+    /// were not accepted are marked as rejected.
     pub fn log(&self) -> Result<Vec<LogEntryView>> {
         let v = self.verified_entries()?;
         let me = self.my_id();
@@ -185,12 +201,19 @@ impl TeamVault {
         for e in &v.entries {
             let b = &e.body;
             let mut changes: Vec<ChangeView> = Vec::new();
-            for p in self.payloads(e) {
+            let mut refused: Vec<ChangeView> = Vec::new();
+            for (pi, p) in self.payloads(e) {
                 match p {
                     Payload::Team { ops } => {
-                        for op in ops {
+                        for (oi, op) in ops.into_iter().enumerate() {
+                            if !self.accepted(&e.hash, pi, oi, None) {
+                                if let Some(c) = refused_team(op, &members) {
+                                    refused.push(c);
+                                }
+                                continue;
+                            }
                             let (kind, name) = match op {
-                                TeamOp::Genesis { name, members: ms } => {
+                                TeamOp::Genesis { name, members: ms, .. } => {
                                     members.extend(ms.into_iter().map(|m| (m.id, m.name)));
                                     (ChangeKind::TeamCreated, name)
                                 }
@@ -205,11 +228,17 @@ impl TeamVault {
                                 }
                                 TeamOp::Epoch { .. } | TeamOp::Share { .. } => continue,
                             };
-                            changes.push(ChangeView { kind, coll: None, record: None, name, fields: BTreeMap::new(), secrets: vec![], member: None, level: None });
+                            changes.push(ChangeView { kind, coll: None, record: None, name, fields: BTreeMap::new(), secrets: vec![], member: None, level: None, rejected: false });
                         }
                     }
                     Payload::Record { record, section, ops } => {
-                        for op in ops {
+                        for (oi, op) in ops.into_iter().enumerate() {
+                            if !self.accepted(&e.hash, pi, oi, Some(&record)) {
+                                if let Some(c) = refused_record(op, &record, &members) {
+                                    refused.push(c);
+                                }
+                                continue;
+                            }
                             match op {
                                 RecordOp::Set { coll, fields } => {
                                     if let Some(Value::String(n)) = fields.get(coll.name_field()) {
@@ -242,7 +271,7 @@ impl TeamVault {
                                 }
                                 RecordOp::Grant { member, level, .. } => {
                                     let coll = self.state.records.get(&record).and_then(|r| r.coll);
-                                    changes.push(ChangeView { kind: ChangeKind::Access, coll, record: Some(record.clone()), name: String::new(), fields: BTreeMap::new(), secrets: vec![], member: Some(members.get(&member).cloned().unwrap_or_else(|| self.state.member_name(&member))), level: Some(level) });
+                                    changes.push(ChangeView { kind: ChangeKind::Access, coll, record: Some(record.clone()), name: String::new(), fields: BTreeMap::new(), secrets: vec![], member: Some(members.get(&member).cloned().unwrap_or_else(|| self.state.member_name(&member))), level: Some(level), rejected: false });
                                 }
                                 RecordOp::Rotate { .. } | RecordOp::Share { .. } => {}
                             }
@@ -254,6 +283,12 @@ impl TeamVault {
             let created: HashSet<String> = changes.iter().filter(|c| c.kind == ChangeKind::Created).filter_map(|c| c.record.clone()).collect();
             let joined = changes.iter().any(|c| c.kind == ChangeKind::MemberAdded);
             changes.retain(|c| c.kind != ChangeKind::Access || !(joined || c.record.as_ref().is_some_and(|r| created.contains(r))));
+            // One line per record a refused entry tried to change.
+            for c in refused {
+                if c.record.is_none() || !changes.iter().any(|x| x.rejected && x.record == c.record) {
+                    changes.push(c);
+                }
+            }
             // Names as they were right after this entry.
             for c in &mut changes {
                 if let Some(r) = &c.record {
@@ -436,6 +471,31 @@ fn record_change<'a>(changes: &'a mut Vec<ChangeView>, record: &str, coll: Optio
         }
         return &mut changes[i];
     }
-    changes.push(ChangeView { kind: kind(), coll, record: Some(record.to_string()), name: String::new(), fields: BTreeMap::new(), secrets: vec![], member: None, level: None });
+    changes.push(ChangeView { kind: kind(), coll, record: Some(record.to_string()), name: String::new(), fields: BTreeMap::new(), secrets: vec![], member: None, level: None, rejected: false });
     changes.last_mut().unwrap()
+}
+
+/// A refused team change: what it tried, never taken as what is.
+fn refused_team(op: TeamOp, members: &HashMap<String, String>) -> Option<ChangeView> {
+    let (kind, name) = match op {
+        TeamOp::Rename { name } => (ChangeKind::TeamRenamed, name),
+        TeamOp::MemberPut { member, .. } => match members.get(&member.id) {
+            Some(n) => (ChangeKind::MemberChanged, n.clone()),
+            None => (ChangeKind::MemberAdded, member.name),
+        },
+        TeamOp::MemberRemove { id, .. } => (ChangeKind::MemberRemoved, members.get(&id).cloned().unwrap_or_default()),
+        TeamOp::Genesis { .. } | TeamOp::Epoch { .. } | TeamOp::Share { .. } => return None,
+    };
+    Some(ChangeView { kind, coll: None, record: None, name, fields: BTreeMap::new(), secrets: vec![], member: None, level: None, rejected: true })
+}
+
+/// A refused change of a record, named but without what it tried to set.
+fn refused_record(op: RecordOp, record: &str, members: &HashMap<String, String>) -> Option<ChangeView> {
+    let (kind, coll, member, level) = match op {
+        RecordOp::Set { coll, .. } => (ChangeKind::Changed, Some(coll), None, None),
+        RecordOp::Delete => (ChangeKind::Deleted, None, None, None),
+        RecordOp::Grant { member, level, .. } => (ChangeKind::Access, None, Some(members.get(&member).cloned().unwrap_or_default()), Some(level)),
+        RecordOp::Rotate { .. } | RecordOp::Share { .. } => return None,
+    };
+    Some(ChangeView { kind, coll, record: Some(record.to_string()), name: String::new(), fields: BTreeMap::new(), secrets: vec![], member, level, rejected: true })
 }

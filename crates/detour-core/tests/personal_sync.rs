@@ -271,3 +271,64 @@ async fn teams_follow_their_person_to_other_devices() {
     assert_eq!(left, [other_id], "left everywhere");
     assert!(std::path::Path::new(&team_dir).join("vault.json").exists(), "the team's storage is untouched");
 }
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() { copy_dir(&e.path(), &t) } else { std::fs::copy(e.path(), t).unwrap(); }
+    }
+}
+
+fn files_in(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() { out.extend(files_in(&p)) } else { out.push((p.clone(), std::fs::read(&p).unwrap())) }
+    }
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn a_team_put_in_place_of_the_synced_vault_is_refused() {
+    let (laptop, folder) = laptop_in_sync();
+    let team = temp_dir("team").join("t");
+    let recovery = Store::new_recovery_key();
+    laptop.lock().unwrap().create_team(&team.display().to_string(), "Acme", "Me", &recovery).unwrap();
+    let sync = std::path::Path::new(&folder);
+    let sync_meta: serde_json::Value = serde_json::from_slice(&std::fs::read(sync.join("vault.json")).unwrap()).unwrap();
+
+    // The storage serves the team's entries as this person's vault: with the team's id, then with the sync's.
+    for keep_team_id in [true, false] {
+        std::fs::remove_dir_all(sync).unwrap();
+        copy_dir(&team, sync);
+        let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(sync.join("vault.json")).unwrap()).unwrap();
+        meta["personal"] = true.into();
+        if !keep_team_id {
+            meta["id"] = sync_meta["id"].clone();
+        }
+        std::fs::write(sync.join("vault.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let before = files_in(sync);
+        assert!(matches!(laptop.lock().unwrap().sync_personal(), Err(Error::NotASyncVault)));
+        edit(&laptop, |u| {
+            let mut h = host("h9", "bank", Auth::Password);
+            h.new_password = Some("PERSONAL-PW".into());
+            u.hosts.retain(|h| h.id != "h9");
+            u.hosts.push(h);
+        });
+        assert!(laptop.lock().unwrap().sync_personal().is_err());
+        assert_eq!(files_in(sync), before, "nothing of this person's is written there");
+    }
+
+    // Nor is this person's own vault joined as a team.
+    let (other, mine) = laptop_in_sync();
+    let copy = temp_dir("copy").join("v");
+    copy_dir(std::path::Path::new(&mine), &copy);
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(copy.join("vault.json")).unwrap()).unwrap();
+    meta["personal"] = false.into();
+    std::fs::write(copy.join("vault.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    let root = meta["root"].as_str().unwrap().to_string();
+    assert!(matches!(other.lock().unwrap().join_team(&copy.display().to_string(), &root), Err(Error::NotATeamVault)));
+}
