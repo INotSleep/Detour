@@ -5,7 +5,7 @@
 //! patterns match is applied in order and the first value of an option wins,
 //! so `Host *` defaults at the end fill in what the host itself did not say.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use russh::keys::PublicKey;
@@ -13,6 +13,10 @@ use russh::keys::ssh_key::HashAlg;
 use serde::Serialize;
 
 use crate::model::{KnownHost, now_ms};
+
+/// Steps of matching hosts against patterns a config may take (see `read_config`): far more
+/// than a config of thousands of hosts needs, and still a fraction of a second.
+const MATCH_STEPS: u64 = 100_000_000;
 
 /// One `Host` or `Match` block: its patterns (none for `Match`, which is not followed) and options.
 struct Block {
@@ -108,27 +112,51 @@ fn expand_home(path: &str, home: &Path) -> PathBuf {
 
 /// `*` and `?` as ssh matches host patterns.
 fn glob(pattern: &str, text: &str) -> bool {
-    fn go(p: &[char], t: &[char]) -> bool {
-        match (p.first(), t.first()) {
-            (None, None) => true,
-            (Some('*'), _) => go(&p[1..], t) || (!t.is_empty() && go(p, &t[1..])),
-            (Some('?'), Some(_)) => go(&p[1..], &t[1..]),
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b) && go(&p[1..], &t[1..]),
-            _ => false,
+    glob_counted(pattern, text, &mut 0)
+}
+
+/// `glob`, adding the steps it took to `steps`. Only the last `*` is ever gone back to (an
+/// earlier one can't match more than it would through the last), so a match takes at most
+/// len(pattern) * len(text) steps, whatever the pattern.
+fn glob_counted(pattern: &str, text: &str, steps: &mut u64) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut i, mut j) = (0, 0);
+    // After the last `*`: where the pattern goes on, and where in the text it was tried from.
+    let mut star: Option<(usize, usize)> = None;
+    while j < t.len() {
+        *steps += 1;
+        match p.get(i) {
+            Some('*') => {
+                i += 1;
+                star = Some((i, j));
+            }
+            Some(&c) if c == '?' || c.eq_ignore_ascii_case(&t[j]) => {
+                i += 1;
+                j += 1;
+            }
+            _ => match star {
+                Some((si, sj)) => {
+                    i = si;
+                    j = sj + 1;
+                    star = Some((si, j));
+                }
+                None => return false,
+            },
         }
     }
-    go(&pattern.chars().collect::<Vec<_>>(), &text.chars().collect::<Vec<_>>())
+    p[i..].iter().all(|&c| c == '*')
 }
 
 /// A host matches a block when one pattern matches and no negated one does.
-fn matches(patterns: &[String], host: &str) -> bool {
+fn matches(patterns: &[String], host: &str, steps: &mut u64) -> bool {
     let mut hit = false;
     for p in patterns {
         if let Some(neg) = p.strip_prefix('!') {
-            if glob(neg, host) {
+            if glob_counted(neg, host, steps) {
                 return false;
             }
-        } else if glob(p, host) {
+        } else if glob_counted(p, host, steps) {
             hit = true;
         }
     }
@@ -184,18 +212,28 @@ pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
     let mut blocks = Vec::new();
     read_blocks(path, &ssh, home, 0, &mut blocks);
     let mut aliases: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for b in &blocks {
         for p in &b.patterns {
-            if !p.starts_with('!') && !p.contains(['*', '?']) && !aliases.contains(p) {
+            if !p.starts_with('!') && !p.contains(['*', '?']) && seen.insert(p) {
                 aliases.push(p.clone());
             }
         }
     }
+    // Every host is matched against every block: past this much work the rest of the hosts are
+    // left out, so a config made to be slow to match can't keep the import busy.
+    let mut steps = 0u64;
     aliases
         .into_iter()
-        .map(|alias| {
+        .map_while(|alias| {
+            if steps > MATCH_STEPS {
+                return None;
+            }
             let mut opts: BTreeMap<String, String> = BTreeMap::new();
-            for b in blocks.iter().filter(|b| !b.patterns.is_empty() && matches(&b.patterns, &alias)) {
+            for b in &blocks {
+                if b.patterns.is_empty() || !matches(&b.patterns, &alias, &mut steps) {
+                    continue;
+                }
                 for (k, v) in &b.options {
                     opts.entry(k.clone()).or_insert_with(|| v.clone());
                 }
@@ -212,7 +250,7 @@ pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
                 None => default_key(home),
             };
             let jumps = opts.get("proxyjump").filter(|j| !j.eq_ignore_ascii_case("none")).map(|j| j.split(',').map(|h| h.trim().trim_start_matches("ssh://").to_string()).filter(|h| !h.is_empty()).collect()).unwrap_or_default();
-            ConfigHost {
+            Some(ConfigHost {
                 port: opts.get("port").and_then(|p| p.parse().ok()).unwrap_or(22),
                 forward_agent: opts.get("forwardagent").is_some_and(|v| !v.eq_ignore_ascii_case("no")),
                 unsupported: opts.get("proxycommand").filter(|c| !c.eq_ignore_ascii_case("none")).map(|_| "proxyCommand".to_string()),
@@ -221,7 +259,7 @@ pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
                 user,
                 key_file,
                 jumps,
-            }
+            })
         })
         .collect()
 }
@@ -321,6 +359,36 @@ Host named
     #[test]
     fn patterns() {
         assert!(glob("*.prod", "db.prod") && !glob("*.prod", "db.dev") && glob("web-?", "web-1"));
-        assert!(!matches(&["*".into(), "!db".into()], "db") && matches(&["*".into(), "!db".into()], "web"));
+        assert!(!matches(&["*".into(), "!db".into()], "db", &mut 0) && matches(&["*".into(), "!db".into()], "web", &mut 0));
+        for (p, t, m) in [("*", "", true), ("", "", true), ("", "a", false), ("?", "", false), ("a*b*c", "aXbYc", true), ("a*b*c", "aXbYcZ", false), ("*c", "cccc", true), ("**a", "ba", true), ("a?c", "ABC", true), ("*ab", "aab", true), ("*?", "", false), ("*.é?", "x.éé", true)] {
+            assert_eq!(glob(p, t), m, "{p} {t}");
+        }
+    }
+
+    #[test]
+    fn patterns_match_in_linear_time() {
+        let text = "a".repeat(2000);
+        let pattern = format!("{}b", "*a".repeat(1000));
+        let mut steps = 0;
+        assert!(!glob_counted(&pattern, &text, &mut steps));
+        assert!(steps <= (pattern.len() * text.len()) as u64, "{steps}");
+        let mut steps = 0;
+        assert!(glob_counted(&format!("{}*", "*a".repeat(1000)), &text, &mut steps));
+        assert!(steps <= 2 * text.len() as u64, "{steps}");
+    }
+
+    #[test]
+    fn a_config_slow_to_match_is_cut_short() {
+        let dir = std::env::temp_dir().join(format!("detour-import-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Every host against every pattern, each match as slow as a pattern can make it.
+        let hosts: String = (0..400).map(|i| format!("Host {}{i}\n", "a".repeat(250))).collect();
+        let patterns: String = (0..400).map(|_| format!("Host *{}b\n", "a".repeat(250))).collect();
+        std::fs::write(dir.join("config"), format!("{hosts}{patterns}")).unwrap();
+        let started = std::time::Instant::now();
+        let found = read_config(&dir.join("config"), &dir).len();
+        assert!(found > 0 && found < 400, "{found}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
