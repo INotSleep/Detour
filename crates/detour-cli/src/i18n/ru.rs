@@ -129,6 +129,7 @@ pub const LANG: T = T {
     headers_deleted: ["НАЗВАНИЕ", "ВИД", "КТО УДАЛИЛ", "КОГДА"],
     colls: ["хост", "ключ", "сниппет", "туннель", "прокси", "группа"],
     restored_mark: "(из удалённых)",
+    rejected_mark: "(отклонено)",
     log_team_created: "команда создана",
     team_renamed: "команда переименована",
     member_added: "новый участник",

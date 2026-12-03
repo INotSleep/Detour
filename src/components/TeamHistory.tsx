@@ -54,6 +54,24 @@ function changeText(t: Dict, c: TeamChange): string {
 const HIDDEN = new Set(["order", "forwardAgent"]);
 const isEmpty = (v: unknown) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && v.length === 0);
 
+/** One change of an entry, marked when it was not accepted. */
+function ChangeLine({ c, fields }: { c: TeamChange; fields: boolean }) {
+  const t = useT();
+  if (c.rejected) {
+    return (
+      <div className="muted">
+        {changeText(t, c)} <span className="chip warn">{t.teams.history.rejected}</span>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div className="strong-ish">{changeText(t, c)}</div>
+      {fields && <ChangeFields c={c} />}
+    </div>
+  );
+}
+
 /** What a change set: "Address: 10.0.0.2 · Password: changed". */
 function ChangeFields({ c }: { c: TeamChange }) {
   const t = useT();
@@ -137,15 +155,12 @@ export function TeamHistory({ vault }: { vault: Vault }) {
         ) : (
           <div className="feed">
             {log.slice(0, shown).map((e) => {
-              const records = e.changes.some((c) => c.record && c.kind !== "access");
+              const records = e.changes.some((c) => c.record && c.kind !== "access" && !c.rejected);
               return (
                 <div className="feed-item history-row" key={e.entry}>
                   <div className="grow">
                     {e.changes.map((c, i) => (
-                      <div key={i}>
-                        <div className="strong-ish">{changeText(t, c)}</div>
-                        {c.kind === "changed" && <ChangeFields c={c} />}
-                      </div>
+                      <ChangeLine key={i} c={c} fields={c.kind === "changed"} />
                     ))}
                     <div className="muted small">{whoAndWhere(t, e)}</div>
                   </div>
@@ -277,6 +292,8 @@ export function RecordHistoryDialog({ vault, record, name, onClose }: { vault: V
       });
   }, [vault.id, record, toast, onClose]);
   useEffect(() => load(), [load]);
+  // The newest version that counted; later entries that were not accepted changed nothing.
+  const current = versions?.findIndex((e) => e.changes.some((c) => !c.rejected)) ?? 0;
 
   return (
     <Modal title={h.historyOf(name)} width={560} onClose={onClose} footer={<Button variant="ghost" onClick={onClose}>{t.common.close}</Button>}>
@@ -288,14 +305,11 @@ export function RecordHistoryDialog({ vault, record, name, onClose }: { vault: V
             <div className="feed-item history-row" key={e.entry}>
               <div className="grow">
                 {e.changes.map((c, j) => (
-                  <div key={j}>
-                    <div className="strong-ish">{changeText(t, c)}</div>
-                    {(c.kind === "changed" || c.kind === "created") && <ChangeFields c={c} />}
-                  </div>
+                  <ChangeLine key={j} c={c} fields={c.kind === "changed" || c.kind === "created"} />
                 ))}
                 <div className="muted small">{whoAndWhere(t, e)}</div>
               </div>
-              {i === 0 ? <span className="chip">{h.current}</span> : <Button size="sm" icon={Undo2} onClick={() => setPlan(e.entry)}>{h.useVersion}</Button>}
+              {e.changes.every((c) => c.rejected) ? null : i === current ? <span className="chip">{h.current}</span> : <Button size="sm" icon={Undo2} onClick={() => setPlan(e.entry)}>{h.useVersion}</Button>}
             </div>
           ))}
         </div>

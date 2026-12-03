@@ -39,6 +39,7 @@ const de: typeof en = {
     useVersion: "Diese Version wiederherstellen",
     restored: (what: string, name: string) => `${what} „${name}“ wiederhergestellt`,
     secretSet: "geändert",
+    rejected: "Abgelehnt",
     plan: { undo: "Änderung rückgängig", at: "Zurücksetzen", without: "Geräteänderungen rückgängig", record: "Version wiederherstellen", restore: "Wiederherstellen" },
     nothing: "Nichts zu ändern",
     noAccess: "Kein Schreibzugriff: bleibt, wie es ist",

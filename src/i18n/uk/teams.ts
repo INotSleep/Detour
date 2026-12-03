@@ -39,6 +39,7 @@ const uk: typeof en = {
     useVersion: "Повернути цю версію",
     restored: (what: string, name: string) => `${what} «${name}»: повернуто`,
     secretSet: "змінено",
+    rejected: "Відхилено",
     plan: { undo: "Скасування зміни", at: "Відкат", without: "Скасування змін пристрою", record: "Повернення версії", restore: "Повернення" },
     nothing: "Нічого не зміниться",
     noAccess: "Немає права змінювати: залишиться як є",

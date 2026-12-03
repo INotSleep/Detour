@@ -42,6 +42,7 @@ const en = {
     useVersion: "Restore this version",
     restored: (what: string, name: string) => `${what} "${name}" restored`,
     secretSet: "changed",
+    rejected: "Rejected",
     plan: { undo: "Undo change", at: "Go back", without: "Undo device changes", record: "Restore version", restore: "Restore" },
     nothing: "Nothing to change",
     noAccess: "No edit access: stays as it is",

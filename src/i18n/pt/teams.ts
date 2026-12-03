@@ -42,6 +42,7 @@ const pt: typeof en = {
     useVersion: "Restaurar esta versão",
     restored: (what: string, name: string) => `${what} "${name}" ${g(what, "restaurado", "restaurada")}`,
     secretSet: "alterado",
+    rejected: "Rejeitado",
     plan: { undo: "Desfazer alteração", at: "Voltar", without: "Desfazer alterações do dispositivo", record: "Restaurar versão", restore: "Restaurar" },
     nothing: "Nada a alterar",
     noAccess: "Sem acesso de edição: fica como está",

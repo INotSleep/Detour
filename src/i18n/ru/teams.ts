@@ -39,6 +39,7 @@ const ru: typeof en = {
     useVersion: "Вернуть эту версию",
     restored: (what: string, name: string) => `${what} «${name}» возвращён`,
     secretSet: "изменён",
+    rejected: "Отклонено",
     plan: { undo: "Отмена правки", at: "Откат", without: "Отмена правок устройства", record: "Возврат версии", restore: "Возврат" },
     nothing: "Ничего не изменится",
     noAccess: "Нет права правки: останется как есть",
