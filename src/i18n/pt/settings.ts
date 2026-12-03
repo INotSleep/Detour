@@ -38,6 +38,7 @@ const pt: typeof en = {
     added: (name: string) => `Tema "${name}" adicionado`,
     done: "Concluído",
   },
+  uiScale: "Escala da interface",
   language: "Idioma",
   languageSystem: "Sistema",
   cli: { title: "Linha de comando", command: "O comando detour", install: "Instalar", installed: "Instalado", done: "detour está instalado: abra um novo terminal" },

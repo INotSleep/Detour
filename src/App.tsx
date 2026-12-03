@@ -59,7 +59,7 @@ const sectionIcon: Record<Section, typeof Server> = {
   settings: SettingsIcon,
 };
 
-const defaultSettings: Settings = { theme: "detour-dark", language: "system", fontSize: 13, scrollback: 5000, autoLockMinutes: 15, clipboard: "ssh", highlight: true, autoUpdate: true, editor: null, sidebarCollapsed: false, terminalTheme: SAME_AS_APP, customThemes: [], shortcuts: {} };
+const defaultSettings: Settings = { theme: "detour-dark", language: "system", fontSize: 13, uiScale: 100, scrollback: 5000, autoLockMinutes: 15, clipboard: "ssh", highlight: true, autoUpdate: true, editor: null, sidebarCollapsed: false, terminalTheme: SAME_AS_APP, customThemes: [], shortcuts: {} };
 const SETTINGS_KEY = "detour.settings";
 const VAULT_KEY = "detour.vault";
 
@@ -153,6 +153,9 @@ export default function App() {
       /* private mode: settings last for this run */
     }
   }, [settings]);
+  useEffect(() => {
+    api.setUiScale(settings.uiScale).catch(() => {});
+  }, [settings.uiScale]);
   const [sync, setSync] = useState<SyncInfo | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "idle" });
   const toaster = useToaster();
