@@ -351,13 +351,13 @@ fn decode_key(text: &str) -> Result<[u8; 32]> {
 }
 
 fn short_id(text: &str) -> Result<[u8; 8]> {
-    let t = text.trim();
+    let t = text.trim().as_bytes();
     if t.len() > 16 || t.len() % 2 == 1 {
         return Err(failed("auth"));
     }
     let mut id = [0u8; 8];
-    for (i, b) in id.iter_mut().enumerate().take(t.len() / 2) {
-        *b = u8::from_str_radix(&t[2 * i..2 * i + 2], 16).map_err(|_| failed("auth"))?;
+    for (b, pair) in id.iter_mut().zip(t.chunks(2)) {
+        *b = super::vless::hex_pair(pair).ok_or_else(|| failed("auth"))?;
     }
     Ok(id)
 }
@@ -724,6 +724,10 @@ mod tests {
         assert_eq!(short_id("6ba851").unwrap(), [0x6b, 0xa8, 0x51, 0, 0, 0, 0, 0]);
         assert_eq!(short_id("").unwrap(), [0; 8]);
         assert!(short_id("abc").is_err());
+        assert_eq!(short_id("6BA85179E30D4FC2").unwrap(), [0x6b, 0xa8, 0x51, 0x79, 0xe3, 0x0d, 0x4f, 0xc2]);
+        for bad in ["aéb", "éé", "+1", "0x", "6ba85179e30d4fc2aa"] {
+            assert!(short_id(bad).is_err(), "{bad}");
+        }
         assert_eq!(decode_key("Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw").unwrap().len(), 32);
     }
 }
