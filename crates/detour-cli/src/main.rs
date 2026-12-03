@@ -132,7 +132,7 @@ enum Hosts {
         aliases: Vec<String>,
         #[arg(long)]
         known_hosts: bool,
-        #[arg(long, value_name = "FILE", conflicts_with = "known_hosts")]
+        #[arg(long, value_name = "FILE")]
         file: Option<PathBuf>,
         #[arg(long, value_name = "CLIENT", conflicts_with = "known_hosts", value_parser = ["putty", "kitty", "mobaxterm", "securecrt", "termius", "csv", "ssh-config"])]
         from: Option<String>,
@@ -533,7 +533,7 @@ async fn run(command: Command, dir: &std::path::Path, team: Option<String>, json
         Command::Groups(Groups::Move { group, before, last: _, mine: false }) => cmds::group_move(&ctx, &group, before.as_deref()).await?,
         Command::Groups(Groups::Set { group, opts }) => cmds::group_set(&ctx, &group, opts).await?,
         Command::Hosts(Hosts::Import { aliases, file, from: Some(from), .. }) => cmds::host_import_foreign(&ctx, &from, file, aliases).await?,
-        Command::Hosts(Hosts::Import { aliases, file: Some(file), .. }) => cmds::host_import_file(&ctx, &file, aliases).await?,
+        Command::Hosts(Hosts::Import { aliases, known_hosts, file: Some(file), .. }) => cmds::host_import_file(&ctx, &file, aliases, known_hosts).await?,
         Command::Hosts(Hosts::Import { aliases, known_hosts, file: None, from: None }) => cmds::host_import(&ctx, aliases, known_hosts).await?,
         Command::Hosts(Hosts::Export { hosts, file: Some(file), leave_out, .. }) => cmds::host_export_file(&ctx, hosts, &file, leave_out).await?,
         Command::Hosts(Hosts::Export { hosts, output, keys, .. }) => cmds::host_export(&ctx, hosts, output, keys).await?,

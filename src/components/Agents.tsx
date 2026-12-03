@@ -8,7 +8,21 @@ import { Button, Checkbox, Field, Modal, Segmented } from "./ui";
 import { locale, useT } from "../i18n";
 
 const TTLS: AgentTtl[] = ["2h", "1d", "7d", "never"];
-const hostName = (h: { label: string; team: string | null }) => (h.team ? `${h.team} / ${h.label}` : h.label);
+/** Characters that move or reorder text: C0, DEL, C1 and the direction marks. */
+const hidden = (code: number) => code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x61c || code === 0x200e || code === 0x200f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+
+/** What an agent sent (or a team named), with control and direction characters shown as marks: they
+ *  could otherwise hide part of it or show it in another order. Line breaks stay in commands. */
+function marked(text: string, lines = false): string {
+  let out = "";
+  for (const c of text) {
+    const code = c.codePointAt(0) ?? 0;
+    if (!hidden(code) || (lines && (c === "\n" || c === "\t"))) out += c;
+    else out += "\\" + (code < 0x80 ? "x" + code.toString(16).padStart(2, "0") : "u" + code.toString(16).padStart(4, "0"));
+  }
+  return out;
+}
+const hostName = (h: { label: string; team: string | null }) => marked(h.team ? `${h.team} / ${h.label}` : h.label);
 
 /** What an agent waits on: access for a token, or a command of a token that asks each time. */
 export function AgentRequestDialog({ request, onDone }: { request: AgentRequest; onDone: () => void }) {
@@ -46,7 +60,7 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
       const got = await api.agentsAnswer(request.id, allow, allow ? { ttl, scopes: [...scopes], hosts: picked, reach } : {});
       if (allow && got) {
         toast({
-          text: t.access.granted(request.agent),
+          text: t.access.granted(marked(request.agent)),
           tone: "success",
           action: { label: t.access.copyToken, run: () => void copyText(got.token).then((ok) => ok && toast({ text: t.access.tokenCopied, tone: "success" })) },
         });
@@ -60,7 +74,7 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
   const canAllow = (reach.length > 0 || hosts.size > 0) && scopes.size > 0;
   return (
     <Modal
-      title={t.access.title(request.agent)}
+      title={t.access.title(marked(request.agent))}
       width={500}
       onClose={() => void answer(false)}
       onSubmit={() => canAllow && void answer(true)}
@@ -71,7 +85,7 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
         </>
       }
     >
-      {request.reason && <div className="agent-reason">{request.reason}</div>}
+      {request.reason && <div className="agent-reason">{marked(request.reason)}</div>}
       <div className="agent-group">
         <span className="agent-label">{t.access.hosts}</span>
         {vault && (
@@ -124,7 +138,7 @@ function CommandDialog({ request, onDone }: { request: Extract<AgentRequest, { t
   };
   return (
     <Modal
-      title={t.command.title(request.agent)}
+      title={t.command.title(marked(request.agent))}
       width={520}
       onClose={() => void answer(false)}
       onSubmit={() => void answer(true)}
@@ -136,7 +150,7 @@ function CommandDialog({ request, onDone }: { request: Extract<AgentRequest, { t
       }
     >
       <span className="agent-label">{t.command.on(hostName(request.host))}</span>
-      <pre className="export-preview mono agent-command">{request.command}</pre>
+      <pre className="export-preview mono agent-command">{marked(request.command, true)}</pre>
       <Checkbox checked={always} onChange={setAlways}>{t.command.always}</Checkbox>
     </Modal>
   );
@@ -176,7 +190,7 @@ export function AgentsSettings() {
     try {
       await api.agentsRevoke(tk.id);
       setTokens((list) => list?.filter((x) => x.id !== tk.id) ?? null);
-      toast({ text: t.settings.revoked(tk.agent), tone: "success" });
+      toast({ text: t.settings.revoked(marked(tk.agent)), tone: "success" });
     } catch (e) {
       toast({ text: errorText(e), tone: "error" });
     }
@@ -199,7 +213,7 @@ export function AgentsSettings() {
           <div key={tk.id} className="setting agent-token">
             <Bot size={18} className="agent-icon" />
             <div className="agent-token-main">
-              <span className="agent-token-name">{tk.agent}</span>
+              <span className="agent-token-name">{marked(tk.agent)}</span>
               <span className="muted small" title={parts.join(", ")}>
                 {shown.join(", ")} · {tk.scopes.map((s: AgentScope) => t.scopesShort[s]).join(", ")}
               </span>
@@ -305,7 +319,7 @@ function RuleDialog({ token, onClose, onSaved }: { token: AgentToken | null; onC
   if (!clients) return null;
   return (
     <Modal
-      title={token ? t.rule.title(token.agent) : t.rule.titleNew}
+      title={token ? t.rule.title(marked(token.agent)) : t.rule.titleNew}
       width={560}
       onClose={onClose}
       onSubmit={() => void save()}

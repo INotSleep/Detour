@@ -404,6 +404,8 @@ export interface ImportHost {
   keyFile: string | null;
   jumps: string[];
   unsupported: "proxyCommand" | null;
+  /** ForwardAgent is on for it. */
+  forwardAgent: boolean;
   exists: boolean;
   keyMissing: boolean;
 }
@@ -790,9 +792,9 @@ export const api = {
     return invoke("hosts_file_open", { path, password });
   },
 
-  /** Takes the chosen hosts of a Detour file into the personal vault. */
-  hostsFileImport(path: string, password: string, hostIds: string[]): Promise<{ hosts: number; keys: number; proxies: number; known: number }> {
-    return invoke("hosts_file_import", { path, password, hostIds });
+  /** Takes the chosen hosts of a Detour file into the personal vault; its server keys only with `knownHosts`. */
+  hostsFileImport(path: string, password: string, hostIds: string[], knownHosts: boolean): Promise<{ hosts: number; keys: number; proxies: number; known: number }> {
+    return invoke("hosts_file_import", { path, password, hostIds, knownHosts });
   },
 
   /* vault */

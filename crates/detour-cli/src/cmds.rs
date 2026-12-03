@@ -25,6 +25,8 @@ fn cols(s: &str) -> usize {
 }
 
 pub fn table(headers: &[&str], rows: Vec<Vec<String>>) {
+    // Cells hold stored data: shown as text, never as terminal controls.
+    let rows: Vec<Vec<String>> = rows.into_iter().map(|r| r.iter().map(|c| crate::conn::visible(c)).collect()).collect();
     let width = |i: usize| rows.iter().map(|r| cols(&r[i])).chain([cols(headers[i])]).max().unwrap_or(0);
     let widths: Vec<usize> = (0..headers.len()).map(width).collect();
     let line = |cells: Vec<&str>| {
@@ -432,7 +434,7 @@ pub async fn mine_group_move(ctx: &Ctx, name: &str, before: Option<&str>) -> Res
     layout["groups"].as_array_mut().unwrap().insert(at, moving.clone());
     none_last(&mut layout);
     layout_put(ctx, &layout).await?;
-    eprintln!("{}: {}", t().group_saved, s(&moving["name"]));
+    eprintln!("{}: {}", t().group_saved, crate::conn::visible(&s(&moving["name"])));
     Ok(())
 }
 
@@ -848,6 +850,11 @@ pub async fn host_import(ctx: &Ctx, aliases: Vec<String>, known_hosts: bool) -> 
         eprintln!("{}", t().nothing_to_import);
         return Ok(());
     }
+    // Forwarding ssh-agent lets the server use the person's keys: said before it comes along.
+    let forwarded: Vec<String> = preview["hosts"].as_array().into_iter().flatten().filter(|h| h["forwardAgent"] == true && pick.contains(&s(&h["alias"]))).map(|h| crate::conn::visible(&s(&h["alias"]))).collect();
+    if !forwarded.is_empty() {
+        eprintln!("{}: {}", t().import_forward_agent, forwarded.join(", "));
+    }
     let r = ctx.c.call("ssh_import", json!({ "aliases": pick, "knownHosts": known_hosts })).await?;
     if ctx.json {
         print_json(&r);
@@ -961,7 +968,8 @@ pub async fn host_export_file(ctx: &Ctx, names: Vec<String>, file: &std::path::P
     Ok(())
 }
 
-pub async fn host_import_file(ctx: &Ctx, file: &std::path::Path, names: Vec<String>) -> Res<()> {
+/// Hosts from a Detour file; its server keys are pinned only with `known_hosts`.
+pub async fn host_import_file(ctx: &Ctx, file: &std::path::Path, names: Vec<String>, known_hosts: bool) -> Res<()> {
     let path = std::path::absolute(file).unwrap_or(file.to_path_buf()).display().to_string();
     let password = crate::conn::secret(t().file_password)?;
     let preview = ctx.c.call("hosts_file_open", json!({ "path": path, "password": password })).await?;
@@ -976,7 +984,7 @@ pub async fn host_import_file(ctx: &Ctx, file: &std::path::Path, names: Vec<Stri
         eprintln!("{}", t().nothing_to_import);
         return Ok(());
     }
-    let r = ctx.c.call("hosts_file_import", json!({ "path": path, "password": password, "hostIds": ids })).await?;
+    let r = ctx.c.call("hosts_file_import", json!({ "path": path, "password": password, "hostIds": ids, "knownHosts": known_hosts })).await?;
     if ctx.json {
         print_json(&r);
         return Ok(());
@@ -1681,7 +1689,7 @@ pub async fn team_revert(ctx: &Ctx, to: RevertTo, yes: bool) -> Res<()> {
     }
     if !ctx.json || !yes {
         for i in &items {
-            eprintln!("{}", plan_line(i));
+            eprintln!("{}", crate::conn::visible(&plan_line(i)));
         }
     }
     if !yes && !confirm(t().revert_question) {

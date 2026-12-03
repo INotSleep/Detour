@@ -118,6 +118,7 @@ const zh: typeof en = {
     serverKeyCount: (n: number) => `${n} ${plural(n, { other: "个主机密钥" })}`,
     hosts: (n: number) => `主机：${n}`,
     knownHosts: (n: number) => `known_hosts 中的主机密钥：${n}`,
+    fileKnownHosts: (n: number) => `文件中的主机密钥：${n}`,
     exists: "已添加",
     proxyCommand: "不导入 ProxyCommand",
     keyMissing: "未找到密钥，将使用 ssh-agent",

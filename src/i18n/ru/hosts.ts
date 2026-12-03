@@ -118,6 +118,7 @@ const ru: typeof en = {
     serverKeyCount: (n: number) => `${n} ${plural(n, { one: "ключ сервера", few: "ключа сервера", many: "ключей серверов" })}`,
     hosts: (n: number) => `Хосты: ${n}`,
     knownHosts: (n: number) => `Ключи серверов из known_hosts: ${n}`,
+    fileKnownHosts: (n: number) => `Ключи серверов из файла: ${n}`,
     exists: "Уже есть",
     proxyCommand: "ProxyCommand не переносится",
     keyMissing: "Ключ не найден, вход через ssh-agent",
