@@ -18,6 +18,8 @@
   --accent-hover: #8e9eff;
   --accent-soft: rgba(122, 140, 255, 0.14);
   --on-accent: #0a0c18;
+  --files: #1f6b45;
+  --files-hover: #257d51;
   --ok: #4cc38a;
   --warn: #e5a54b;
   --err: #ef6461;
@@ -45,6 +47,8 @@
   --accent-hover: #3f50dd;
   --accent-soft: rgba(77, 94, 232, 0.1);
   --on-accent: #ffffff;
+  --files: #1d6a43;
+  --files-hover: #175737;
   --err-soft: rgba(220, 70, 66, 0.08);
   --warn-soft: rgba(200, 130, 30, 0.1);
   --shadow: 0 16px 40px rgba(20, 22, 30, 0.14), 0 0 0 1px var(--line-strong);
@@ -471,7 +475,14 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .row-actions { display: flex; gap: 4px; align-items: center; justify-content: flex-end; opacity: 0; transition: opacity 0.1s; }
 .host-row:hover .row-actions, .host-row:focus-within .row-actions,
 .item-row:hover .row-actions, .row-actions:has(.pressed), .row-actions.visible { opacity: 1; }
-.host-row .row-actions { min-width: 150px; }
+.host-row .row-actions { min-width: 100px; }
+/* Open the files / connect: solid, icon only, the label in the tip. */
+.icon-btn.host-act { width: 30px; height: 30px; }
+.icon-btn.host-act.host-files { background: var(--files); color: #fff; }
+.icon-btn.host-act.host-files:hover { background: var(--files-hover); color: #fff; }
+.icon-btn.host-act.host-connect { background: var(--accent); color: var(--on-accent); }
+.icon-btn.host-act.host-connect:hover { background: var(--accent-hover); color: var(--on-accent); }
+.icon-btn.host-act:active { filter: brightness(0.92); }
 
 .item-row {
   display: flex; align-items: center; gap: 14px;

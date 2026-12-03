@@ -308,17 +308,24 @@ export function HostsView() {
                           <span className="host-last">{formatAgo(h.lastConnected)}</span>
                         )}
                         <div className="row-actions">
-                          <Button
-                            size="sm"
-                            variant="primary"
+                          <IconButton
                             icon={SquareTerminal}
+                            label={t.common.connect}
+                            className="host-act host-connect"
                             onClick={(e) => {
                               e.stopPropagation();
                               connect(h.id);
                             }}
-                          >
-                            {t.common.connect}
-                          </Button>
+                          />
+                          <IconButton
+                            icon={FolderOpen}
+                            label={t.hosts.files}
+                            className="host-act host-files"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openFiles(h.id);
+                            }}
+                          />
                           <Menu
                             trigger={(toggle, open) => <IconButton icon={Ellipsis} label={t.hosts.more} className={open ? "pressed" : ""} onClick={toggle} />}
                             items={[
