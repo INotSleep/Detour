@@ -1,6 +1,6 @@
 # Teams: design
 
-Status: format 2 (per-record access enforced by encryption, storage integrity checks), the folder and Git transports and personal vault sync are implemented in `crates/detour-core/src/team` and `personal.rs`, as is reading only what is new with a per-device cache; rotation on hosts and SSH certificates are planned.
+Status: format 2 (per-record access enforced by encryption, storage integrity checks, keys bound to where they are announced, authorization in causal order), the folder and Git transports and personal vault sync are implemented in `crates/detour-core/src/team` and `personal.rs`, as is reading only what is new with a per-device cache; rotation on hosts and SSH certificates are planned.
 
 ## Goals
 
@@ -61,6 +61,7 @@ Limits that follow from the cryptography rather than from rules:
 
 - You can only grant or revoke up to the level you hold yourself: granting means handing over keys you have.
 - A record's access list is readable by everyone who can view the record, because every reader must check that an edit's author was allowed to make it.
+- Where a host's connections go is decided only by people who may edit it: its own proxy or jump host, or the proxy of a group of the name it lists whose editors may all edit the host. A group someone else makes with the same name changes nothing.
 
 Detour never changes accounts on servers (no user creation, no `authorized_keys` edits): commands differ per system and the result can't be predicted. "Own credentials" are whatever the member already has on that server.
 
@@ -74,6 +75,8 @@ Two kinds of keys:
 Keys reach members as **key drops**: age-encrypted to the recipient's Detour ID, carrying any number of team and record keys. age doesn't reveal recipients, so the storage can't tell who got what. A client tries every drop once and caches the result.
 
 Each log entry is signed and holds encrypted **parts**; a part names its scope (team, or a random record id with meta/secret) and the key generation, and is encrypted with that key. A member without the key can't decrypt the part, and can't tell what kind of record it is.
+
+**A key belongs to the place it was announced for.** A new key is announced (a new team epoch, or a record section's new generation) with its key id and a proof: a hash of the vault id, the place (team epoch, or record, section and generation) and the key itself, which only someone holding the key can make. A client uses a key for a place, and hands it to anyone for that place, only when the proof matches. Announcements written before proofs existed have none; such a key counts only while no other place names the same key id, and a key named in two places is used for neither and replaced by whoever may rotate it. Generations go up by exactly one. Proofs (and the vault kind in the first entry, below) are additions to format 2: older Detour reads such vaults as before but doesn't check them.
 
 ## Storage layout
 
@@ -89,6 +92,7 @@ Per-device logs: two devices never write the same file, so neither Git nor Synct
 
 Every client checks the whole storage on every read:
 
+0. **One vault, one encoding.** Every entry names the vault id it was written for and must name this vault's; `vault.json` must keep the id, creator and kind the vault was opened with. An entry is stored exactly as it was written: the same signed body stored with other bytes is refused, not taken for a second version.
 1. **Every file is accounted for.** It is `vault.json`, an entry at its exact path, or known sync-tool debris (temp files, `.stfolder`, conflict copies). Anything else is reported. A conflict copy that is a valid entry with different content is reported as two versions of one entry.
 2. **Signatures and chains.** Each entry is signed by its author and carries its device's sequence number and the hash of that device's previous entry. Gaps, foreign entries in a device's directory and changed bytes are reported.
 3. **Cross references.** Each entry lists the head (sequence number and hash) of every device its author had read. A referenced entry that is missing means the storage hides it; a different hash means two versions of one entry exist.
@@ -105,13 +109,22 @@ Reading a vault again (every sync, every 20 seconds) checks only new files: entr
 
 ## Authorization on replay
 
-Entries are replayed in a total order (hybrid logical clock, author, device, sequence). Every reader checks each change against its author's role and access at that point; invalid changes are ignored and reported.
+Entries are replayed in causal order: every entry after its device's previous entry, after every head it lists as read, and after the vault's first entry; otherwise by hybrid logical clock, author, device and sequence. An entry dated before something it refers to is placed after it all the same. What an entry *had read* is everything it refers to, directly or through the entries it refers to.
 
-A removal or downgrade records how far the remover had read each of the target's devices (a *cutoff*). Any entry by the target beyond the cutoff is judged with the reduced rights, wherever its timestamp puts it. A removed member can't backdate changes, and a new device of theirs gets nothing.
+Every reader checks each change against its author's role and access at that point; invalid changes are ignored and reported. On top of that:
+
+- **Rights come from what the author had read.** An entry counts only from a member who had read the change that made them a member, and a change relying on a role or an access level counts only if its author had read the change that gave it.
+- **A record id belongs to the entry that created it.** Creating it again is refused once the creation was read. Two members creating the same id without either having read the other's creation can't be told from a copy made to take the record over: the record is set aside for everyone (hidden, never written to, no keys handed out) and both creations are reported.
+- **Only owners take rights from admins**, also when the person was made an admin by someone who had not read the restriction: such a restriction by an admin is undone.
+- **Entries from people who were never members** are reported and left out: they are not applied, never listed as read in anyone's entries, and don't move anyone's clock. An entry dated more than an hour ahead of the reader's clock waits, with what follows it on its device, until its time comes.
+
+A removal or downgrade is judged by how far its author had read each of the target's devices (a *cutoff*; the cutoff an entry names can't change that). Any entry by the target beyond it is judged with the reduced rights, wherever its timestamp puts it. A removed member can't backdate changes, and a new device of theirs gets nothing.
 
 ## Removing access
 
-Removing a member or lowering their access starts a new team epoch or record key generation, given only to those who keep access. The admin rotates the keys they hold; records they can't see are rotated automatically by the next client that holds them, before it writes anything new there.
+Removing a member or lowering their access starts a new team epoch or record key generation, given only to those who keep access. The admin rotates the keys they hold; records they can't see are rotated automatically by the next client that holds them, before it writes anything new there. Each record is handled on its own: one that a client can't do its part for doesn't hold up the others, the team key or acknowledgements.
+
+A removed member loses their access to every record. Added again, they start with none, like anyone new.
 
 Planned: list what the person could see (hosts, keys, passwords) and offer to change it: generate a new key, replace it in `authorized_keys` on affected hosts over SSH, list passwords to change by hand.
 
@@ -125,7 +138,9 @@ Planned: list what the person could see (hosts, keys, passwords) and offer to ch
 
 The logs keep every value a record ever had, so nothing is lost by an edit or a delete. `team/history.rs`
 reads them back: what each entry changed (`detour teams log`, the team's History tab), the versions of one
-record (`detour teams history`, a host's History), the deleted records (`detour teams deleted`).
+record (`detour teams history`, a host's History), the deleted records (`detour teams deleted`). History follows
+what replay accepted: a change that was ignored (and every change of a record set aside) is listed as rejected,
+without the values it tried to set.
 
 Going back never rewrites a log. The state to go back to is rebuilt by replaying the logs, either up to a
 time or without some entries (one entry, or a device's or member's entries after a point), and compared with
@@ -175,7 +190,7 @@ The app pulls and pushes on "Sync", every 20 seconds, and right after every edit
 
 ## Personal vault sync
 
-One person's devices share their personal vault through a folder or a Git repository, in the same format, with the same transports and the same integrity checks as a team. The synced vault has a single member: the person's identity, which every one of their devices holds. `vault.json` marks it as personal, so it can't be joined as a team and a team can't be joined as one.
+One person's devices share their personal vault through a folder or a Git repository, in the same format, with the same transports and the same integrity checks as a team. The synced vault has a single member: the person's identity, which every one of their devices holds. `vault.json` marks it as personal, and the creator's signed first entry says so too (vaults made before it did are personal when the creator is the only member): a vault whose `vault.json` doesn't match its first entry is refused, so it can't be joined as a team and a team can't be synced as one. Each device remembers the id of the vault it syncs with and of every team it is in, and refuses another vault in its place.
 
 What syncs: hosts with their passwords, keys with private parts and passphrases, snippets, tunnels, pinned server keys, own logins for team hosts, and the list of teams. What stays on each device: login times, where a team sits on this device, team read positions, the sync settings and the device's master password.
 
