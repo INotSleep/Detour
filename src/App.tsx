@@ -106,6 +106,7 @@ async function loadWorkspace(view: VaultView | null): Promise<Workspace> {
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>("loading");
+  const [coreUnknown, setCoreUnknown] = useState(false);
   const [startError, setStartError] = useState<unknown>(null);
   // What each vault looked like when last saved to / read from detour-core.
   const lastSaved = useRef(new Map<string, string>());
@@ -204,8 +205,9 @@ export default function App() {
     api
       .vaultStatus()
       .then(async (st) => {
+        // A core another program started doesn't know this window: it is restarted, not told the master password.
+        setCoreUnknown(st.trusted === false);
         if (!st.initialized) return setPhase("setup");
-        // A core another program started doesn't know this window: the master password vouches for it.
         if (!st.unlocked || st.trusted === false) return setPhase("locked");
         const fresh = await loadWorkspace(null);
         wsRef.current = fresh;
@@ -474,7 +476,13 @@ export default function App() {
             break;
           case "disconnected":
             // The core went away; the next call starts a new one, locked.
-            void api.vaultStatus().then((st) => st.initialized && (!st.unlocked || st.trusted === false) && setPhase("locked")).catch(() => {});
+            void api
+              .vaultStatus()
+              .then((st) => {
+                setCoreUnknown(st.trusted === false);
+                if (st.initialized && (!st.unlocked || st.trusted === false)) setPhase("locked");
+              })
+              .catch(() => {});
             break;
         }
       }),
@@ -835,7 +843,7 @@ export default function App() {
   if (!store)
     return (
       <LangContext.Provider value={lang}>
-        <LockScreen mode={phase === "setup" ? "setup" : "unlock"} onUnlocked={(v) => void unlocked(v)} />
+        <LockScreen mode={phase === "setup" ? "setup" : "unlock"} onUnlocked={(v) => void unlocked(v)} coreUnknown={coreUnknown} restarting={restarting} onRestart={restartCore} />
         {toaster.view}
       </LangContext.Provider>
     );
@@ -1025,7 +1033,7 @@ export default function App() {
           </Modal>
         )}
         {toaster.view}
-        {phase === "locked" && <LockScreen mode="unlock" onUnlocked={(v) => void unlocked(v)} />}
+        {phase === "locked" && <LockScreen mode="unlock" onUnlocked={(v) => void unlocked(v)} coreUnknown={coreUnknown} restarting={restarting} onRestart={restartCore} />}
       </StoreContext.Provider>
     </LangContext.Provider>
   );

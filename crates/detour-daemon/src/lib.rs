@@ -178,6 +178,11 @@ impl Core {
         !self.conns.lock().unwrap().is_empty()
     }
 
+    /// Whether a client other than `conn` is connected.
+    pub(crate) fn has_other_clients(&self, conn: u64) -> bool {
+        self.conns.lock().unwrap().keys().any(|&id| id != conn)
+    }
+
     pub(crate) fn save_settings(&self) -> std::io::Result<()> {
         let s = self.settings.lock().unwrap().clone();
         std::fs::write(self.data_dir.join("core.json"), serde_json::to_vec_pretty(&s)?)
@@ -257,11 +262,16 @@ async fn serve(data_dir: &Path, trust: Trust, tray: bool) -> std::io::Result<()>
         (Ok(name), _) => name,
         _ => std::env::consts::OS.to_string(),
     };
+    // The window it trusts is the one the starter named only where Detour is installed.
+    let trust = match trust {
+        Trust::App(named) => Trust::App(trust::window_program(named)),
+        Trust::Everyone => Trust::Everyone,
+    };
     let app = match &trust {
         Trust::App(app) => app.clone(),
         Trust::Everyone => None,
     };
-    // Which window it trusts: none means the window asks for the master password.
+    // Which window it trusts: with none, a window that finds it holding nothing starts its own.
     let window = app.as_ref().map_or("no window".to_string(), |a| format!("window {}", a.display()));
     detour_core::logfile::start(data_dir, "core", &format!("Detour core {} started ({os}, {}), {window}", detour_core::VERSION, std::env::consts::ARCH));
     let core = Core::new(data_dir.to_path_buf(), trust);

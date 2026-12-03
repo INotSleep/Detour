@@ -72,10 +72,67 @@ pub fn peer(pid: Option<u32>) -> Peer {
     Peer { exe, terminal }
 }
 
-/// Is `exe` the app's own program (the window), next to where the core came from?
+fn canon(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Whether two files hold the same bytes (a program and a copy of it), sizes first.
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    if fa.metadata().map(|m| m.len()).ok() != fb.metadata().map(|m| m.len()).ok() {
+        return false;
+    }
+    let (mut ra, mut rb) = (std::io::BufReader::new(fa), std::io::BufReader::new(fb));
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let (Ok(na), Ok(nb)) = (read_full(&mut ra, &mut ba), read_full(&mut rb, &mut bb)) else { return false };
+        if na != nb || ba[..na] != bb[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
+
+    fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut n = 0;
+        while n < buf.len() {
+            match r.read(&mut buf[n..])? {
+                0 => break,
+                k => n += k,
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// The window the core trusts without the master password. The program that starts the core
+/// names it (`--app`), but any program can start a core: what it names counts only when it is
+/// where Detour is installed, or this very program (the window runs its core from its own
+/// program: on Windows from a copy, from an AppImage in another mount of it). A debug build
+/// takes it as it is: a development build runs from its target folder.
+pub fn window_program(named: Option<PathBuf>) -> Option<PathBuf> {
+    window_program_for(named, cfg!(debug_assertions))
+}
+
+fn window_program_for(named: Option<PathBuf>, debug: bool) -> Option<PathBuf> {
+    let named = named?;
+    if debug {
+        return Some(named);
+    }
+    let n = canon(&named);
+    if detour_ipc::install_places().iter().any(|p| canon(p) == n) {
+        return Some(named);
+    }
+    let me = std::env::current_exe().ok()?;
+    (canon(&me) == n || same_bytes(&me, &named)).then_some(named)
+}
+
+/// Is `exe` the app's own program (the window): the trusted one (see `window_program`), or a
+/// copy of it byte for byte (another mount of the same AppImage).
 pub fn is_app(exe: &Path, app: Option<&Path>) -> bool {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    app.is_some_and(|a| canon(a) == canon(exe))
+    app.is_some_and(|a| canon(a) == canon(exe) || same_bytes(a, exe))
 }
 
 /// Terminals trusted until a moment.
@@ -96,5 +153,31 @@ impl Grants {
     /// Forgets every terminal (when the vault locks).
     pub fn clear(&self) {
         self.0.lock().unwrap().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_one_where_detour_is_installed_or_this_very_program() {
+        let me = std::env::current_exe().unwrap();
+        let dir = std::env::temp_dir().join(format!("detour-window-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A copy of this program (the core runs from one on Windows) is it.
+        let copy = dir.join("copy");
+        std::fs::copy(&me, &copy).unwrap();
+        // Another program, whatever it is called, is not.
+        let other = dir.join("detour-desktop");
+        std::fs::write(&other, b"not detour").unwrap();
+        assert_eq!(window_program_for(Some(me.clone()), false), Some(me.clone()));
+        assert_eq!(window_program_for(Some(copy.clone()), false), Some(copy.clone()));
+        assert_eq!(window_program_for(Some(other.clone()), false), None);
+        assert_eq!(window_program_for(None, false), None);
+        // A development build is told where its window is.
+        assert_eq!(window_program_for(Some(other.clone()), true), Some(other.clone()));
+        assert!(is_app(&copy, Some(&me)) && !is_app(&other, Some(&me)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

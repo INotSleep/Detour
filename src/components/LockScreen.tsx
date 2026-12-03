@@ -1,18 +1,23 @@
 import { useState } from "react";
-import { Lock } from "lucide-react";
+import { Lock, RotateCw } from "lucide-react";
 import { useT } from "../i18n";
 import { api, errorText, type VaultView } from "../lib/api";
 import { Button, Field, PasswordInput } from "./ui";
 
 const MIN_LENGTH = 8;
 
-export function LockScreen({ mode, onUnlocked }: { mode: "setup" | "unlock"; onUnlocked: (view: VaultView | null) => void }) {
+/**
+ * `coreUnknown`: the core that runs doesn't know this window as Detour's own (another program
+ * started it). The master password isn't typed in for it: it is restarted instead.
+ */
+export function LockScreen({ mode, onUnlocked, coreUnknown, restarting, onRestart }: { mode: "setup" | "unlock"; onUnlocked: (view: VaultView | null) => void; coreUnknown?: boolean; restarting?: boolean; onRestart?: () => void }) {
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shake, setShake] = useState(0);
-  const t = useT().app.lock;
+  const tx = useT();
+  const t = tx.app.lock;
 
   const setup = mode === "setup";
   const tooShort = setup && password.length < MIN_LENGTH;
@@ -33,6 +38,29 @@ export function LockScreen({ mode, onUnlocked }: { mode: "setup" | "unlock"; onU
       setBusy(false);
     }
   };
+
+  if (coreUnknown) {
+    return (
+      <div className="lock-screen">
+        <form
+          className="lock-card"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onRestart?.();
+          }}
+        >
+          <div className="lock-icon">
+            <Lock size={22} />
+          </div>
+          <h1>{t.coreUnknown}</h1>
+          <span className="muted">{t.coreUnknownHint}</span>
+          <Button type="submit" variant="primary" className="block" icon={RotateCw} loading={restarting} autoFocus>
+            {tx.app.coreOther.restart}
+          </Button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="lock-screen">

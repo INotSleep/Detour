@@ -802,10 +802,10 @@ export const api = {
 
   /* vault */
 
-  /** `trusted`: the core lets this window use the vault; when it doesn't, the master password does. */
+  /** `trusted`: the core knows this window as Detour's own; one that doesn't is restarted, never told the master password. */
   async vaultStatus(): Promise<{ initialized: boolean; unlocked: boolean; trusted?: boolean }> {
     if (real) return invoke("vault_status");
-    return { initialized: !/[?&]setup\b/.test(location.search), unlocked: demoUnlocked(), trusted: true };
+    return { initialized: !/[?&]setup\b/.test(location.search), unlocked: demoUnlocked(), trusted: !/[?&]coreUnknown\b/.test(location.search) };
   },
 
   async vaultCreate(masterPassword: string): Promise<VaultView | null> {

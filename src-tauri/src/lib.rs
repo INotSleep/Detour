@@ -37,7 +37,18 @@ struct Link {
     me: u64,
     /// The version of the core it reaches, which can be older than the window's.
     version: String,
+    /// The core knows this window as Detour's own. One that doesn't may be any program's, so
+    /// it is never told the master password (see `core_call`).
+    trusted: bool,
 }
+
+/// What the core says about this window.
+async fn trusts_me(client: &Client) -> bool {
+    client.call("vault_status", json!({})).await.ok().and_then(|s| s["trusted"].as_bool()).unwrap_or(false)
+}
+
+/// Methods that carry the master password.
+const MASTER_PASSWORD: &[&str] = &["vault_unlock", "vault_create", "trust_with_password", "vault_change_master_password"];
 
 /// Whether a core runs nothing (no sessions, no tunnels), so it can make way for this window's
 /// version. A core that doesn't trust the window yet (started without it) won't list them:
@@ -75,6 +86,14 @@ impl Core {
             client = start().await.map_err(io)?;
             hello = client.call("hello", json!({ "client": "desktop" })).await?;
         }
+        // A core that doesn't know this window (another program started it, with no window or
+        // another one) makes way for this window's own when it holds nothing.
+        let mut trusted = trusts_me(&client).await;
+        if !trusted && runs_nothing(&client).await && stop_core(&client, "replaced by the window it didn't know").await {
+            client = start().await.map_err(io)?;
+            hello = client.call("hello", json!({ "client": "desktop" })).await?;
+            trusted = trusts_me(&client).await;
+        }
         let me = hello["connId"].as_u64().unwrap_or(0);
         // The core's events reach the webview, except those this window caused.
         let mut events = client.events();
@@ -98,17 +117,27 @@ impl Core {
             }
         });
         let version = hello["coreVersion"].as_str().unwrap_or_default().to_string();
-        let l = Link { client, me, version };
+        let l = Link { client, me, version, trusted };
         *link = Some(l.clone());
         Ok(l)
     }
 }
 
+/// The AppImage this window runs from: its mount ends with the window, so the core starts it
+/// again. Only when this program is inside the AppImage's mount (`APPDIR`), not because the
+/// environment says so.
+fn appimage() -> Option<PathBuf> {
+    let image = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty())?;
+    let mount = std::fs::canonicalize(std::env::var_os("APPDIR").filter(|v| !v.is_empty())?).ok()?;
+    let me = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    me.starts_with(&mount).then(|| PathBuf::from(image))
+}
+
 /// Starts the core from this very program (`detour-desktop --core`), so the window works
-/// without the command line installed. An AppImage starts itself again: its mount ends with the window.
+/// without the command line installed.
 fn start_core(data_dir: &std::path::Path) -> std::io::Result<()> {
-    let exe = match std::env::var_os("APPIMAGE") {
-        Some(p) => PathBuf::from(p),
+    let exe = match appimage() {
+        Some(p) => p,
         None => detour_ipc::runnable_copy(&std::env::current_exe()?)?,
     };
     // The core trusts the window when it is this program, not the copy it runs from.
@@ -122,6 +151,7 @@ pub fn run_core_if_asked() -> bool {
     if args.first().is_none_or(|a| a != "--core") {
         return false;
     }
+    detour_ipc::system_libraries_only();
     let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let dir = after("--data-dir").unwrap_or_else(data_dir);
     detour_core::logfile::catch_crashes(&dir, true);
@@ -133,7 +163,11 @@ pub fn run_core_if_asked() -> bool {
 /// Calls a method of the core with the arguments the UI gives it.
 #[tauri::command]
 async fn core_call<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: State<'_, Arc<Core>>, method: String, params: Value) -> std::result::Result<Value, Value> {
-    core.link(&app).await?.client.call(&method, params).await
+    let link = core.link(&app).await?;
+    if !link.trusted && MASTER_PASSWORD.contains(&method.as_str()) {
+        return Err(json!({ "kind": "coreUnknown" }));
+    }
+    link.client.call(&method, params).await
 }
 
 /// Calls a method that streams: what the stream carries goes to `channel` (raw bytes
@@ -207,7 +241,8 @@ async fn core_info<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: State<'_, 
 async fn core_restart<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: State<'_, Arc<Core>>) -> std::result::Result<(), Value> {
     let link = core.link(&app).await?;
     if !stop_core(&link.client, &format!("restarted from the window of {}", detour_core::VERSION)).await {
-        return Err(json!({ "kind": "notTrusted" }));
+        // A core that doesn't know this window stops for it only when no other program uses it.
+        return Err(json!({ "kind": if link.trusted { "notTrusted" } else { "coreBusy" } }));
     }
     core.link(&app).await.map(|_| ())
 }

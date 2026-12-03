@@ -92,7 +92,16 @@ async fn the_window_allows_a_terminal() {
 async fn anyone_may_stop_a_core_that_holds_nothing() {
     let socket = start("quit", None).await;
     let stranger = hello(&socket, "cli").await;
-    assert_eq!(kind(stranger.call("quit", json!({})).await), "ok");
+    // The connection `start` looked with goes away by itself; until then the stranger isn't alone.
+    let mut stopped = kind(stranger.call("quit", json!({})).await);
+    for _ in 0..50 {
+        if stopped == "ok" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stopped = kind(stranger.call("quit", json!({})).await);
+    }
+    assert_eq!(stopped, "ok");
 
     // An unlocked vault is the person's: a stranger can't stop it (this test's terminal is the
     // person's once it made the vault, so the stranger is an agent's connection).
@@ -101,4 +110,56 @@ async fn anyone_may_stop_a_core_that_holds_nothing() {
     me.call("vault_create", json!({ "masterPassword": "master" })).await.unwrap();
     let stranger = hello(&socket, "mcp").await;
     assert_eq!(kind(stranger.call("quit", json!({})).await), "notTrusted");
+}
+
+#[tokio::test]
+async fn a_core_others_use_is_stopped_only_by_a_trusted_client() {
+    // Alone with a core that holds nothing, a client may stop it (see above); with another
+    // client using it, one nobody trusts may not.
+    let socket = start("quit-shared", None).await;
+    let other = hello(&socket, "cli").await;
+    let stranger = hello(&socket, "mcp").await;
+    assert_eq!(kind(stranger.call("quit", json!({})).await), "notTrusted");
+    assert_eq!(kind(other.call("core_info", json!({})).await), "ok", "the core still runs");
+}
+
+#[tokio::test]
+async fn terminals_ask_one_at_a_time_and_a_few_at_once() {
+    let socket = start("asking", Some(std::env::current_exe().unwrap())).await;
+    let window = hello(&socket, "desktop").await;
+    window.call("vault_create", json!({ "masterPassword": "master" })).await.unwrap();
+    let mut events = window.events();
+    let ask = |c: &Client| {
+        let c = c.clone();
+        tokio::spawn(async move { c.call("trust_request", json!({})).await })
+    };
+    let cli = hello(&socket, "cli").await;
+    let first = ask(&cli);
+    let first_id = asked(&mut events).await;
+    // The same connection asking again while its question is open is refused.
+    assert_eq!(kind(cli.call("trust_request", json!({})).await), "denied");
+    // Two more may wait beside it; the next one is refused.
+    let (a, b, c) = (hello(&socket, "cli").await, hello(&socket, "cli").await, hello(&socket, "cli").await);
+    let (wa, wb) = (ask(&a), ask(&b));
+    asked(&mut events).await;
+    asked(&mut events).await;
+    assert_eq!(kind(c.call("trust_request", json!({})).await), "denied");
+    window.call("trust_answer", json!({ "id": first_id, "allow": false })).await.unwrap();
+    assert_eq!(kind(first.await.unwrap()), "denied");
+    wa.abort();
+    wb.abort();
+}
+
+/// The id of the next terminal that asks the window.
+async fn asked(events: &mut tokio::sync::broadcast::Receiver<detour_ipc::Event>) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let e = events.recv().await.unwrap();
+            if e.name == "trust.requested" {
+                return e.data["id"].clone();
+            }
+        }
+    })
+    .await
+    .unwrap()
 }

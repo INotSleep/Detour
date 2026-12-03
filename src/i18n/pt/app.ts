@@ -79,6 +79,8 @@ const pt: typeof en = {
     noRecovery: "Uma senha mestra esquecida não pode ser recuperada.",
     create: "Criar cofre",
     unlock: "Desbloquear",
+    coreUnknown: "O núcleo do Detour não reconhece esta janela",
+    coreUnknownHint: "Reinicie-o para desbloquear aqui.",
   },
 };
 

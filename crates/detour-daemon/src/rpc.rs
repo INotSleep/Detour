@@ -90,14 +90,15 @@ fn quit_reason(core: &Core, ctx: &Ctx, p: &Value) -> String {
 }
 
 pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) -> Out {
-    // Agents prove themselves with a token in each call (see `agents`).
+    // Agents prove themselves with a token in each call (see `agents`). What they do doesn't
+    // keep the vault unlocked: auto-lock is about the person being away.
     if method.starts_with("agent_") {
-        core.touch();
         return crate::agents::call(core, ctx, method, p).await;
     }
-    // A core that holds nothing (no unlocked vault, no sessions, no tunnels) anyone may stop.
+    // A core that holds nothing (no unlocked vault, no sessions, no tunnels) any client may stop
+    // when it is the only one; one other clients use only a trusted one may.
     let idle = || !core.store.lock().is_ok_and(|s| s.is_unlocked()) && core.sessions.is_empty() && core.tunnels.statuses().is_empty();
-    if method == "quit" && idle() {
+    if method == "quit" && idle() && (core.is_trusted(ctx.id) || !core.has_other_clients(ctx.id)) {
         core.quit(&quit_reason(core, ctx, &p));
         return Ok(Value::Null);
     }

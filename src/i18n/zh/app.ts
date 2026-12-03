@@ -79,6 +79,8 @@ const zh: typeof en = {
     noRecovery: "主密码忘记后无法找回。",
     create: "创建保险库",
     unlock: "解锁",
+    coreUnknown: "Detour 核心无法识别此窗口",
+    coreUnknownHint: "重启核心即可在此解锁。",
   },
 };
 
