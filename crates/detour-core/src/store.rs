@@ -1635,7 +1635,7 @@ fn not_found(what: &str) -> Error {
 /// Writes through a temporary file so a crash never leaves a half-written vault.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        crate::localfs::private_dir(dir)?;
     }
     let tmp = path.with_extension("tmp");
     {

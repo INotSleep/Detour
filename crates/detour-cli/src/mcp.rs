@@ -519,8 +519,20 @@ fn remote(home: &str, path: &str) -> String {
     format!("{}/{rel}", home.trim_end_matches('/'))
 }
 
-fn temp_path() -> PathBuf {
-    std::env::temp_dir().join(format!("detour-mcp-{}", detour_core::new_id()))
+/// A file for what passes through this computer (a file read or written on a host), in a folder
+/// of its own that only this user may enter: the temp folder is shared on Unix.
+fn temp_path() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!("detour-mcp-{}", detour_core::new_id()));
+    detour_core::localfs::new_private_dir(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("file"))
+}
+
+/// Removes a file from `temp_path` and its folder.
+fn temp_done(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 #[tool_router]
@@ -984,7 +996,7 @@ impl Detour {
 
     #[tool(annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false), description = "Read a text file on a host (up to 1 MB).")]
     async fn read_file(&self, Parameters(a): Parameters<HostPath>) -> Out {
-        let local = temp_path();
+        let local = temp_path()?;
         let path = a.path.clone();
         let l = local.display().to_string();
         let stat = self.file_call(&a.host, "files_list", |_, home| json!({ "path": parent(&remote(home, &path)) })).await;
@@ -998,7 +1010,7 @@ impl Detour {
         }
         self.file_call(&a.host, "files_download", |_, home| json!({ "remote": remote(home, &path), "local": l, "transfer": detour_core::new_id() })).await?;
         let bytes = std::fs::read(&local).map_err(|e| e.to_string());
-        let _ = std::fs::remove_file(&local);
+        temp_done(&local);
         let bytes = bytes?;
         if bytes.contains(&0) {
             return Err("It is a binary file. Use download to get it.".into());
@@ -1008,11 +1020,14 @@ impl Detour {
 
     #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Write a text file on a host, replacing it if it exists.")]
     async fn write_file(&self, Parameters(a): Parameters<WriteFile>) -> Out {
-        let local = temp_path();
-        std::fs::write(&local, a.content.as_bytes()).map_err(|e| e.to_string())?;
+        let local = temp_path()?;
+        if let Err(e) = std::fs::write(&local, a.content.as_bytes()) {
+            temp_done(&local);
+            return Err(e.to_string());
+        }
         let (path, l) = (a.path.clone(), local.display().to_string());
         let r = self.file_call(&a.host, "files_upload", |_, home| json!({ "local": l, "remote": remote(home, &path), "replace": true, "transfer": detour_core::new_id() })).await;
-        let _ = std::fs::remove_file(&local);
+        temp_done(&local);
         r?;
         Ok("Written.".into())
     }

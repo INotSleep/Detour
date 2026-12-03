@@ -14,6 +14,7 @@ pub mod github;
 pub mod identity;
 pub mod import;
 pub mod keys;
+pub mod localfs;
 pub mod logfile;
 pub mod mcp_clients;
 pub mod merge;

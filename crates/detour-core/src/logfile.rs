@@ -44,6 +44,8 @@ pub fn path(data_dir: &Path) -> PathBuf {
 
 /// Logs this process's errors as `who`, and what makes it crash (with a backtrace).
 pub fn init(data_dir: &Path, who: &'static str) {
+    // The data folder holds the vault and the identity: no other user may even list it.
+    let _ = crate::localfs::private_dir(data_dir);
     *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Log { path: path(data_dir), who });
     PANICS.call_once(|| {
         let before = std::panic::take_hook();

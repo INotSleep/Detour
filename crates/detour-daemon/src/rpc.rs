@@ -315,7 +315,8 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             let a = args!(method, p, { vault_id: String, host_ids: Vec<String>, include: detour_core::bundle::Include, password: String, path: String });
             let b = s!().bundle_of(&a.vault_id, &a.host_ids, a.include).map_err(err)?;
             let text = tokio::task::spawn_blocking(move || detour_core::bundle::seal(&b, &a.password).map(|t| (t, detour_core::bundle::Counts::of(&b)))).await.map_err(|e| err(detour_core::Error::Internal { message: e.to_string() }))?.map_err(err)?;
-            std::fs::write(&a.path, text.0).map_err(|e| err(e.into()))?;
+            // Sealed with a password, and still only this user's: others could guess at it offline.
+            detour_core::localfs::write_private(std::path::Path::new(&a.path), text.0.as_bytes()).map_err(err)?;
             Ok(json!({ "path": a.path, "counts": text.1 }))
         }
         "hosts_file_open" => {
