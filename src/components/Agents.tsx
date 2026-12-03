@@ -4,7 +4,7 @@ import { AGENT_SCOPES, api, errorText, type AgentReach, type AgentRequest, type 
 import { copyText, formatAgo, useStore } from "../lib/store";
 import { listGroups } from "../lib/groups";
 import type { Workspace } from "../lib/types";
-import { Button, Checkbox, Field, Modal, Segmented } from "./ui";
+import { Button, Checkbox, Field, Modal, Segmented, useSettled } from "./ui";
 import { locale, useT } from "../i18n";
 
 const TTLS: AgentTtl[] = ["2h", "1d", "7d", "never"];
@@ -57,17 +57,19 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
     onDone();
   };
 
-  const canAllow = (reach.length > 0 || hosts.size > 0) && scopes.size > 0;
+  const settled = useSettled();
+  const canAllow = (reach.length > 0 || hosts.size > 0) && scopes.size > 0 && settled;
   return (
     <Modal
       title={t.access.title(request.agent)}
       width={500}
+      guarded
       onClose={() => void answer(false)}
       onSubmit={() => canAllow && void answer(true)}
       footer={
         <>
           <Button type="button" variant="ghost" onClick={() => void answer(false)}>{t.access.deny}</Button>
-          <Button type="submit" variant="primary" icon={Check} loading={busy} disabled={!canAllow} autoFocus>{t.access.allow}</Button>
+          <Button type="submit" variant="primary" icon={Check} loading={busy} disabled={!canAllow}>{t.access.allow}</Button>
         </>
       }
     >
@@ -114,7 +116,9 @@ function CommandDialog({ request, onDone }: { request: Extract<AgentRequest, { t
   const t = useT().agents;
   const { toast } = useStore();
   const [always, setAlways] = useState(false);
+  const settled = useSettled();
   const answer = async (allow: boolean) => {
+    if (allow && !settled) return;
     try {
       await api.agentsAnswer(request.id, allow, { always: allow && always });
     } catch (e) {
@@ -126,12 +130,13 @@ function CommandDialog({ request, onDone }: { request: Extract<AgentRequest, { t
     <Modal
       title={t.command.title(request.agent)}
       width={520}
+      guarded
       onClose={() => void answer(false)}
       onSubmit={() => void answer(true)}
       footer={
         <>
           <Button type="button" variant="ghost" onClick={() => void answer(false)}>{t.command.deny}</Button>
-          <Button type="submit" variant="primary" autoFocus>{t.command.allow}</Button>
+          <Button type="submit" variant="primary" disabled={!settled}>{t.command.allow}</Button>
         </>
       }
     >

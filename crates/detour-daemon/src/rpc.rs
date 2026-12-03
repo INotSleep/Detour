@@ -80,6 +80,14 @@ const OPEN: &[&str] = &["hello", "core_info", "vault_status", "vault_create", "v
 
 /// How long a terminal waits for "Allow" in the window.
 const ASK_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+/// At most this many terminals ask at once, and at most this many times a minute: the window
+/// shows them one by one, and a program can't bury the person in questions.
+const ASKING_AT_ONCE: usize = 3;
+const ASKS_A_MINUTE: usize = 6;
+
+/// Methods that are someone using Detour even though they change nothing: the window's sign
+/// that the person is at it, typing into a terminal.
+const IN_USE: &[&str] = &["activity", "session_input"];
 
 /// Why a client stops the core, for the log: what it says (`reason`), else who asked.
 fn quit_reason(core: &Core, ctx: &Ctx, p: &Value) -> String {
@@ -253,7 +261,18 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             }
             let terminal = core.terminal_of(ctx.id);
             let (tx, rx) = tokio::sync::oneshot::channel();
-            core.asking.lock().unwrap().insert(ctx.id, tx);
+            {
+                let mut asking = core.asking.lock().unwrap();
+                let mut asked = core.asked.lock().unwrap();
+                let now = std::time::Instant::now();
+                asked.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(60));
+                // One question per connection at a time, a few at once, a few a minute.
+                if asking.contains_key(&ctx.id) || asking.len() >= ASKING_AT_ONCE || asked.len() >= ASKS_A_MINUTE {
+                    return Err(json!({ "kind": "denied" }));
+                }
+                asked.push(now);
+                asking.insert(ctx.id, tx);
+            }
             core.emit("trust.requested", json!({ "id": ctx.id, "terminal": terminal }));
             let answer = tokio::time::timeout(ASK_FOR, rx).await;
             core.asking.lock().unwrap().remove(&ctx.id);

@@ -76,10 +76,13 @@ pub struct Core {
     pub(crate) agents: agents::Agents,
     /// Terminals waiting for "Allow" in the window.
     pub(crate) asking: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<bool>>>,
+    /// When terminals asked lately, to keep how often they may within bounds.
+    pub(crate) asked: Mutex<Vec<Instant>>,
     conns: Mutex<HashMap<u64, Conn>>,
     next_conn: AtomicU64,
-    /// When someone last did something (for auto-lock and for ending when idle).
-    last_activity: Mutex<Instant>,
+    /// When the person last did something, as time since boot with sleep counted (for auto-lock
+    /// and for ending when idle).
+    last_activity: Mutex<std::time::Duration>,
     quit: Notify,
     /// Why it quits, for the log.
     quit_reason: Mutex<String>,
@@ -101,9 +104,10 @@ impl Core {
             grants: trust::Grants::default(),
             agents: agents::Agents::default(),
             asking: Mutex::new(HashMap::new()),
+            asked: Mutex::new(Vec::new()),
             conns: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
-            last_activity: Mutex::new(Instant::now()),
+            last_activity: Mutex::new(clock::since_boot()),
             quit: Notify::new(),
             quit_reason: Mutex::new(String::new()),
             mcp_bundle: Mutex::new(None),

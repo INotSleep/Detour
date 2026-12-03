@@ -583,10 +583,22 @@ fn tray_set<R: tauri::Runtime>(app: tauri::AppHandle<R>, keep: State<'_, Keep>, 
     tray.set_tooltip(Some(&texts.tooltip)).map_err(e)
 }
 
-/// Brings the window forward: an agent or a terminal waits for an answer in it.
+/// An agent or a terminal waits for an answer in the window: it comes out of the tray and asks
+/// for attention (the taskbar flashes), but doesn't take the keyboard from what the person is
+/// typing in, where a key meant for that would answer the question.
 #[tauri::command]
-fn window_show<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
-    show_window(&app);
+fn window_attention<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    if let Some(t) = app.try_state::<TrayOnly>() {
+        t.0.store(false, Ordering::Relaxed);
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        if !w.is_visible().unwrap_or(true) {
+            let _ = w.show();
+        }
+        if !w.is_focused().unwrap_or(false) {
+            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+        }
+    }
 }
 
 /// The tray icon, when this system has a tray; the menu comes from the window (`tray_set`).
@@ -662,7 +674,8 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             mcp_client_set,
             mcp_client_token,
             tray_set,
-            window_show,
+            window_attention,
+            open_web_link,
             cli_status,
             cli_install,
             webview::window_failure,

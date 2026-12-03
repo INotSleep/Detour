@@ -524,6 +524,14 @@ export interface OpenedSession {
 
 /* ---------- demo backend (browser, team vaults) ---------- */
 
+/** What the demo's agents ask (`?agentAsk`, `?agentCommand`). */
+function demoAgentAsks(): AgentRequest[] {
+  const host = { vaultId: "acme", hostId: "h10", label: "api-1", team: "Acme Infra" };
+  if (/[?&]agentAsk\b/.test(location.search)) return [{ id: "r1", at: Date.now(), agent: "Claude Code", type: "access", hosts: [host], scopes: ["connect", "files:read"], ttl: "1d", reason: null }];
+  if (/[?&]agentCommand\b/.test(location.search)) return [{ id: "r2", at: Date.now(), agent: "Claude Code", type: "command", tokenId: "t1", host, command: "systemctl restart api" }];
+  return [];
+}
+
 const demoUnlocked = () => !/[?&](setup|locked)\b/.test(location.search);
 
 function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], privateKey: string, passphrase: string | null, remember: boolean): SshKey {
@@ -548,7 +556,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "local_modified", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_show", "cli_status", "cli_install", "window_failure", "core_restart"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -904,7 +912,12 @@ export const api = {
 
   /** Events of the core; returns a way to stop listening. */
   onCoreEvent(cb: (e: CoreEvent) => void): () => void {
-    if (!real) return () => {};
+    if (!real) {
+      // The demo's terminal asking to use Detour (`?terminalAsk`), as `detour` in a new terminal does.
+      if (!/[?&]terminalAsk\b/.test(location.search)) return () => {};
+      const timer = setTimeout(() => cb({ name: "trust.requested", data: { id: 1, terminal: { name: "pwsh.exe", pid: 4812, host: "WindowsTerminal.exe" } } }), 400);
+      return () => clearTimeout(timer);
+    }
     const stop = listen<CoreEvent>("core-event", (e) => cb(e.payload));
     return () => void stop.then((f) => f());
   },
@@ -916,16 +929,17 @@ export const api = {
 
   /** Answers a terminal that asked to use Detour (`detour` run in a terminal not trusted yet). */
   trustAnswer(id: number, allow: boolean): Promise<void> {
-    return invoke("trust_answer", { id, allow });
+    return real ? invoke("trust_answer", { id, allow }) : Promise.resolve();
   },
 
   /** What agents wait on: requests for access, commands of tokens that ask each time. */
   agentsPending(): Promise<AgentRequest[]> {
-    return real ? invoke("agents_pending") : Promise.resolve([]);
+    return real ? invoke("agents_pending") : Promise.resolve(demoAgentAsks());
   },
 
   /** Allows or denies a request; for access the person may keep fewer hosts and rights. Returns the new token. */
   agentsAnswer(id: string, allow: boolean, opts: { ttl?: AgentTtl; scopes?: AgentScope[]; hosts?: { vaultId: string; hostId: string }[]; reach?: AgentReach[]; always?: boolean } = {}): Promise<{ tokenId: string; token: string } | null> {
+    if (!real) return Promise.resolve(null);
     return invoke("agents_answer", { id, allow, ...opts });
   },
 
@@ -995,9 +1009,9 @@ export const api = {
     return invoke("cli_install");
   },
 
-  /** Brings the window forward (from the tray): someone waits for an answer in it. */
-  windowShow(): Promise<void> {
-    return real ? invoke("window_show") : Promise.resolve();
+  /** Shows the window (from the tray) and asks for the person's attention: someone waits for an answer in it. */
+  windowAttention(): Promise<void> {
+    return real ? invoke("window_attention") : Promise.resolve();
   },
 
   /** Takes a token away: its sessions, file browsers and tunnels close. */
