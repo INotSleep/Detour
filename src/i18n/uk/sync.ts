@@ -47,6 +47,9 @@ const uk: typeof en = {
   replaceKey: "Замінити ключ",
   was: "Був",
   now: "Зараз",
+  addMineTitle: "Додати хости й ключі цього пристрою до синхронізованого сховища?",
+  addMine: "Додати й підключити",
+  deleteHere: "Видалити й тут",
 };
 
 export default uk;

@@ -47,6 +47,9 @@ const zh: typeof en = {
   replaceKey: "替换密钥",
   was: "原来",
   now: "现在",
+  addMineTitle: "要把此设备的主机和密钥加入同步的保险库吗？",
+  addMine: "加入并连接",
+  deleteHere: "在此处也删除",
 };
 
 export default zh;

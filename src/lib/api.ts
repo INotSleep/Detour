@@ -43,7 +43,8 @@ export type CoreError =
   | { kind: "connect" | "io" | "internal"; message: string }
   | { kind: "invalidId"; reason: string }
   | { kind: "forbidden" | "notATeamVault" | "folderNotEmpty" | "rootChanged" | "alreadyMember" }
-  | { kind: "notASyncVault" | "invalidCode" | "codeExpired" | "syncHasTeams" | "syncExists" }
+  | { kind: "notASyncVault" | "invalidCode" | "codeExpired" | "syncHasTeams" | "syncExists" | "syncHasRecords" | "syncDamaged" }
+  | { kind: "syncDeletes"; count: number }
   | { kind: "wrongFilePassword" | "notADetourFile" | "noAddressColumn" | "newerFile" | "keyInUse" | "repoKeyMissing" }
   | { kind: "git"; message: string }
   | { kind: "drive"; provider: string; message: string }
@@ -100,6 +101,9 @@ export function errorText(e: unknown): string {
     case "repoKeyMissing": return t.repoKeyMissing;
     case "syncHasTeams": return t.syncHasTeams;
     case "syncExists": return t.syncExists;
+    case "syncHasRecords": return t.syncHasRecords;
+    case "syncDamaged": return t.syncDamaged;
+    case "syncDeletes": return t.syncDeletes(e.count);
     case "notTrusted": return t.notTrusted;
     case "unavailable": return t.unavailable(e.path);
     case "git": return gitReason(e.message);
@@ -129,6 +133,7 @@ function gitReason(message: string) {
   if (message.includes("github sign-in denied")) return t.githubDenied;
   if (message.includes("token rejected")) return t.tokenRejected;
   if (message.includes("use https")) return t.httpsOnly;
+  if (message.includes("only for github.com")) return t.githubOnly;
   if (message.includes("not a smart Git server")) return t.notGit;
   if (message.includes("repository not found")) return t.notFound;
   if (message.includes("unsafe")) return t.unsafe;
@@ -1167,13 +1172,16 @@ export const api = {
     if ("drive" in place) return invoke("sync_enable_drive", { drive: place.drive });
     return invoke("sync_enable_git", { url: place.url, auth: place.auth, token: place.token ?? null, github: place.github ?? false, trustFingerprint: trustFingerprint ?? null });
   },
-  /** Joins the vault this person syncs on other devices, with a pairing code or the recovery key. */
-  syncJoin: (place: SyncPlace, code: string, trustFingerprint?: string): Promise<SyncInfo> => {
-    if (!real) return demoSync.join(place, code);
-    if ("path" in place) return invoke("sync_join_folder", { path: place.path, code });
-    if ("drive" in place) return invoke("sync_join_drive", { drive: place.drive, code });
-    return invoke("sync_join_git", { url: place.url, auth: place.auth, token: place.token ?? null, github: place.github ?? false, code, trustFingerprint: trustFingerprint ?? null });
+  /** Joins the vault this person syncs on other devices, with a pairing code or the recovery key.
+   *  `merge`: the person agreed to add this device's own hosts and keys to it (asked on `syncHasRecords`). */
+  syncJoin: (place: SyncPlace, code: string, merge: boolean, trustFingerprint?: string): Promise<SyncInfo> => {
+    if (!real) return demoSync.join(place, code, merge);
+    if ("path" in place) return invoke("sync_join_folder", { path: place.path, code, merge });
+    if ("drive" in place) return invoke("sync_join_drive", { drive: place.drive, code, merge });
+    return invoke("sync_join_git", { url: place.url, auth: place.auth, token: place.token ?? null, github: place.github ?? false, code, merge, trustFingerprint: trustFingerprint ?? null });
   },
+  /** Deletes here what the last sync held back (`syncDeletes`), then syncs. */
+  syncAllowDeletions: (): Promise<{ changed: boolean; status: SyncInfo }> => (real ? invoke("sync_allow_deletions") : demoSync.now()),
   syncAddDevice: (): Promise<Pairing> => (real ? invoke("sync_add_device") : demoSync.addDevice()),
   syncRecoveryKey: (): Promise<string> => (real ? invoke("sync_recovery_key") : demoSync.recoveryKey()),
   syncDisable: (): Promise<void> => (real ? invoke("sync_disable") : demoSync.disable()),

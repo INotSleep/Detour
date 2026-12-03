@@ -39,6 +39,9 @@ export function SyncSettings() {
       if (r.status.error) toast({ text: syncErrorText(r.status), tone: "error" });
     } catch (e) {
       toast({ text: errorText(e), tone: "error" });
+      // A sync held for the person says why in the status, with what to do.
+      const status = await api.syncStatus().catch(() => null);
+      if (status) setSync(status);
     } finally {
       setSyncing(false);
     }
@@ -79,6 +82,8 @@ export function SyncSettings() {
           <Button size="sm" onClick={() => setDialog("serverKey")}>{t.replaceServerKey}</Button>
         ) : sync.error?.kind === "driveSignIn" ? (
           <Button size="sm" variant="primary" onClick={() => setDialog("driveSignIn")}>{all.teams.drive.signInFix(driveNames[sync.error.provider as DriveProvider] ?? sync.error.provider)}</Button>
+        ) : sync.error?.kind === "syncDeletes" ? (
+          <Button size="sm" variant="danger" loading={syncing} onClick={() => void run(() => api.syncAllowDeletions())}>{t.deleteHere}</Button>
         ) : tokenRejected(sync.error) ? (
           <Button size="sm" onClick={() => setDialog("token")}>{githubIssue(sync.error) ? all.teams.github.fix : t.newToken}</Button>
         ) : (
@@ -166,6 +171,8 @@ function EnableDialog({ onClose }: { onClose: () => void }) {
   const [enabled, setEnabled] = useState<SyncInfo | null>(null);
   // The vault is there already: this device joins it.
   const [joining, setJoining] = useState(false);
+  // Joining would add this device's own hosts and keys to that vault: the person decides.
+  const [askMerge, setAskMerge] = useState(false);
   const [code, setCode] = useState("");
 
   const setStorage = (p: Partial<Storage>) => {
@@ -189,9 +196,9 @@ function EnableDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const join = async () => {
+  const join = async (merge = false) => {
     try {
-      const status = await api.syncJoin(placeOf(storage), code.trim(), serverKey ?? undefined);
+      const status = await api.syncJoin(placeOf(storage), code.trim(), merge, serverKey ?? undefined);
       setSync(status);
       await refreshPersonal();
       toast({ text: t.enabled, tone: "success" });
@@ -199,6 +206,7 @@ function EnableDialog({ onClose }: { onClose: () => void }) {
     } catch (e) {
       const fp = unknownServerKey(e);
       if (fp) return setServerKey(fp);
+      if (isCoreError(e) && e.kind === "syncHasRecords") return setAskMerge(true);
       const onCode = isCoreError(e) && (e.kind === "invalidCode" || e.kind === "codeExpired");
       setError({ field: onCode ? "code" : "storage", text: storageError(e) });
     }
@@ -264,6 +272,18 @@ function EnableDialog({ onClose }: { onClose: () => void }) {
       )}
       {serverKey && <ServerKeyCard url={storage.url} fingerprint={serverKey} />}
       {error?.field === "storage" && <span className="field-error">{error.text}</span>}
+      {askMerge && (
+        <ConfirmDialog
+          title={t.addMineTitle}
+          confirm={t.addMine}
+          onClose={() => setAskMerge(false)}
+          onConfirm={async () => {
+            setBusy(true);
+            await join(true);
+            setBusy(false);
+          }}
+        />
+      )}
     </Modal>
   );
 }

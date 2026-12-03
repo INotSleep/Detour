@@ -47,6 +47,9 @@ const ru: typeof en = {
   replaceKey: "Заменить ключ",
   was: "Был",
   now: "Сейчас",
+  addMineTitle: "Добавить хосты и ключи этого устройства в синхронизируемое хранилище?",
+  addMine: "Добавить и подключить",
+  deleteHere: "Удалить и здесь",
 };
 
 export default ru;

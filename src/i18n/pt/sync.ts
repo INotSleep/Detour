@@ -47,6 +47,9 @@ const pt: typeof en = {
   replaceKey: "Substituir chave",
   was: "Antes",
   now: "Agora",
+  addMineTitle: "Adicionar os hosts e chaves deste dispositivo ao cofre sincronizado?",
+  addMine: "Adicionar e conectar",
+  deleteHere: "Excluir aqui também",
 };
 
 export default pt;
