@@ -30,6 +30,13 @@ pub(crate) fn failed(reason: &str) -> Error {
     Error::Proxy { reason: reason.to_string() }
 }
 
+/// Whether a host's name or address can go as it is into a request line, a header or a link:
+/// no spaces, control characters or URL delimiters. An IPv6 address may come in brackets.
+pub(crate) fn plain_host(host: &str) -> bool {
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    !bare.is_empty() && !bare.chars().any(|c| c.is_control() || c.is_whitespace() || "/?#@[]\\".contains(c))
+}
+
 pub(crate) async fn reach(address: &str, port: u16) -> Result<TcpStream> {
     let tcp = TcpStream::connect((address, port)).await.map_err(|_| failed("unreachable"))?;
     let _ = tcp.set_nodelay(true);

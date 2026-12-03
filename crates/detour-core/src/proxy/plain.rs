@@ -5,7 +5,7 @@ use base64::Engine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::{failed, reach};
+use super::{failed, plain_host, reach};
 use crate::Result;
 
 /// SOCKS5 (RFC 1928), with user and password (RFC 1929) when `user` is not empty.
@@ -73,11 +73,11 @@ pub async fn socks5(address: &str, port: u16, user: &str, password: Option<&str>
 
 /// An HTTP proxy's `CONNECT`, with Basic authentication when `user` is not empty.
 pub async fn http_connect(address: &str, port: u16, user: &str, password: Option<&str>, target: &str, target_port: u16) -> Result<TcpStream> {
-    // The target goes into the request line and a header as it is: only a plain host name or address.
-    let target = target.trim_start_matches('[').trim_end_matches(']');
-    if target.is_empty() || target.chars().any(|c| c.is_control() || c.is_whitespace() || "/?#@[]\\".contains(c)) {
+    // The target goes into the request line and a header as it is.
+    if !plain_host(target) {
         return Err(failed("protocol"));
     }
+    let target = target.trim_start_matches('[').trim_end_matches(']');
     let mut s = reach(address, port).await?;
     let io = |_| failed("protocol");
     let authority = if target.contains(':') { format!("[{target}]:{target_port}") } else { format!("{target}:{target_port}") };
