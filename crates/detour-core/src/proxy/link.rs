@@ -48,7 +48,8 @@ fn escape(s: &str) -> String {
 /// A proxy read from a `vless://` link or a WireGuard config, without an id.
 pub fn parse(text: &str) -> Result<ProxyEntry> {
     let t = text.trim();
-    if t.len() > 6 && t[..7].eq_ignore_ascii_case("vless:/") {
+    // Pasted text is anything: compared without cutting it at a byte that may be inside a character.
+    if t.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("vless:/")) {
         return vless(t);
     }
     if t.contains("[Interface]") || t.contains("[interface]") {
@@ -58,7 +59,7 @@ pub fn parse(text: &str) -> Result<ProxyEntry> {
 }
 
 fn vless(link: &str) -> Result<ProxyEntry> {
-    let rest = &link["vless://".len()..];
+    let rest = link.get(..8).filter(|p| p.eq_ignore_ascii_case("vless://")).and_then(|_| link.get(8..)).ok_or_else(invalid)?;
     let (rest, name) = rest.split_once('#').map(|(r, n)| (r, unescape(n))).unwrap_or((rest, String::new()));
     let (main, query) = rest.split_once('?').unwrap_or((rest, ""));
     let main = main.trim_end_matches('/');
@@ -267,6 +268,16 @@ mod tests {
         assert_eq!(refused("vless://id@h:1?encryption=mlkem768x25519plus.native.0rtt.x"), "unsupported:VLESS encryption");
         assert_eq!(refused("vless://id@h:1?type=xhttp&alpn=h3"), "unsupported:HTTP/3");
         assert_eq!(refused("vless://nothing"), "protocol");
+    }
+
+    #[test]
+    fn links_with_non_ascii_text_are_refused() {
+        for text in ["Привет мир", "vless:/é@h:1", "vless:/", "vless:/x", "vlessé://id@h:1"] {
+            assert!(matches!(parse(text), Err(Error::Proxy { .. })), "{text}");
+        }
+        // Text after the scheme may be anything a name holds.
+        let p = parse("VLESS://b831381d-6324-4d53-ad4f-8cda48b30811@h:1#Привет").unwrap();
+        assert_eq!(p.name, "Привет");
     }
 
     #[test]
