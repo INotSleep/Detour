@@ -5,6 +5,7 @@
 //! Tokens stay on this device: they are not part of what syncs.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -100,6 +101,9 @@ impl AgentToken {
     }
 }
 
+/// Where agents' folders are, in the data folder.
+const AGENT_FILES: &str = "agent-files";
+
 fn hash(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -146,10 +150,17 @@ impl Store {
         if t.names(vault_id, host_id) {
             return true;
         }
-        if t.reach.is_empty() {
-            return false;
+        match self.host_group(vault_id, host_id) {
+            Some(group) => self.token_reaches_in(t, vault_id, host_id, &group),
+            None => false,
         }
-        let Some(group) = self.host_group(vault_id, host_id) else { return false };
+    }
+
+    /// Would the token reach this host if it were in `group` (an edit is checked before it is made).
+    pub fn token_reaches_in(&self, t: &AgentToken, vault_id: &str, host_id: &str, group: &str) -> bool {
+        if t.names(vault_id, host_id) {
+            return true;
+        }
         t.reach.iter().any(|r| match r {
             Reach::All => true,
             Reach::Vault { vault_id: v } => v == vault_id,
@@ -169,6 +180,59 @@ impl Store {
         self.team(vault_id).ok()?.view().data.hosts.into_iter().find(|h| h.id == host_id).map(|h| h.group)
     }
 
+    /// The folder an agent's file transfers on this computer stay in, made if missing.
+    pub fn agent_files_dir(&self, token_id: &str) -> Result<PathBuf> {
+        if token_id.is_empty() || !token_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(Error::Forbidden);
+        }
+        let root = self.dir.join(AGENT_FILES);
+        let dir = root.join(token_id);
+        for d in [&root, &dir] {
+            match std::fs::symlink_metadata(d) {
+                Ok(m) if m.file_type().is_symlink() || !m.is_dir() => return Err(Error::Forbidden),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(d)?,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(dir)
+    }
+
+    /// A path an agent names for its files: in its folder, through no link, never `..`. A path
+    /// it got back (absolute, in the folder) names the same. With `make`, missing folders on the
+    /// way are made. The file itself may not be a link either: a transfer neither reads nor
+    /// writes through one.
+    pub fn agent_path(&self, token_id: &str, name: &str, make: bool) -> Result<PathBuf> {
+        let dir = self.agent_files_dir(token_id)?;
+        let rel = match Path::new(name).strip_prefix(&dir) {
+            Ok(r) => r.to_string_lossy().to_string(),
+            Err(_) => name.to_string(),
+        };
+        let parts: Vec<&str> = rel.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
+        // `..` leaves the folder; a colon is a drive or a stream on Windows, and a trailing dot or
+        // space is dropped there, naming another file than the one checked.
+        let plain = |p: &&str| *p != ".." && !p.contains(':') && !p.chars().any(|c| c.is_control()) && !p.ends_with(['.', ' ']);
+        if Path::new(&rel).has_root() || !parts.iter().all(plain) {
+            return Err(Error::Forbidden);
+        }
+        let mut path = dir;
+        for (i, part) in parts.iter().enumerate() {
+            path.push(part);
+            match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.file_type().is_symlink() => return Err(Error::Forbidden),
+                Ok(m) if i + 1 < parts.len() && !m.is_dir() => return Err(Error::Forbidden),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if make && i + 1 < parts.len() {
+                        std::fs::create_dir(&path)?;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(path)
+    }
+
     pub fn agent_token_scope_add(&mut self, id: &str, scope: Scope) -> Result<()> {
         let t = self.vault_mut()?.agents.iter_mut().find(|t| t.id == id).ok_or_else(|| Error::NotFound { what: "token".into() })?;
         t.scopes.insert(scope);
@@ -185,5 +249,42 @@ impl Store {
             self.save()?;
         }
         Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agents_paths_stay_in_its_folder() {
+        let dir = std::env::temp_dir().join(format!("detour-test-{}", crate::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        let folder = s.agent_files_dir("t1").unwrap();
+        assert!(folder.starts_with(&dir) && folder.is_dir());
+
+        let made = s.agent_path("t1", "logs/today/app.log", true).unwrap();
+        assert_eq!(made, folder.join("logs").join("today").join("app.log"));
+        assert!(folder.join("logs").join("today").is_dir());
+        // A path it was given back names the same file.
+        assert_eq!(s.agent_path("t1", &made.display().to_string(), false).unwrap(), made);
+        let outside = std::env::temp_dir().join("elsewhere.txt").display().to_string();
+        for bad in ["../x", "logs/../../x", "/etc/passwd", r"C:\Windows\x", r"..\x", "x:stream", "name.", &outside] {
+            assert!(matches!(s.agent_path("t1", bad, true), Err(Error::Forbidden)), "{bad}");
+        }
+        assert!(matches!(s.agent_files_dir("../t1"), Err(Error::Forbidden)));
+
+        // A link in the folder is not gone through (where the system lets a test make one).
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(std::env::temp_dir(), folder.join("out")).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(std::env::temp_dir(), folder.join("out")).is_ok();
+        if linked {
+            assert!(matches!(s.agent_path("t1", "out/x", true), Err(Error::Forbidden)));
+            assert!(matches!(s.agent_path("t1", "out", false), Err(Error::Forbidden)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

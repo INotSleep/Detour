@@ -716,10 +716,13 @@ impl TeamVault {
         let old_hosts: BTreeMap<String, Host> = self.records::<Host>(Coll::Host).into_iter().map(|h| (h.id.clone(), h)).collect();
         for v in &update.hosts {
             let old = old_hosts.get(&v.id);
-            // Also look at deleted records, so undoing a delete keeps the password.
-            let kept = self.any_record::<Host>(&v.id).and_then(|h| h.password);
+            // Also look at deleted records, so undoing a delete keeps the password. A saved
+            // password goes only where it went before: pointed elsewhere, it is typed in again.
+            let to = crate::store::destination(&v.address, v.port, &v.proxy, &v.proxy_id);
+            let was = self.any_record::<Host>(&v.id);
+            let kept = was.as_ref().filter(|h| crate::store::destination(&h.address, h.port, &h.proxy, &h.proxy_id) == to).and_then(|h| h.password.clone());
             let password = v.new_password.clone().filter(|p| !p.is_empty()).or(kept);
-            let kept_proxy = self.any_record::<Host>(&v.id).and_then(|h| h.proxy_password);
+            let kept_proxy = was.filter(|h| crate::store::proxy_destination(&h.proxy) == crate::store::proxy_destination(&v.proxy)).and_then(|h| h.proxy_password);
             let proxy_password = v.new_proxy_password.clone().filter(|p| !p.is_empty()).or(kept_proxy);
             let host = Host {
                 id: v.id.clone(),

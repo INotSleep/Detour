@@ -177,7 +177,7 @@ The app pulls and pushes on "Sync", every 20 seconds, and right after every edit
 
 One person's devices share their personal vault through a folder or a Git repository, in the same format, with the same transports and the same integrity checks as a team. The synced vault has a single member: the person's identity, which every one of their devices holds. `vault.json` marks it as personal, so it can't be joined as a team and a team can't be joined as one.
 
-What syncs: hosts with their passwords, keys with private parts and passphrases, snippets, tunnels, pinned server keys, own logins for team hosts, and the list of teams. What stays on each device: login times, where a team sits on this device, team read positions, the sync settings and the device's master password.
+What syncs: hosts with their passwords, keys with private parts and passphrases, snippets, tunnels, pinned server keys, own logins for team hosts, and the list of teams. What stays on each device: login times, which server each host was last connected to, where a team sits on this device, team read positions, the sync settings and the device's master password.
 
 **Teams on other devices.** Each joined team is a record with its id, name, creator and, for a team in Git, its repository, login and token (secret). Another device of the same person joins a team in Git by itself (it is the same member, and the creator was confirmed when the team was first joined); a team in a folder waits for its folder on that device, which must hold that very team. Leaving a team on one device leaves it on all of them; its storage is untouched. Pinned server keys and own logins have no ids of their own; their record ids are keyed with the identity, so the storage can't guess endpoints from them.
 

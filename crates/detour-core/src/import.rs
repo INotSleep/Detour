@@ -279,7 +279,7 @@ pub fn read_known_hosts(path: &Path) -> KnownHostsFile {
 
 impl KnownEntry {
     pub fn to_known(&self) -> KnownHost {
-        KnownHost { endpoint: self.endpoint.clone(), key: self.key.clone(), fingerprint: self.fingerprint.clone(), added_at: now_ms() }
+        KnownHost { endpoint: crate::store::normalize_endpoint(&self.endpoint), key: self.key.clone(), fingerprint: self.fingerprint.clone(), added_at: now_ms() }
     }
 }
 

@@ -259,6 +259,28 @@ impl ProxyKind {
     }
 }
 
+impl ProxyKind {
+    /// Who a proxy's secrets go to: the server it reaches and what proves that server is the one.
+    /// Secrets saved for one destination are never sent to another (see `ProxyEntry::from_view`).
+    pub fn destination(&self) -> String {
+        match self {
+            ProxyKind::Socks5 { address, port, .. } => format!("socks5 {}:{port}", normalize_address(address)),
+            ProxyKind::Http { address, port, .. } => format!("http {}:{port}", normalize_address(address)),
+            ProxyKind::Wireguard { endpoint, public_key, .. } => format!("wireguard {} {public_key}", normalize_address(endpoint)),
+            ProxyKind::Vless { address, port, security, sni, public_key, pinned_cert, encryption, transport, host, .. } => {
+                format!("vless {}:{port} {security:?} {} {public_key} {pinned_cert} {encryption} {transport:?} {}", normalize_address(address), normalize_address(sni), normalize_address(host))
+            }
+        }
+    }
+}
+
+/// An address as hosts and pinned keys are compared by: a name's case and a trailing dot
+/// don't make another server.
+pub fn normalize_address(address: &str) -> String {
+    let a = address.trim();
+    a.strip_suffix('.').unwrap_or(a).to_ascii_lowercase()
+}
+
 impl ProxyEntry {
     pub fn secret(&self, field: &str) -> Option<&String> {
         match field {
@@ -281,9 +303,12 @@ impl ProxyEntry {
     }
 
     /// A proxy as a UI edited it, with the secrets it typed in or else those kept from `old`.
-    /// Secrets the kind doesn't use are dropped; a typed empty one is removed.
+    /// Secrets the kind doesn't use are dropped; a typed empty one is removed. Secrets kept from
+    /// `old` stay only while the proxy still leads to the same server: pointed elsewhere, it
+    /// needs them typed in again.
     pub fn from_view(v: ProxyView, old: Option<&ProxyEntry>) -> ProxyEntry {
         let mut p = ProxyEntry { id: v.id, name: v.name, kind: v.kind, password: None, private_key: None, preshared_key: None, uuid: None };
+        let old = old.filter(|o| o.kind.destination() == p.kind.destination());
         for field in p.kind.secrets() {
             let value = match v.new_secrets.get(*field) {
                 Some(typed) => Some(typed.clone()).filter(|s| !s.is_empty()),
@@ -614,6 +639,15 @@ pub struct VaultData {
     /// This person's own settings of groups, by `<vault>/team:<name>` or `<vault>/mine:<id>`.
     #[serde(default)]
     pub group_prefs: std::collections::BTreeMap<String, GroupPrefs>,
+    /// The server each host was last connected to (`<vault>/<host id>` -> its endpoint), on this
+    /// device: a host pointed at another address then meets that server's pinned key, so the
+    /// change shows as a changed key, not as a server never seen.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub host_pins: std::collections::BTreeMap<String, String>,
+    /// Hosts (`<vault>/<host id>`) whose address or way there an agent set, on this device: a new
+    /// server key for them is the person's to accept, whatever the agent's token allows.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub agent_endpoints: std::collections::BTreeSet<String>,
     /// Team hosts this person forwards ssh-agent to (`<team id>/<host id>`). Never shared:
     /// whoever edits a team host must not be able to reach its members' keys.
     #[serde(default)]
