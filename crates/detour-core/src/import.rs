@@ -63,6 +63,126 @@ pub fn ssh_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh"))
 }
 
+/* ---------- files an imported config names ---------- */
+
+// What is imported often comes from someone else (a colleague's config, another client's
+// export), and so do the paths in it. A file it names is read only when it is a regular file
+// on this computer, and only so much of it.
+
+/// Most a list of hosts (an export, `known_hosts`) is read up to.
+pub(crate) const FILE_MAX: u64 = 16 << 20;
+/// Most a private key or one file of an OpenSSH config is read up to.
+pub(crate) const SMALL_FILE_MAX: u64 = 1 << 20;
+
+/// Whether a path, by its form alone, is on this computer. On Windows that is a drive path:
+/// not a share (`\\server\share`, which Windows would sign in to with the person's account),
+/// a device (`\\.\`, `NUL`, `COM1`) or an NT path (`\??\`).
+pub(crate) fn is_local_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        for c in path.components() {
+            match c {
+                Component::Prefix(p) if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => return false,
+                Component::Normal(name) => {
+                    let name = name.to_string_lossy();
+                    // `?` and `*` can't be in a Windows file name; `\??\` is how NT paths start.
+                    if name.contains(['?', '*']) || is_device_name(&name) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    true
+}
+
+/// `CON`, `NUL`, `COM1`, `LPT1.txt` and the like: Windows opens a device for these anywhere.
+#[cfg(windows)]
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    let numbered = |prefix: &str| stem.strip_prefix(prefix).is_some_and(|n| matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$") || numbered("COM") || numbered("LPT")
+}
+
+/// `path` with the links in it followed, each of them only to a path on this computer (see
+/// `is_local_path`); None when one leads elsewhere or links go on too long. Nothing on the
+/// way is opened: links are read, not followed by the system.
+pub(crate) fn resolve_local(path: &Path) -> Option<PathBuf> {
+    fn go(path: &Path, links: &mut u32) -> Option<PathBuf> {
+        use std::path::Component;
+        if !is_local_path(path) {
+            return None;
+        }
+        let path = std::path::absolute(path).ok()?;
+        if !is_local_path(&path) {
+            return None;
+        }
+        let mut out = PathBuf::new();
+        for c in path.components() {
+            match c {
+                Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::Normal(name) => {
+                    let next = out.join(name);
+                    match std::fs::symlink_metadata(&next) {
+                        Ok(m) if m.file_type().is_symlink() => {
+                            *links += 1;
+                            if *links > 32 {
+                                return None;
+                            }
+                            let target = std::fs::read_link(&next).ok()?;
+                            out = go(&out.join(target), links)?;
+                        }
+                        _ => out = next,
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+    go(path, &mut 0)
+}
+
+/// A regular file on this computer that `path` leads to (see `resolve_local`), without opening it.
+pub(crate) fn local_file(path: &Path) -> Option<PathBuf> {
+    let real = resolve_local(path)?;
+    std::fs::metadata(&real).ok()?.is_file().then_some(real)
+}
+
+/// The bytes of a regular file on this computer (see `local_file`), if it has at most `max`.
+pub(crate) fn read_local(path: &Path, max: u64) -> Option<Vec<u8>> {
+    read_regular(&local_file(path)?, max)
+}
+
+/// The bytes of a regular file, if it has at most `max`: never a device, a pipe or a folder,
+/// which could be endless or never answer.
+pub(crate) fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    // Should it have become a pipe since, opening it doesn't wait for a writer.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NONBLOCK);
+    let file = open.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut out = Vec::with_capacity(meta.len() as usize);
+    file.take(max + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= max).then_some(out)
+}
+
 fn local_user() -> String {
     std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "root".into())
 }
@@ -163,16 +283,39 @@ fn matches(patterns: &[String], host: &str, steps: &mut u64) -> bool {
     hit
 }
 
-/// Files an `Include` names: relative ones are in `~/.ssh`; `*` and `?` in the file name are expanded.
-fn included(arg: &str, ssh: &Path, home: &Path) -> Vec<PathBuf> {
+/// How deep `Include`s go, how many files a config and its includes may be, and how much
+/// they may hold together.
+const INCLUDE_DEPTH: usize = 8;
+const CONFIG_FILES: usize = 64;
+const CONFIG_BYTES: u64 = 4 << 20;
+/// Entries of a folder looked through for an `Include` with `*` or `?`.
+const INCLUDE_DIR_ENTRIES: usize = 4096;
+
+/// A config and the files it includes, being read.
+struct Reading<'a> {
+    /// The config's own folder: files are included from it and the folders in it only.
+    root: &'a Path,
+    home: &'a Path,
+    /// Files read so far, by where they really are: none is read twice.
+    read: HashSet<PathBuf>,
+    bytes: u64,
+}
+
+/// Files an `Include` names: relative ones are in the config's folder; `*` and `?` in the file
+/// name are expanded. A file outside that folder is left out.
+fn included(arg: &str, r: &Reading) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for word in words(arg) {
-        let path = expand_home(&word, home);
-        let path = if path.is_absolute() { path } else { ssh.join(path) };
+        let path = expand_home(&word, r.home);
+        let path = if path.is_absolute() { path } else { r.root.join(path) };
+        if !path.starts_with(r.root) || path.components().any(|c| c == std::path::Component::ParentDir) {
+            continue;
+        }
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         if name.contains(['*', '?']) {
             let Some(dir) = path.parent() else { continue };
-            let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| glob(&name, &n.to_string_lossy()))).collect();
+            let Some(entries) = resolve_local(dir).and_then(|d| std::fs::read_dir(d).ok()) else { continue };
+            let mut found: Vec<PathBuf> = entries.take(INCLUDE_DIR_ENTRIES).flatten().filter(|e| glob(&name, &e.file_name().to_string_lossy())).map(|e| dir.join(e.file_name())).collect();
             found.sort();
             out.extend(found);
         } else {
@@ -182,35 +325,48 @@ fn included(arg: &str, ssh: &Path, home: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn read_blocks(path: &Path, ssh: &Path, home: &Path, depth: usize, blocks: &mut Vec<Block>) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
+/// The blocks of one file of a config. The config itself is read wherever it is (the person
+/// chose it); the files it includes only when they are regular files on this computer.
+fn read_blocks(path: &Path, r: &mut Reading, depth: usize, blocks: &mut Vec<Block>) {
+    let real = if depth == 0 { resolve_local(path).unwrap_or_else(|| path.to_path_buf()) } else {
+        let Some(real) = local_file(path) else { return };
+        real
+    };
+    if r.read.len() >= CONFIG_FILES || !r.read.insert(real.clone()) {
+        return;
+    }
+    let Some(bytes) = read_regular(&real, SMALL_FILE_MAX.min(CONFIG_BYTES - r.bytes)) else { return };
+    r.bytes += bytes.len() as u64;
+    let Ok(text) = String::from_utf8(bytes) else { return };
     for line in text.lines() {
         let Some((key, value)) = split_line(line) else { continue };
         match key.as_str() {
             "host" => blocks.push(Block { patterns: words(&value), options: Vec::new() }),
             // Match conditions depend on how ssh is run: its options are not taken.
             "match" => blocks.push(Block { patterns: Vec::new(), options: Vec::new() }),
-            "include" if depth < 8 => {
-                for file in included(&value, ssh, home) {
-                    read_blocks(&file, ssh, home, depth + 1, blocks);
+            "include" if depth < INCLUDE_DEPTH => {
+                for file in included(&value, r) {
+                    read_blocks(&file, r, depth + 1, blocks);
                 }
             }
-            _ => {
+            "include" => {}
+            _ => match blocks.last_mut() {
+                Some(b) => b.options.push((key, value)),
                 // Options before any Host line apply to every host.
-                if blocks.is_empty() {
-                    blocks.push(Block { patterns: vec!["*".into()], options: Vec::new() });
-                }
-                blocks.last_mut().unwrap().options.push((key, value));
-            }
+                None => blocks.push(Block { patterns: vec!["*".into()], options: vec![(key, value)] }),
+            },
         }
     }
 }
 
 /// The hosts a config names (patterns are defaults, not hosts), with every option resolved.
 pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
-    let ssh = path.parent().unwrap_or(home).to_path_buf();
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = path.parent().unwrap_or(home).to_path_buf();
     let mut blocks = Vec::new();
-    read_blocks(path, &ssh, home, 0, &mut blocks);
+    let home_abs = std::path::absolute(home).unwrap_or_else(|_| home.to_path_buf());
+    let mut reading = Reading { root: &root, home: &home_abs, read: HashSet::new(), bytes: 0 };
+    read_blocks(&path, &mut reading, 0, &mut blocks);
     let mut aliases: Vec<String> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     for b in &blocks {
@@ -304,7 +460,7 @@ pub fn parse_hop(hop: &str, default_user: &str) -> (String, String, u16) {
 /// or `@cert-authority` lines are left out.
 pub fn read_known_hosts(path: &Path) -> KnownHostsFile {
     let mut out = KnownHostsFile::default();
-    let Ok(text) = std::fs::read_to_string(path) else { return out };
+    let Some(text) = read_regular(path, FILE_MAX).and_then(|b| String::from_utf8(b).ok()) else { return out };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
@@ -362,6 +518,101 @@ Host named
         assert_eq!(h[1].key_file, None, "IdentityFile none means ssh-agent");
         assert_eq!(h[2].key_file.as_deref(), Some(ssh.join("work").display().to_string().as_str()));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn temp(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("detour-import-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn aliases(config: &Path) -> Vec<String> {
+        read_config(config, config.parent().unwrap()).into_iter().map(|h| h.alias).collect()
+    }
+
+    #[test]
+    fn includes_stay_in_the_config_folder() {
+        let outside = temp("outside");
+        std::fs::write(outside.join("other"), "Host outside\n").unwrap();
+        let dir = temp("inside");
+        std::fs::create_dir_all(dir.join("conf.d")).unwrap();
+        std::fs::write(dir.join("conf.d").join("a"), "Host sub\n").unwrap();
+        std::fs::write(dir.join("conf.d").join("up"), "Include ../../*/other\n").unwrap();
+        let o = outside.join("other").display().to_string();
+        let parent = format!("../{}/other", outside.file_name().unwrap().to_string_lossy());
+        std::fs::write(dir.join("config"), format!("Include \"{o}\"\nInclude {parent}\nInclude conf.d/*\nHost own\n")).unwrap();
+        assert_eq!(aliases(&dir.join("config")), ["sub", "own"]);
+    }
+
+    #[test]
+    fn includes_read_each_file_once_and_within_limits() {
+        let dir = temp("fan");
+        // Each file includes all of them: read once each, not again and again.
+        for i in 0..10 {
+            std::fs::write(dir.join(format!("c{i}")), format!("Include c*\nHost h{i}\n")).unwrap();
+        }
+        std::fs::write(dir.join("config"), "Include config c*\nHost top\n").unwrap();
+        let started = std::time::Instant::now();
+        let found = aliases(&dir.join("config"));
+        assert_eq!(found.len(), 11, "{found:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // More files than a config may include: the rest are left out.
+        let many = temp("many");
+        for i in 0..CONFIG_FILES + 10 {
+            std::fs::write(many.join(format!("f{i:03}")), format!("Host m{i}\n")).unwrap();
+        }
+        std::fs::write(many.join("config"), "Include f*\n").unwrap();
+        assert_eq!(aliases(&many.join("config")).len(), CONFIG_FILES - 1);
+    }
+
+    #[test]
+    fn only_regular_files_are_read() {
+        let dir = temp("regular");
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("big"), vec![b'#'; SMALL_FILE_MAX as usize + 1]).unwrap();
+        std::fs::write(dir.join("config"), "Include folder big\nHost ok\n").unwrap();
+        assert_eq!(aliases(&dir.join("config")), ["ok"]);
+        assert!(read_regular(&dir.join("folder"), 10).is_none());
+        assert!(read_regular(&dir.join("config"), 5).is_none(), "too big");
+        assert!(read_regular(&dir.join("config"), 1000).is_some());
+        #[cfg(unix)]
+        {
+            assert!(read_regular(Path::new("/dev/zero"), FILE_MAX).is_none());
+            let fifo = dir.join("fifo");
+            let c = std::ffi::CString::new(fifo.display().to_string()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            std::fs::write(dir.join("config"), "Include fifo\nInclude /dev/zero\nHost ok\n").unwrap();
+            assert_eq!(aliases(&dir.join("config")), ["ok"]);
+            assert!(local_file(&fifo).is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shares_and_devices_are_not_local() {
+        for p in [r"\\server\share\key", "//server/share/key", r"\\?\UNC\server\share\key", r"\\.\NUL", r"\\.\pipe\x", r"\??\UNC\server\share\key", r"\??\C:\key", "NUL", r"C:\keys\con.txt", r"C:\keys\COM1", "lpt3", r"\\?\GLOBALROOT\Device\Null"] {
+            assert!(!is_local_path(Path::new(p)), "{p}");
+            assert!(resolve_local(Path::new(p)).is_none(), "{p}");
+            assert!(read_local(Path::new(p), FILE_MAX).is_none(), "{p}");
+        }
+        for p in [r"C:\Users\me\.ssh\id_ed25519", r"\\?\C:\keys\id", "keys/id", r"D:\console\nul-free"] {
+            assert!(is_local_path(Path::new(p)), "{p}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn links_are_followed_only_to_this_computer() {
+        let dir = temp("links");
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::fs::write(dir.join("real").join("key"), "k").unwrap();
+        let junction = dir.join("j");
+        let ok = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&junction).arg(dir.join("real")).output().unwrap();
+        assert!(ok.status.success());
+        assert_eq!(read_local(&junction.join("key"), 10).as_deref(), Some(&b"k"[..]));
+        assert_eq!(resolve_local(&junction.join("key")).unwrap(), resolve_local(&dir.join("real").join("key")).unwrap());
+        let _ = std::process::Command::new("cmd").args(["/C", "rmdir"]).arg(&junction).output();
     }
 
     #[test]
