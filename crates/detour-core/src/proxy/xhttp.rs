@@ -34,6 +34,16 @@ use crate::model::{ProxyEntry, ProxyKind, VlessSecurity};
 
 type Body = BoxBody<Bytes, io::Error>;
 
+/// Padding in a request's headers, at most: past what CDNs and web servers in front of Xray take in a header.
+const MAX_PADDING: u32 = 64 * 1024;
+/// What one packet-up POST carries, at most (Xray sends 1 MB by default; the server's own setting
+/// is an upper bound, so smaller posts always pass).
+const MAX_POST: u32 = 4 << 20;
+/// The wait between packet-up POSTs, at most.
+const MAX_POST_GAP_MS: u32 = 1000;
+/// Seconds between pings of a kept connection, at most.
+const MAX_KEEP_ALIVE_SECS: u64 = 3600;
+
 /// A range like Xray's: `"100-1000"` or a number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Range(u32, u32);
@@ -44,7 +54,7 @@ impl<'de> Deserialize<'de> for Range {
         let bad = || serde::de::Error::custom("range");
         let (a, b) = match &v {
             serde_json::Value::Number(n) => {
-                let n = n.as_u64().ok_or_else(bad)? as u32;
+                let n = n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(bad)?;
                 (n, n)
             }
             // Xray takes "" for nothing.
@@ -130,6 +140,34 @@ impl Xmux {
     fn pick(r: Option<Range>) -> u32 {
         r.map(Range::pick).unwrap_or(0)
     }
+
+    /// How often a kept connection is pinged: never if negative, 45 s if unset.
+    fn keep_alive(self) -> Option<Duration> {
+        match self.h_keep_alive_period {
+            Some(s) if s > 0 => Some(Duration::from_secs((s as u64).min(MAX_KEEP_ALIVE_SECS))),
+            Some(s) if s < 0 => None,
+            _ => Some(Duration::from_secs(45)),
+        }
+    }
+}
+
+/// A link's `extra`, with sizes that can't be met refused.
+fn extra(text: &str) -> Result<Extra> {
+    if text.trim().is_empty() {
+        return Ok(Extra::default());
+    }
+    let e: Extra = serde_json::from_str(text).map_err(|_| failed("unsupported:extra"))?;
+    if let Some(Range(a, b)) = e.x_padding_bytes
+        && b > MAX_PADDING
+    {
+        return Err(failed(&format!("unsupported:xPaddingBytes {a}-{b}")));
+    }
+    Ok(e)
+}
+
+/// Whether a link's `extra` is one this client can follow, as far as it can tell before connecting.
+pub(super) fn check_extra(text: &str) -> Result<()> {
+    extra(text).map(|_| ())
 }
 
 /// Everything about how requests are made.
@@ -352,11 +390,7 @@ impl Dialer {
     /// A new HTTP/2 connection, pinged so that one gone dead is noticed.
     async fn dial_two(&self) -> Result<hyper::client::conn::http2::SendRequest<Body>> {
         let io = TokioIo::new(self.dial().await?);
-        let period = match self.xmux.h_keep_alive_period {
-            Some(s) if s > 0 => Some(Duration::from_secs(s as u64)),
-            Some(s) if s < 0 => None,
-            _ => Some(Duration::from_secs(45)),
-        };
+        let period = self.xmux.keep_alive();
         let mut b = hyper::client::conn::http2::Builder::new(TokioExecutor::new());
         b.timer(TokioTimer::new()).keep_alive_interval(period).keep_alive_timeout(Duration::from_secs(20)).keep_alive_while_idle(true);
         let (send, conn) = b.handshake(io).await.map_err(|_| failed("protocol"))?;
@@ -393,7 +427,7 @@ impl Dialer {
                     })),
                     reusable_until: match Xmux::pick(x.h_max_reusable_secs) {
                         0 => None,
-                        n => Some(Instant::now() + Duration::from_secs(n as u64)),
+                        n => Instant::now().checked_add(Duration::from_secs(n as u64)),
                     },
                 };
                 let found = (send, shared.running.clone(), shared.left_requests.clone());
@@ -499,7 +533,7 @@ fn session_id() -> String {
 /// A VLESS stream to `target:port` through an XHTTP proxy.
 pub async fn connect(p: &ProxyEntry) -> Result<tokio::io::DuplexStream> {
     let ProxyKind::Vless { address, security, sni, alpn, host, path, mode, extra, .. } = &p.kind else { return Err(failed("protocol")) };
-    let extra: Extra = if extra.trim().is_empty() { Extra::default() } else { serde_json::from_str(extra).map_err(|_| failed("unsupported:extra"))? };
+    let extra = self::extra(extra)?;
     if extra.download_settings.is_some() {
         return Err(failed("unsupported:downloadSettings"));
     }
@@ -568,7 +602,7 @@ pub async fn connect(p: &ProxyEntry) -> Result<tokio::io::DuplexStream> {
                     Http::Two => downlink,
                     Http::One => dialer.connect().await?.0,
                 };
-                let max = plan.extra.sc_max_each_post_bytes.unwrap_or(Range(1_000_000, 1_000_000)).pick().max(1) as usize;
+                let max = plan.extra.sc_max_each_post_bytes.unwrap_or(Range(1_000_000, 1_000_000)).pick().clamp(1, MAX_POST) as usize;
                 let gap = plan.extra.sc_min_posts_interval_ms.unwrap_or(Range(30, 30));
                 tokio::spawn(async move {
                     let mut seq = 0u64;
@@ -581,7 +615,7 @@ pub async fn connect(p: &ProxyEntry) -> Result<tokio::io::DuplexStream> {
                             Ok(n) => n,
                         };
                         let mut chunk = buf[..n].to_vec();
-                        let wait = Duration::from_millis(gap.pick() as u64);
+                        let wait = Duration::from_millis(gap.pick().min(MAX_POST_GAP_MS) as u64);
                         tokio::time::sleep_until(last + wait).await;
                         // Whatever arrived while waiting goes in the same post.
                         while chunk.len() < max {
@@ -658,5 +692,18 @@ mod tests {
         let e: Extra = serde_json::from_str(r#"{"xPaddingBytes":"200-50","scMaxEachPostBytes":500000}"#).unwrap();
         assert_eq!(e.x_padding_bytes, Some(Range(50, 200)));
         assert_eq!(e.sc_max_each_post_bytes, Some(Range(500000, 500000)));
+        // A number that doesn't fit is refused, not cut.
+        assert!(serde_json::from_str::<Extra>(r#"{"scMaxEachPostBytes":4294967296}"#).is_err());
+    }
+
+    #[test]
+    fn padding_beyond_what_servers_take_is_refused() {
+        assert!(extra(r#"{"xPaddingBytes":"100-65536"}"#).is_ok());
+        assert!(matches!(extra(r#"{"xPaddingBytes":"100-65537"}"#), Err(crate::Error::Proxy { reason }) if reason == "unsupported:xPaddingBytes 100-65537"));
+        assert!(extra(r#"{"xPaddingBytes":4294967295}"#).is_err());
+        assert!(extra(r#"{"xPaddingBytes":"1-99999999999"}"#).is_err());
+        // Sizes and waits that only shape the traffic are kept within reach instead.
+        let e = extra(r#"{"scMaxEachPostBytes":4294967295,"scMinPostsIntervalMs":4294967295,"xmux":{"hKeepAlivePeriod":9223372036854775807,"hMaxReusableSecs":4294967295}}"#).unwrap();
+        assert_eq!(e.xmux.keep_alive(), Some(Duration::from_secs(MAX_KEEP_ALIVE_SECS)));
     }
 }

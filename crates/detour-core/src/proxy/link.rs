@@ -98,6 +98,10 @@ fn vless(link: &str) -> Result<ProxyEntry> {
     if transport == VlessTransport::Xhttp && alpn.len() == 1 && alpn[0] == "h3" {
         return Err(bad("HTTP/3"));
     }
+    let extra = take("extra");
+    if transport == VlessTransport::Xhttp {
+        super::xhttp::check_extra(&extra)?;
+    }
     let kind = ProxyKind::Vless {
         address,
         port,
@@ -113,7 +117,7 @@ fn vless(link: &str) -> Result<ProxyEntry> {
         path: take("path"),
         host: take("host"),
         mode: take("mode"),
-        extra: take("extra"),
+        extra,
         params: q,
     };
     let name = if name.is_empty() { at.to_string() } else { name };
@@ -267,6 +271,7 @@ mod tests {
         assert_eq!(refused("vless://id@h:1?type=ws"), "unsupported:ws");
         assert_eq!(refused("vless://id@h:1?encryption=mlkem768x25519plus.native.0rtt.x"), "unsupported:VLESS encryption");
         assert_eq!(refused("vless://id@h:1?type=xhttp&alpn=h3"), "unsupported:HTTP/3");
+        assert_eq!(refused("vless://id@h:1?type=xhttp&extra=%7B%22xPaddingBytes%22%3A%22100-1000000%22%7D"), "unsupported:xPaddingBytes 100-1000000");
         assert_eq!(refused("vless://nothing"), "protocol");
     }
 
