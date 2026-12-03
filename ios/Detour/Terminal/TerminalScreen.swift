@@ -130,12 +130,15 @@ struct TerminalHost: UIViewRepresentable {
         nonisolated func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
         nonisolated func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 
-        nonisolated func clipboardCopy(source: TerminalView, content: Data) {
-            if let s = String(data: content, encoding: .utf8) { UIPasteboard.general.string = s }
-        }
+        // A server's request to write to the clipboard (OSC 52) is ignored: what it put there would
+        // be pasted later as if the person had copied it. The person's own copy doesn't come here.
+        nonisolated func clipboardCopy(source: TerminalView, content: Data) {}
 
+        // A link in the output (OSC 8) says one thing and may point elsewhere, and other schemes
+        // open other apps (this one's own `detour://` too): only web links, after showing where.
         nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-            if let url = URL(string: link) { DispatchQueue.main.async { UIApplication.shared.open(url) } }
+            guard let url = URL(string: link), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host?.isEmpty == false else { return }
+            MainActor.assumeIsolated { session?.linkToOpen = url }
         }
     }
 }
@@ -421,6 +424,16 @@ private struct SessionScreen<Sessions: View>: View {
             }
         }
         .ignoresSafeArea(.keyboard)
+        .alert(
+            "Open this link?",
+            isPresented: Binding(get: { session.linkToOpen != nil }, set: { if !$0 { session.linkToOpen = nil } }),
+            presenting: session.linkToOpen
+        ) { url in
+            Button("Cancel", role: .cancel) {}
+            Button("Open") { UIApplication.shared.open(url) }
+        } message: { url in
+            Text(verbatim: url.absoluteString)
+        }
         .sheet(isPresented: $session.customizing) {
             NavigationStack {
                 KeyboardEditor()

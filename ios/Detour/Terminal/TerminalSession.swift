@@ -26,6 +26,8 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published private(set) var keysKeyboard = false
     /// The keys keyboard asked for its settings.
     @Published var customizing = false
+    /// A web link the server's output asked to open: shown to the person first.
+    @Published var linkToOpen: URL?
     private var keysView: KeysInputView?
     /// The password or passphrase typed for this session, kept in memory while it is open: the
     /// shell's history is read with it.
