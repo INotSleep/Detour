@@ -15,7 +15,7 @@ import { comboLabel, hit, keysOf } from "../lib/shortcuts";
 import { movingPanes, paneSession, type Side, type SplitDir } from "../lib/panes";
 import { loginUser } from "../lib/groups";
 import { tr, useT } from "../i18n";
-import { Button, IconButton } from "./ui";
+import { Button, IconButton, Modal, useSettled } from "./ui";
 
 export type { SplitDir };
 /** What a split opens: a terminal to the same host, to one chosen, or a file browser of the same host. */
@@ -61,12 +61,14 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
   const [question, setQuestion] = useState<Question | null>(null);
   const [searching, setSearching] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // A link the server wrote (OSC 8) that was clicked: opened only once the person says so.
+  const [link, setLink] = useState<string | null>(null);
   const cb = useRef({ onStatus, onExit, onSplit, onMoveFocus, clipboard: settings.clipboard, highlight: settings.highlight });
   cb.current = { onStatus, onExit, onSplit, onMoveFocus, clipboard: settings.clipboard, highlight: settings.highlight };
 
   const copySelection = async () => {
     const term = termRef.current;
-    const text = term?.getSelection();
+    const text = term && visibleSelection(term);
     if (!term || !text) return false;
     await api.clipboardWrite(text);
     term.clearSelection();
@@ -74,7 +76,7 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
   };
 
   const paste = async () => {
-    const text = await api.clipboardRead();
+    const text = pasteable((await api.clipboardRead()) ?? "");
     if (text) termRef.current?.paste(text);
     termRef.current?.focus();
   };
@@ -89,6 +91,13 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
       // Search highlights use decorations.
       allowProposedApi: true,
       theme: terminalColors(themes.terminal),
+      // Links a server writes go to the browser only when they are web links, and after asking.
+      linkHandler: {
+        allowNonHttpProtocols: false,
+        activate: (_e, uri) => {
+          if (/^https?:\/\/[^\s]+$/i.test(uri) && !/[\p{Cc}\p{Cf}]/u.test(uri)) setLink(uri);
+        },
+      },
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
@@ -282,9 +291,66 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
           onClosePane={onClosePane}
         />
       )}
-      {question && <HostKeyCard host={ws.hosts.find((h) => h.id === question.via) ?? host} question={question} />}
+      {question && <HostKeyCard host={ws.hosts.find((h) => h.id === question.via) ?? host} question={question} active={active} />}
+      {link && (
+        <Modal
+          title={tr().terminal.link.title}
+          onClose={() => setLink(null)}
+          onSubmit={() => {
+            setLink(null);
+            void api.openWebLink(link).catch((e) => toast({ text: errorText(e), tone: "error" }));
+          }}
+          footer={
+            <>
+              <Button type="button" variant="ghost" onClick={() => setLink(null)}>{tr().common.cancel}</Button>
+              <Button type="submit" variant="primary">{tr().terminal.link.open}</Button>
+            </>
+          }
+        >
+          <div className="modal-text mono link-preview">{link}</div>
+        </Modal>
+      )}
     </div>
   );
+}
+
+/**
+ * What is selected, as it shows: text the server hid (SGR 8, concealed) is copied as spaces,
+ * not as what it hides. A selection without hidden text is the terminal's own.
+ */
+function visibleSelection(term: Terminal): string {
+  const text = term.getSelection();
+  const at = term.getSelectionPosition();
+  if (!text || !at) return text;
+  const buf = term.buffer.active;
+  const cell = buf.getNullCell();
+  const lines: { text: string; wrapped: boolean }[] = [];
+  let hidden = false;
+  for (let y = at.start.y; y <= at.end.y; y++) {
+    const line = buf.getLine(y);
+    if (!line) continue;
+    const from = y === at.start.y ? at.start.x : 0;
+    const to = y === at.end.y ? at.end.x : term.cols;
+    let out = "";
+    for (let x = from; x < to; x++) {
+      if (!line.getCell(x, cell) || cell.getWidth() === 0) continue;
+      if (cell.isInvisible()) hidden = true;
+      out += cell.isInvisible() ? " ".repeat(cell.getWidth()) : cell.getChars() || " ";
+    }
+    lines.push({ text: out, wrapped: line.isWrapped });
+  }
+  if (!hidden) return text;
+  // A wrapped line goes on the one before it; others end with a line break, without trailing spaces.
+  return lines.reduce((acc, l, i) => (i === 0 ? l.text : l.wrapped ? acc + l.text : `${acc.trimEnd()}\n${l.text}`), "").trimEnd();
+}
+
+/**
+ * Text to paste into a terminal without control characters other than tabs and line breaks:
+ * an escape (the end of a bracketed paste among them) or a control key in it would act on
+ * the terminal or the program in it instead of being typed.
+ */
+function pasteable(text: string): string {
+  return text.replace(/\x1b\[20[01]~/g, "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
 }
 
 /** Find in the terminal's output: Enter for the next match, Shift+Enter for the previous one. */
@@ -417,22 +483,34 @@ function TerminalMenu({
   );
 }
 
-function HostKeyCard({ host, question }: { host: Host; question: Question }) {
+/**
+ * A server's key to trust or not. Keys answer it only in this card, when its terminal is the
+ * one in front and the card has the focus: never a key typed in another terminal or tab.
+ */
+function HostKeyCard({ host, question, active }: { host: Host; question: Question; active: boolean }) {
   const t = useT();
   const k = t.terminal.hostKey;
   const changed = question.kind === "changed";
+  const settled = useSettled();
+  const safe = useRef<HTMLButtonElement>(null);
+  const primary = useRef<HTMLButtonElement>(null);
+  // In front, the card takes the focus: Enter is its default answer, Esc backs out.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") question.answer("cancel");
-      if (e.key === "Enter" && !changed) question.answer("trust");
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [question, changed]);
+    if (active && settled) (changed ? safe : primary).current?.focus();
+  }, [active, changed, settled]);
 
   return (
     <div className="hostkey-backdrop" onMouseDown={(e) => e.stopPropagation()}>
-      <div className={`hostkey-card ${changed ? "danger" : ""}`} role="alertdialog" aria-label={k.label}>
+      <div
+        className={`hostkey-card ${changed ? "danger" : ""}`}
+        role="alertdialog"
+        aria-label={k.label}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          e.stopPropagation();
+          question.answer("cancel");
+        }}
+      >
         <div className="hostkey-head">
           {changed ? <ShieldAlert size={20} /> : <ShieldQuestion size={20} />}
           <h2>{changed ? k.changed : k.unknown}</h2>
@@ -454,13 +532,13 @@ function HostKeyCard({ host, question }: { host: Host; question: Question }) {
         <div className="hostkey-actions">
           {changed ? (
             <>
-              <Button variant="ghost" className="danger-text" onClick={() => question.answer("replace")}>{k.replace}</Button>
-              <Button variant="primary" autoFocus onClick={() => question.answer("cancel")}>{k.stop}</Button>
+              <Button variant="ghost" className="danger-text" disabled={!settled} onClick={() => question.answer("replace")}>{k.replace}</Button>
+              <Button variant="primary" ref={safe} onClick={() => question.answer("cancel")}>{k.stop}</Button>
             </>
           ) : (
             <>
               <Button variant="ghost" onClick={() => question.answer("cancel")}>{t.common.cancel}</Button>
-              <Button variant="primary" autoFocus onClick={() => question.answer("trust")}>{k.trust}</Button>
+              <Button variant="primary" ref={primary} disabled={!settled} onClick={() => question.answer("trust")}>{k.trust}</Button>
             </>
           )}
         </div>

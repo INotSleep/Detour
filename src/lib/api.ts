@@ -1087,6 +1087,12 @@ export const api = {
   teamRollbackPlan: (id: string, to: Rollback): Promise<{ items: RollbackItem[] }> => invoke("team_rollback_plan", { id, to }),
   teamRollback: (id: string, to: Rollback): Promise<{ view: TeamView; done: { applied: number; skipped: number; entry: string | null } }> => invoke("team_rollback", { id, to }),
 
+  /** Opens a web link from a terminal in the browser, once the person said so: http and https only. */
+  async openWebLink(url: string): Promise<void> {
+    if (real) return invoke("open_web_link", { url });
+    window.open(url, "_blank", "noopener");
+  },
+
   /** Native folder picker; null if cancelled or not in the app window. */
   /** Opens a page in the system browser (only the sites in the capabilities: GitHub, the drives' sign-ins, Ko-fi). */
   async openInBrowser(url: string): Promise<void> {

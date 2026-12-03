@@ -753,6 +753,7 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .modal-head h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 650; }
 .modal-body { padding: 12px 20px 4px; display: flex; flex-direction: column; gap: 14px; }
 .modal-text { color: var(--text-2); }
+.link-preview { word-break: break-all; user-select: text; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 18px 20px 18px; }
 .modal-foot-left { margin-right: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
 .modal-foot-left .muted { display: inline-flex; align-items: center; gap: 6px; }
