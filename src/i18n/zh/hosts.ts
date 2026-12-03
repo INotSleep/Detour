@@ -42,6 +42,7 @@ const zh: typeof en = {
   restore: "撤销",
   duplicated: (name: string) => `已创建“${name}”的副本`,
   sshCommandCopied: "已复制 ssh 命令",
+  sshCommandUnsafe: "地址或用户名包含 shell 会误读的字符",
   panel: {
     saved: "已保存",
     passwordForgotten: "已从保险库移除密码",

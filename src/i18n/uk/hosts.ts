@@ -42,6 +42,7 @@ const uk: typeof en = {
   restore: "Повернути",
   duplicated: (name: string) => `Створено копію «${name}»`,
   sshCommandCopied: "Команду ssh скопійовано",
+  sshCommandUnsafe: "В адресі чи імені користувача є символи, які оболонка зрозуміє не так",
   panel: {
     saved: "Збережено",
     passwordForgotten: "Пароль видалено зі сховища",

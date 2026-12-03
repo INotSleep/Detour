@@ -1,17 +1,31 @@
 import type { Auth, Host, SavedProxy, SshKey } from "./types";
+import { validAddress, validUser, withoutHidden } from "./valid";
 
-/** A name ssh takes after `Host`: no spaces, commas or patterns. */
-const alias = (label: string) => label.trim().replace(/[\s,*?!"]+/g, "-") || "host";
+// A team's hosts are written by other people, and an ssh config or a pasted command runs what
+// it says: a value goes in only when it is valid, and quoted where ssh or a shell would read it
+// as more than a word. The same as `crates/detour-core/src/export.rs`.
+
+/** A name ssh takes after `Host`: letters, digits and `._+@:-`, nothing it reads as a pattern, a comment or another word. */
+const alias = (label: string) => label.trim().replace(/[^\p{Alphabetic}\p{N}._+@:-]+/gu, "-") || "host";
 
 /** A file name for a key, the same on every system. */
-export const keyFileName = (name: string) => name.trim().replace(/[\s\\/:*?"<>|]+/g, "-") || "key";
+export const keyFileName = (name: string) => name.trim().replace(/[\s\p{Cc}\p{Cf}\u2028\u2029\\/:*?"<>|]+/gu, "-") || "key";
 
-const arg = (s: string) => (/\s/.test(s) ? `"${s}"` : s);
+/** A value of an ssh config line: quoted when it has spaces or quotes, which ssh reads as more than one word. */
+const arg = (s: string) => (/[\s"']/.test(s) ? `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : s);
+
+/** An argument of a POSIX shell command, quoted when it holds more than plain characters. */
+export const shellWord = (s: string) => (/^[A-Za-z0-9@%+=:,./_-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
+/** An argument of a `ProxyCommand`: ssh runs it through the shell after expanding `%` tokens. */
+const proxyWord = (s: string) => shellWord(s).replace(/%/g, "%%");
 
 /** Who logs in: a team host may have your own login instead of the shared one. */
 function login(h: Host): { user: string; auth: Auth } {
   return h.own?.active ? { user: h.own.user, auth: h.own.auth } : { user: h.user, auth: h.auth };
 }
+
+const safe = (h: Host) => validAddress(h.address) && validUser(login(h).user);
 
 /** The keys these hosts log in with. */
 export function keysOf(hosts: Host[], keys: SshKey[]): SshKey[] {
@@ -51,9 +65,14 @@ export function sshConfig(hosts: Host[], all: Host[], keys: SshKey[], proxies: S
   let group: string | undefined;
   for (const h of list) {
     const lines: string[] = [];
-    if (h.group && h.group !== group) lines.push(`# ${h.group}`);
+    if (h.group && h.group !== group) lines.push(`# ${withoutHidden(h.group)}`);
     group = h.group;
     const { user, auth } = login(h);
+    if (!safe(h)) {
+      lines.push(`# ${names.get(h.id)}: left out, its address or user name has characters ssh would misread`);
+      blocks.push(lines.join("\n"));
+      continue;
+    }
     lines.push(`Host ${names.get(h.id)}`, `  HostName ${h.address}`, `  User ${user}`);
     if (h.port !== 22) lines.push(`  Port ${h.port}`);
     if (auth.type === "key") {
@@ -62,19 +81,26 @@ export function sshConfig(hosts: Host[], all: Host[], keys: SshKey[], proxies: S
     }
     const saved = h.proxyId ? proxies.find((x) => x.id === h.proxyId) : undefined;
     // OpenSSH has no way through WireGuard or VLESS.
-    if (saved && (saved.kind.type === "wireguard" || saved.kind.type === "vless")) lines.push(`  # Detour reaches it through ${saved.kind.type === "wireguard" ? "WireGuard" : "VLESS"} proxy "${saved.name}"`);
+    if (saved && (saved.kind.type === "wireguard" || saved.kind.type === "vless")) lines.push(`  # Detour reaches it through ${saved.kind.type === "wireguard" ? "WireGuard" : "VLESS"} proxy "${withoutHidden(saved.name)}"`);
     const p = saved ? (saved.kind.type === "socks5" || saved.kind.type === "http" ? saved.kind : null) : h.proxy;
-    if (p?.type === "jump") lines.push(`  ProxyJump ${names.get(p.hostId)}`);
-    if (p?.type === "socks5") lines.push(`  ProxyCommand nc -X 5 -x ${p.address}:${p.port} %h %p`);
-    if (p?.type === "http") lines.push(`  ProxyCommand nc -X connect -x ${p.address}:${p.port}${p.user ? ` -P ${p.user}` : ""} %h %p`);
+    if (p?.type === "jump") {
+      const id = p.hostId;
+      const jump = list.find((j) => j.id === id);
+      const name = names.get(id);
+      if (name) lines.push(jump && safe(jump) ? `  ProxyJump ${name}` : `  # goes through ${name}, which is left out`);
+    } else if (p && (!validAddress(p.address) || (p.user && !validUser(p.user)))) {
+      lines.push("  # its proxy is left out: its address or user name has characters ssh would misread");
+    } else if (p?.type === "socks5") lines.push(`  ProxyCommand nc -X 5 -x ${proxyWord(`${p.address}:${p.port}`)} %h %p`);
+    else if (p?.type === "http") lines.push(`  ProxyCommand nc -X connect -x ${proxyWord(`${p.address}:${p.port}`)}${p.user ? ` -P ${proxyWord(p.user)}` : ""} %h %p`);
     if (h.forwardAgent) lines.push("  ForwardAgent yes");
     blocks.push(lines.join("\n"));
   }
   return blocks.join("\n\n") + "\n";
 }
 
-/** One host as an `ssh` command. */
-export function sshCommand(h: Host, all: Host[]): string {
+/** One host as an `ssh` command; null when it or a host it goes through has an address or user name a shell or ssh would misread. */
+export function sshCommand(h: Host, all: Host[]): string | null {
+  if (!safe(h)) return null;
   const { user } = login(h);
   const parts = ["ssh"];
   if (h.forwardAgent) parts.push("-A");
@@ -84,11 +110,13 @@ export function sshCommand(h: Host, all: Host[]): string {
     const id = at.proxy.hostId;
     const jump = all.find((x) => x.id === id);
     if (!jump) break;
+    if (!safe(jump)) return null;
     hops.unshift(`${login(jump).user}@${jump.address}${jump.port !== 22 ? `:${jump.port}` : ""}`);
     at = jump;
   }
-  if (hops.length) parts.push("-J", hops.join(","));
+  if (hops.length) parts.push("-J", shellWord(hops.join(",")));
   if (h.port !== 22) parts.push("-p", String(h.port));
-  parts.push(`${user}@${h.address}`);
+  // Nothing after `--` is an option, whatever it starts with.
+  parts.push("--", shellWord(`${user}@${h.address}`));
   return parts.join(" ");
 }

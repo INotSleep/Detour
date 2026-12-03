@@ -6,6 +6,7 @@ import type { ProxyKind, ProxySecret, ProxyType, SavedProxy } from "../lib/types
 import { atLeast, writable } from "../lib/teams";
 import { Button, Checkbox, Empty, Field, IconButton, Menu, Modal, PageHeader, PasswordInput, Segmented } from "./ui";
 import { tr, useT } from "../i18n";
+import { validAddress, validName, validUser } from "../lib/valid";
 
 export const proxyIcon: Record<ProxyType, LucideIcon> = { socks5: Network, http: Globe, wireguard: Shield, vless: Waypoints };
 
@@ -345,12 +346,15 @@ export function ProxyDialog({ proxy, parsed, onClose, onCreated }: { proxy: Save
   const savedHint = (k: ProxySecret) => (proxy?.saved.includes(k) && proxy.kind.type === d.type ? t.saved : "");
 
   const errors: Record<string, string | null> = {};
+  const rules = tx.common.errors.invalidField;
+  errors.name = validName(d.name) ? null : rules.name;
   if (d.type === "socks5" || d.type === "http" || d.type === "vless") {
-    errors.address = d.address.trim() ? null : e.required;
+    errors.address = !d.address.trim() ? e.required : validAddress(d.address.trim()) ? null : rules.address;
     errors.port = portOk(d.port) ? null : e.port;
   }
+  if (d.type === "socks5" || d.type === "http") errors.user = validUser(d.user.trim()) ? null : rules.user;
   if (d.type === "wireguard") {
-    errors.endpoint = /^\S+:\d{1,5}$/.test(d.endpoint.trim()) ? null : e.endpoint;
+    errors.endpoint = !/^\S+:\d{1,5}$/.test(d.endpoint.trim()) ? e.endpoint : validAddress(d.endpoint.trim()) ? null : rules.address;
     errors.peerKey = wgKey(d.peerKey) ? null : e.key;
     errors.privateKey = d.secrets.privateKey ? (wgKey(d.secrets.privateKey) ? null : e.key) : has("privateKey") ? null : e.required;
     errors.presharedKey = d.secrets.presharedKey && !wgKey(d.secrets.presharedKey) ? e.key : null;
@@ -451,8 +455,8 @@ export function ProxyDialog({ proxy, parsed, onClose, onCreated }: { proxy: Save
         <>
           {addressRow}
           <div className="row">
-            <Field label={t.user}>
-              <input className="input mono" value={d.user} onChange={(x) => set({ user: x.target.value })} placeholder={t.noLogin} autoComplete="off" spellCheck={false} />
+            <Field label={t.user} error={err("user")}>
+              <input className={`input mono ${cls("user")}`} value={d.user} onChange={(x) => set({ user: x.target.value })} placeholder={t.noLogin} autoComplete="off" spellCheck={false} />
             </Field>
             {d.user.trim() ? secretField("password", t.password) : <div className="field" />}
           </div>
@@ -550,8 +554,8 @@ export function ProxyDialog({ proxy, parsed, onClose, onCreated }: { proxy: Save
         </>
       )}
 
-      <Field label={t.name}>
-        <input className="input" value={d.name} onChange={(x) => set({ name: x.target.value })} placeholder={autoName} />
+      <Field label={t.name} error={err("name")}>
+        <input className={`input ${cls("name")}`} value={d.name} onChange={(x) => set({ name: x.target.value })} placeholder={autoName} />
       </Field>
     </Modal>
   );

@@ -53,7 +53,9 @@ export type CoreError =
   | { kind: "unavailable"; path: string }
   | { kind: "sftp"; message: string }
   | { kind: "cancelled" }
-  | { kind: "notTrusted"; window?: boolean };
+  | { kind: "notTrusted"; window?: boolean }
+  | { kind: "invalidField"; field: string }
+  | { kind: "coreUnknown" | "coreBusy" };
 
 export type SecretKind = "password" | "passphrase";
 
@@ -101,6 +103,9 @@ export function errorText(e: unknown): string {
     case "syncHasTeams": return t.syncHasTeams;
     case "syncExists": return t.syncExists;
     case "notTrusted": return t.notTrusted;
+    case "coreUnknown": return t.coreUnknown;
+    case "coreBusy": return t.coreBusy;
+    case "invalidField": return e.field === "address" || e.field === "user" || e.field === "proxyAddress" || e.field === "proxyUser" ? t.invalidField[e.field] : t.invalidField.name;
     case "unavailable": return t.unavailable(e.path);
     case "git": return gitReason(e.message);
     case "portBusy": return t.portBusy(e.port);

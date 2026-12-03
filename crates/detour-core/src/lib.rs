@@ -28,6 +28,7 @@ pub mod sync;
 pub mod team;
 pub mod tokens;
 pub mod tunnel;
+pub mod valid;
 
 use serde::Serialize;
 
@@ -167,6 +168,9 @@ pub enum Error {
     /// The server does not let us listen on its port (`ssh -R`).
     #[error("server refused to forward port {port}")]
     ForwardRefused { port: u16 },
+    /// A host's or a proxy's field holds what it may not (see `valid`): `field` names which.
+    #[error("invalid {field}")]
+    InvalidField { field: String },
     /// The Git repository or its server said no, or sent something unusable.
     #[error("git: {message}")]
     Git { message: String },

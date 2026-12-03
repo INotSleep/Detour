@@ -300,6 +300,7 @@ impl Store {
         if repo_keys(v).iter().any(|id| v.keys.iter().any(|k| &k.id == id) && !update.keys.iter().any(|k| &k.id == id)) {
             return Err(Error::KeyInUse);
         }
+        check_update(v, &update)?;
         let mut trash_keys = std::mem::take(&mut self.trash_keys);
         let mut trash_passwords = std::mem::take(&mut self.trash_passwords);
         let mut trash_proxies = std::mem::take(&mut self.trash_proxies);
@@ -875,6 +876,9 @@ impl Store {
     pub fn team_own_login_set(&mut self, id: &str, host_id: &str, login: Option<OwnLoginView>) -> Result<TeamView> {
         if self.team(id)?.level(host_id) < Level::View {
             return Err(not_found("host"));
+        }
+        if login.as_ref().is_some_and(|l| !crate::valid::user(&l.user)) {
+            return Err(Error::InvalidField { field: "user".into() });
         }
         let key = format!("{id}/{host_id}");
         let v = self.vault_mut()?;
@@ -1624,6 +1628,28 @@ fn repo_keys(v: &VaultData) -> Vec<String> {
     remotes.filter_map(|r| if let Auth::Key { key_id } = &r.auth { Some(key_id.clone()) } else { None }).collect()
 }
 
+/// What an edit adds or changes in hosts, proxies and groups must be valid (see `valid`).
+/// What it leaves as it was stays even if it isn't, so a vault saved before the rules still saves.
+fn check_update(v: &VaultData, update: &VaultUpdate) -> Result<()> {
+    for h in &update.hosts {
+        let same = v.hosts.iter().any(|o| o.id == h.id && o.group == h.group && o.label == h.label && o.address == h.address && o.user == h.user && o.proxy == h.proxy);
+        if !same {
+            crate::valid::host(h)?;
+        }
+    }
+    for p in update.proxies.iter().flatten() {
+        if !v.proxies.iter().any(|o| o.id == p.id && o.name == p.name && o.kind == p.kind) {
+            crate::valid::proxy(p)?;
+        }
+    }
+    for g in update.groups.iter().flatten() {
+        if !v.groups.iter().any(|o| o.id == g.id && o.name == g.name) && !crate::valid::name(&g.name) {
+            return Err(Error::InvalidField { field: "group".into() });
+        }
+    }
+    Ok(())
+}
+
 pub fn endpoint(host: &Host) -> String {
     format!("{}:{}", host.address, host.port)
 }
@@ -2289,6 +2315,13 @@ impl Store {
                 queue.push((host_id.clone(), false));
             }
         }
+        // A file is someone else's: what it brings must be what this vault takes from the UI.
+        for h in &take {
+            crate::valid::host_fields(&h.group, &h.label, &h.address, &h.user, h.proxy.as_ref())?;
+            if let Some(p) = h.proxy_id.as_ref().and_then(|id| b.proxies.iter().find(|p| &p.id == id)) {
+                crate::valid::proxy_fields(&p.name, &p.kind)?;
+            }
+        }
         let v = self.vault_mut()?;
         let mut keys: HashMap<String, String> = HashMap::new();
         let mut proxies: HashMap<String, String> = HashMap::new();
@@ -2553,6 +2586,45 @@ mod bundle_tests {
         let v = other.vault().unwrap();
         let web = v.hosts.iter().find(|h| h.label == "web").unwrap();
         assert_eq!(v.hosts.iter().find(|h| h.label == "db").unwrap().proxy, Some(Proxy::Jump { host_id: web.id.clone() }));
+    }
+
+    #[test]
+    fn a_file_brings_only_hosts_an_ssh_config_can_hold() {
+        let mut b = bundle::Bundle::new();
+        let mut web = host("web", "10.0.0.1", Auth::Agent);
+        web.group = "Web\nMatch exec \"touch /tmp/x\"".into();
+        b.hosts.push(web);
+        let mut other = store();
+        assert!(matches!(other.bundle_import(&b, &["web".into()]), Err(Error::InvalidField { ref field }) if field == "group"));
+        assert!(other.vault().unwrap().hosts.is_empty());
+        b.hosts[0].group = "Web".into();
+        b.hosts[0].user = "-oProxyCommand=x".into();
+        assert!(matches!(other.bundle_import(&b, &["web".into()]), Err(Error::InvalidField { ref field }) if field == "user"));
+        b.hosts[0].user = "root".into();
+        assert_eq!(other.bundle_import(&b, &["web".into()]).unwrap().hosts, 1);
+    }
+
+    #[test]
+    fn an_edit_checks_what_it_changes_and_keeps_what_was_there() {
+        let mut s = store();
+        // Saved before there were rules.
+        let mut old = host("old", "bad host", Auth::Agent);
+        old.user = "a b".into();
+        s.vault_mut().unwrap().hosts.push(old);
+        s.save().unwrap();
+        let mut update: VaultUpdate = s.view().unwrap().into();
+        assert!(s.put(update.clone()).is_ok());
+        let mut new = HostView::from(&host("new", "10.0.0.5", Auth::Agent));
+        new.address = "10.0.0.5;id".into();
+        update.hosts.push(new.clone());
+        assert!(matches!(s.put(update.clone()), Err(Error::InvalidField { ref field }) if field == "address"));
+        new.address = "10.0.0.5".into();
+        *update.hosts.last_mut().unwrap() = new;
+        update.hosts[0].label = "old\u{202e}".into();
+        assert!(matches!(s.put(update.clone()), Err(Error::InvalidField { ref field }) if field == "label"));
+        update.hosts[0].label = "old one".into();
+        // Changing it means its other fields are checked too.
+        assert!(matches!(s.put(update), Err(Error::InvalidField { ref field }) if field == "address"));
     }
 }
 
