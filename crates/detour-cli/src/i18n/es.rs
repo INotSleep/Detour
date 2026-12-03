@@ -168,6 +168,8 @@ pub const LANG: T = T {
     recovery_keep: "Guárdala en un lugar seguro: abre la bóveda sincronizada sin ninguno de tus dispositivos.",
     sync_enabled: "La sincronización está activada",
     sync_joined: "Este dispositivo ya tiene tu bóveda y la sincroniza",
+    sync_add_mine: "Este dispositivo tiene hosts, claves u otros datos propios. ¿Añadirlos a la bóveda sincronizada? [y/N] ",
+    sync_delete_here: "¿Eliminarlos también en este dispositivo? [y/N] ",
     sync_disabled: "La sincronización está desactivada en este dispositivo; la copia sincronizada se queda donde está",
     code_prompt: "Código de tu otro dispositivo (o la clave de recuperación): ",
     device_code: "Código de un solo uso para tu nuevo dispositivo (válido durante una hora):",
@@ -449,5 +451,8 @@ pub const LANG: T = T {
         ("unreachable", "No se puede contactar con"),
         ("ambiguousHost", "Hay varios hosts con ese nombre"),
         ("driveSignIn", "Vuelve a iniciar sesión en la unidad: detour drive login"),
+        ("syncHasRecords", "Este dispositivo tiene datos propios: se une a la bóveda sincronizada solo si aceptas añadirlos"),
+        ("syncDamaged", "A la bóveda sincronizada le faltan cambios que este dispositivo vio, o tiene cambios que no cuadran: la sincronización está en pausa y aquí no cambió nada"),
+        ("syncDeletes", "Registros eliminados en otro dispositivo esperan tu respuesta (detour sync --now)"),
     ],
 };

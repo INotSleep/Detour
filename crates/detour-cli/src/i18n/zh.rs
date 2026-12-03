@@ -168,6 +168,8 @@ pub const LANG: T = T {
     recovery_keep: "请妥善保管：无需你的任何设备即可用它打开同步保险库。",
     sync_enabled: "同步已开启",
     sync_joined: "此设备现已拥有你的保险库并会同步它",
+    sync_add_mine: "此设备有自己的主机、密钥或其他数据。要把它们加入同步的保险库吗？[y/N] ",
+    sync_delete_here: "也在此设备上删除它们吗？[y/N] ",
     sync_disabled: "此设备上的同步已关闭；同步的副本仍保留在原处",
     code_prompt: "其他设备上的代码（或恢复密钥）： ",
     device_code: "新设备的一次性代码（1 小时内有效）：",
@@ -449,5 +451,8 @@ pub const LANG: T = T {
         ("unreachable", "无法连接"),
         ("ambiguousHost", "有多个主机叫这个名字"),
         ("driveSignIn", "请重新登录云盘：detour drive login"),
+        ("syncHasRecords", "此设备有自己的数据：只有你同意加入这些数据，它才会加入同步的保险库"),
+        ("syncDamaged", "同步的保险库缺少此设备已见过的更改，或含有无法核实的更改：同步已暂停，此处没有任何变化"),
+        ("syncDeletes", "在另一台设备上删除的记录正等待你的答复（detour sync --now）"),
     ],
 };

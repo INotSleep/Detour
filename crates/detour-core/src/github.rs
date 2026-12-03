@@ -269,6 +269,12 @@ pub async fn renew(store: &Mutex<Store>, ep: &Endpoints) -> Result<()> {
     locked(store)?.set_github_login(Some(next))
 }
 
+/// Whether a repository's server may be given this device's GitHub sign-in: github.com only
+/// (and this machine in development builds, where the tests' Git server runs).
+pub fn is_github_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("github.com") || (cfg!(debug_assertions) && matches!(host, "127.0.0.1" | "localhost" | "[::1]"))
+}
+
 /// `owner/repo` of a github.com repository given by its https address.
 pub fn repo_of(url: &str) -> Option<(String, String)> {
     let rest = url.trim().strip_prefix("https://github.com/")?;
@@ -327,6 +333,10 @@ mod tests {
     fn github_repositories_are_recognised_by_their_https_address() {
         assert_eq!(repo_of("https://github.com/acme/team-vault.git"), Some(("acme".into(), "team-vault".into())));
         assert_eq!(repo_of(" https://github.com/acme/vault/ "), Some(("acme".into(), "vault".into())));
+        assert!(is_github_host("github.com") && is_github_host("GitHub.com"));
+        for other in ["github.com.evil.example", "gist.github.com", "evil.example", "githubcom"] {
+            assert!(!is_github_host(other), "{other}");
+        }
         for other in ["git@github.com:acme/vault.git", "https://gitlab.com/acme/vault", "https://github.com/acme", "https://github.com/acme/vault/tree/main", "https://github.com/a b/c"] {
             assert_eq!(repo_of(other), None, "{other}");
         }

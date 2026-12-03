@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 use crate::identity::{Identity, StoredIdentity};
 use crate::model::*;
 use crate::team::log::VaultMeta;
-use crate::team::state::Coll;
-use crate::team::{Change, from_fields};
+use crate::team::state::{Coll, Problem};
+use crate::team::{Change, TeamVault, from_fields};
 use crate::{Error, Result};
 
 /// How long a pairing code works.
@@ -156,6 +156,36 @@ pub fn changes(base: &BTreeMap<String, SyncRecord>, local: &BTreeMap<String, Syn
     out
 }
 
+/// The synced vault's records as this device reads them.
+pub fn synced_records(sv: &TeamVault) -> BTreeMap<String, SyncRecord> {
+    sv.all_records().into_iter().map(|(id, (coll, fields))| (id, SyncRecord { coll, fields })).collect()
+}
+
+/// Whether a problem with the synced vault stops this device from taking anything from it.
+/// A gap, a second version or a log shorter than it was all mean records are missing, and
+/// taking the rest as they are would delete them here. A stray file changes no record.
+pub fn breaks_sync(p: &Problem) -> bool {
+    !matches!(p, Problem::UnknownFile { .. })
+}
+
+/// Records a person made and would miss; pinned server keys and layouts are left out.
+fn counts(coll: Coll) -> bool {
+    !matches!(coll, Coll::KnownHost | Coll::Layout | Coll::GroupPrefs)
+}
+
+/// How many of this device's records another device deleted (the synced vault had them at
+/// the last sync and has them no more), and how many records this device has.
+pub fn deleted_elsewhere(base: &BTreeMap<String, SyncRecord>, local: &BTreeMap<String, SyncRecord>, synced: &BTreeMap<String, SyncRecord>) -> (usize, usize) {
+    let mine = local.iter().filter(|(_, r)| counts(r.coll));
+    let removed = mine.clone().filter(|(id, _)| base.contains_key(*id) && !synced.contains_key(*id)).count();
+    (removed, mine.count())
+}
+
+/// Deletions that wait for the person to agree: many records at once, or most of this device's.
+pub fn needs_confirmation(removed: usize, total: usize) -> bool {
+    removed >= 10 || (removed >= 3 && removed * 2 >= total)
+}
+
 /// Keeps the order this device had, with new records after it.
 fn merged<T, K: Fn(&T) -> String>(old: &[T], new: Vec<T>, key: K) -> Vec<T> {
     let pos: BTreeMap<String, usize> = old.iter().enumerate().map(|(i, t)| (key(t), i)).collect();
@@ -246,10 +276,11 @@ fn pair_dir(vault: &Path) -> PathBuf {
     vault.join("pair")
 }
 
-/// The offer file a code points to: `pair/<locator>-<expiry>.age`.
+/// The offer file a code points to: `pair/<locator>-<expiry>.age`, unless it was used.
 fn offer_file(vault: &Path, locator: &str) -> Option<PathBuf> {
     let prefix = format!("{}-", locator.to_lowercase());
-    std::fs::read_dir(pair_dir(vault)).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".age")))
+    let file = std::fs::read_dir(pair_dir(vault)).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".age")))?;
+    (!file.with_extension("used").exists()).then_some(file)
 }
 
 /// Seals this person's identity for a new device under a fresh code.
@@ -269,10 +300,15 @@ pub fn offer(vault: &Path, vault_id: &str, me: &Identity) -> Result<Pairing> {
     Ok(Pairing { code: groups.join("-"), expires_at })
 }
 
+/// Whether the text is a recovery key rather than a pairing code.
+fn is_recovery_key(code: &str) -> bool {
+    code.trim().to_uppercase().starts_with("DETOUR-RECOVERY")
+}
+
 /// Opens an offer with the code the user typed, or takes a recovery key.
 /// Either way the identity must be the vault's creator.
 pub fn redeem(vault: &Path, meta: &VaultMeta, code: &str) -> Result<Identity> {
-    let identity = if code.trim().to_uppercase().starts_with("DETOUR-RECOVERY") {
+    let identity = if is_recovery_key(code) {
         Identity::from_recovery_key(code).map_err(|_| Error::InvalidCode)?
     } else {
         let code = normalize(code);
@@ -280,6 +316,10 @@ pub fn redeem(vault: &Path, meta: &VaultMeta, code: &str) -> Result<Identity> {
             return Err(Error::InvalidCode);
         }
         let file = offer_file(vault, &code[..LOCATOR]).ok_or(Error::InvalidCode)?;
+        // Past its time by its name: not worth the scrypt work of opening it.
+        if offer_expiry(&file).is_some_and(|t| t < now_ms()) {
+            return Err(Error::CodeExpired);
+        }
         let id = crate::scrypt_identity(&code[LOCATOR..]);
         let plain = age::decrypt(&id, &std::fs::read(file)?).map_err(|_| Error::InvalidCode)?;
         let offer: Offer = serde_json::from_slice(&plain).map_err(|_| Error::InvalidCode)?;
@@ -297,15 +337,34 @@ pub fn redeem(vault: &Path, meta: &VaultMeta, code: &str) -> Result<Identity> {
     Ok(identity)
 }
 
-/// Deletes offers past their time. Anyone may: they are useless by then.
+/// Takes a code's offer away once a device joined with it, so the code works once. A marker
+/// stays until the offer's time is over: a device that still has the offer in its copy (a
+/// repository's) deletes it on seeing the marker instead of sending it back.
+pub fn spend(vault: &Path, code: &str) {
+    if is_recovery_key(code) {
+        return;
+    }
+    let code = normalize(code);
+    let Some(file) = code.get(..LOCATOR).and_then(|l| offer_file(vault, l)) else { return };
+    let _ = std::fs::write(file.with_extension("used"), b"");
+    let _ = std::fs::remove_file(&file);
+}
+
+/// The expiry an offer's (or its marker's) file name says: `<locator>-<expiry>.age`.
+fn offer_expiry(path: &Path) -> Option<Millis> {
+    path.file_stem()?.to_str()?.split_once('-')?.1.parse().ok()
+}
+
+/// Deletes offers past their time or used, and markers past their time. Anyone may: they
+/// are useless by then.
 pub fn remove_expired(vault: &Path) {
     let Ok(dir) = std::fs::read_dir(pair_dir(vault)) else { return };
     let now = now_ms();
-    for e in dir.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        let expiry = name.strip_suffix(".age").and_then(|n| n.split_once('-')).and_then(|(_, t)| t.parse::<Millis>().ok());
-        if expiry.is_some_and(|t| t < now) {
-            let _ = std::fs::remove_file(e.path());
+    for path in dir.flatten().map(|e| e.path()) {
+        let ext = path.extension().and_then(|e| e.to_str());
+        let used = ext == Some("age") && path.with_extension("used").exists();
+        if matches!(ext, Some("age" | "used")) && (used || offer_expiry(&path).is_some_and(|t| t < now)) {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

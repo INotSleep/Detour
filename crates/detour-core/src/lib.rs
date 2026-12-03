@@ -143,6 +143,18 @@ pub enum Error {
     /// This device's identity is in use by teams, so it can't take another person's.
     #[error("leave your teams on this device first")]
     SyncHasTeams,
+    /// Joining a synced vault as another identity would add this device's own hosts, keys and
+    /// the rest to it: done only when the person chose to (`merge`).
+    #[error("this device has its own data, to add to the synced vault or not")]
+    SyncHasRecords,
+    /// The synced vault shows less than this device had read, or entries that don't check
+    /// out: nothing is taken from it or written to it until the person decides.
+    #[error("the synced vault is damaged or was rolled back; syncing is paused")]
+    SyncDamaged,
+    /// Another device deleted many records at once: they are deleted here only once the
+    /// person agrees (`count` of them).
+    #[error("{count} records were deleted on another device")]
+    SyncDeletes { count: usize },
     #[error("the folder is not empty")]
     FolderNotEmpty,
     /// Turning sync on where a synced personal vault already is: this device joins it instead.

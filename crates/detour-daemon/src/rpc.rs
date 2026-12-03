@@ -353,6 +353,12 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             let joined = sync::join_linked_teams(store).await;
             synced(core, changed || joined)
         }
+        // The person agreed to the deletions the last sync held back: make them, then sync.
+        "sync_allow_deletions" => {
+            s!().sync_allow_deletions().map_err(err)?;
+            let changed = sync::sync_personal(store, None).await.map_err(err)?;
+            synced(core, changed)
+        }
         "teams_pending" => ok(s!().pending_teams()),
         "team_join_linked" => {
             let a = args!(method, p, { team_id: String, path: String });
@@ -370,13 +376,13 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             ok(s!().sync_status())
         }
         "sync_join_folder" => {
-            let a = args!(method, p, { path: String, code: String });
-            sync::join_folder_sync(store, a.path, a.code).await.map_err(err)?;
+            let a = args!(method, p, { path: String, code: String, merge: Option<bool> });
+            sync::join_folder_sync(store, a.path, a.code, a.merge.unwrap_or(false)).await.map_err(err)?;
             ok(s!().sync_status())
         }
         "sync_join_git" => {
-            let a = args!(method, p, { url: String, auth: Auth, token: Option<String>, github: Option<bool>, code: String, trust_fingerprint: Option<String> });
-            sync::join_git_sync(store, git_remote(a.url, a.auth, a.token, a.github), a.code, a.trust_fingerprint).await.map_err(err)?;
+            let a = args!(method, p, { url: String, auth: Auth, token: Option<String>, github: Option<bool>, code: String, merge: Option<bool>, trust_fingerprint: Option<String> });
+            sync::join_git_sync(store, git_remote(a.url, a.auth, a.token, a.github), a.code, a.merge.unwrap_or(false), a.trust_fingerprint).await.map_err(err)?;
             ok(s!().sync_status())
         }
         "sync_add_device" => ok::<Pairing>(sync::add_device(store).await),
@@ -488,8 +494,8 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             ok(s!().sync_status())
         }
         "sync_join_drive" => {
-            let a = args!(method, p, { drive: DriveRemote, code: String });
-            sync::join_remote_sync(store, Place::Drive(a.drive), a.code, None).await.map_err(err)?;
+            let a = args!(method, p, { drive: DriveRemote, code: String, merge: Option<bool> });
+            sync::join_remote_sync(store, Place::Drive(a.drive), a.code, a.merge.unwrap_or(false), None).await.map_err(err)?;
             ok(s!().sync_status())
         }
 
