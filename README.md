@@ -52,7 +52,8 @@ Detour treats the storage, the network and every other member's computer as host
 | a server's host key changes | the connection stops before any password or key is sent. |
 | a Detour ID is swapped on its way to an admin | the fingerprints you compare don't match. |
 | someone publishes a fake update | the app refuses it: updates must carry the project's signature. |
-| an AI agent goes further than asked | it reaches only the hosts and rights you allowed, for the time you chose, never sees a password or key, and can't accept a new server key. |
+| an AI agent goes further than asked | it reaches only the hosts and rights you allowed, for the time you chose, never sees a password or key, can't accept a new server key unless you allow it, and its files on your computer stay in a folder of its own. |
+| a host is pointed at another server | its saved password stays behind until you type it again, and the new server's key shows as changed until you accept it. |
 
 **Built on** [age](https://age-encryption.org) (X25519, scrypt), ChaCha20-Poly1305, Ed25519 signatures and per-device hash chains, [russh](https://github.com/Eugeny/russh) and [rustls](https://github.com/rustls/rustls). No accounts, no telemetry.
 

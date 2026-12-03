@@ -18,6 +18,7 @@ pub(crate) fn spawn(core: Arc<Core>) {
     tokio::spawn(personal_sync(core.clone()));
     tokio::spawn(team_sync(core.clone()));
     tokio::spawn(tunnel_status(core.clone()));
+    tokio::spawn(agent_expiry(core.clone()));
     tokio::spawn(lock_and_exit(core));
 }
 
@@ -87,5 +88,14 @@ async fn lock_and_exit(core: Arc<Core>) {
             core.quit("nothing open for 5 minutes");
             return;
         }
+    }
+}
+
+/// An agent's token that expired is refused at once; what it opened ends here.
+async fn agent_expiry(core: Arc<Core>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    loop {
+        tick.tick().await;
+        crate::agents::sweep(&core);
     }
 }

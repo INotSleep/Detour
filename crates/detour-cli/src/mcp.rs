@@ -162,7 +162,8 @@ struct Transfer {
     host: String,
     /// The path on the host.
     remote_path: String,
-    /// The path on this computer.
+    /// A path in your folder on this computer (Detour keeps an agent's files in a folder of its
+    /// own): a name like "app.log" or "logs/app.log", or a path into that folder it gave you.
     local_path: String,
 }
 
@@ -519,8 +520,9 @@ fn remote(home: &str, path: &str) -> String {
     format!("{}/{rel}", home.trim_end_matches('/'))
 }
 
-fn temp_path() -> PathBuf {
-    std::env::temp_dir().join(format!("detour-mcp-{}", detour_core::new_id()))
+/// A name for a file passing through this server, in the agent's folder.
+fn passing() -> String {
+    format!("detour-mcp/{}", detour_core::new_id())
 }
 
 #[tool_router]
@@ -719,6 +721,27 @@ impl Detour {
         Err("The host's files could not be opened.".into())
     }
 
+    /// Every host by name; where it is and how it is logged in to for those a token of ours reaches.
+    async fn all_hosts(&self) -> Result<Value, String> {
+        let mut all = self.core("agent_hosts", json!({})).await.map_err(|e| explain(&e))?;
+        for g in self.grants().await {
+            let Ok(mine) = self.core("agent_hosts", json!({ "token": g.secret })).await else { continue };
+            for h in mine.as_array().into_iter().flatten().filter(|h| h["granted"] == true) {
+                if let Some(x) = all.as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == h["id"] && x["vaultId"] == h["vaultId"])) {
+                    *x = h.clone();
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// The folder on this computer files of the token that opened this host's files pass through.
+    async fn folder(&self, host: &str) -> Result<PathBuf, String> {
+        let (token, ..) = self.files(host).await?;
+        let dir = self.core("agent_files_dir", json!({ "token": token })).await.map_err(|e| explain(&e))?;
+        Ok(PathBuf::from(s(&dir)))
+    }
+
     async fn vault(&self) -> Result<Value, String> {
         Ok(self.with_tokens(|_| true, "agent_call", |token| json!({ "token": token, "method": "vault_get" })).await?.1)
     }
@@ -779,7 +802,7 @@ impl Detour {
 
     #[tool(annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false), description = "The person's hosts in Detour, with the access you have to each. Never shows passwords or keys.")]
     async fn list_hosts(&self) -> Out {
-        let hosts = self.core("agent_hosts", json!({})).await.map_err(|e| explain(&e))?;
+        let hosts = self.all_hosts().await?;
         let grants = self.grants().await;
         let mut scopes: HashMap<(String, String), Vec<String>> = HashMap::new();
         for g in &grants {
@@ -984,9 +1007,8 @@ impl Detour {
 
     #[tool(annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false), description = "Read a text file on a host (up to 1 MB).")]
     async fn read_file(&self, Parameters(a): Parameters<HostPath>) -> Out {
-        let local = temp_path();
         let path = a.path.clone();
-        let l = local.display().to_string();
+        let l = passing();
         let stat = self.file_call(&a.host, "files_list", |_, home| json!({ "path": parent(&remote(home, &path)) })).await;
         if let Ok(list) = stat {
             let name = path.rsplit('/').next().unwrap_or(&path);
@@ -996,7 +1018,7 @@ impl Detour {
                 return Err(format!("The file is {} bytes, more than read_file returns. Use download, or run_command with head/tail/grep.", s(&e["size"])));
             }
         }
-        self.file_call(&a.host, "files_download", |_, home| json!({ "remote": remote(home, &path), "local": l, "transfer": detour_core::new_id() })).await?;
+        let local = PathBuf::from(s(&self.file_call(&a.host, "files_download", |_, home| json!({ "remote": remote(home, &path), "local": l, "transfer": detour_core::new_id() })).await?));
         let bytes = std::fs::read(&local).map_err(|e| e.to_string());
         let _ = std::fs::remove_file(&local);
         let bytes = bytes?;
@@ -1008,7 +1030,10 @@ impl Detour {
 
     #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Write a text file on a host, replacing it if it exists.")]
     async fn write_file(&self, Parameters(a): Parameters<WriteFile>) -> Out {
-        let local = temp_path();
+        let local = self.folder(&a.host).await?.join(passing());
+        if let Some(dir) = local.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
         std::fs::write(&local, a.content.as_bytes()).map_err(|e| e.to_string())?;
         let (path, l) = (a.path.clone(), local.display().to_string());
         let r = self.file_call(&a.host, "files_upload", |_, home| json!({ "local": l, "remote": remote(home, &path), "replace": true, "transfer": detour_core::new_id() })).await;
@@ -1017,17 +1042,22 @@ impl Detour {
         Ok("Written.".into())
     }
 
-    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Download a file or folder from a host to this computer.")]
+    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Download a file from a host into your folder on this computer (Detour keeps an agent's \
+        files in a folder of its own). Says where it went.")]
     async fn download(&self, Parameters(a): Parameters<Transfer>) -> Out {
-        let (path, local) = (a.remote_path.clone(), absolute(&a.local_path));
-        self.file_call(&a.host, "files_download", |_, home| json!({ "remote": remote(home, &path), "local": local, "transfer": detour_core::new_id() })).await?;
-        Ok(format!("Downloaded to {}.", absolute(&a.local_path)))
+        let (path, local) = (a.remote_path.clone(), a.local_path.clone());
+        let to = self.file_call(&a.host, "files_download", |_, home| json!({ "remote": remote(home, &path), "local": local, "transfer": detour_core::new_id() })).await?;
+        Ok(format!("Downloaded to {}.", s(&to)))
     }
 
-    #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Upload a file or folder from this computer to a host. An existing file there is replaced.")]
+    #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Upload a file or folder from your folder on this computer (where download puts files) \
+        to a host. An existing file there is replaced.")]
     async fn upload(&self, Parameters(a): Parameters<Transfer>) -> Out {
-        let (path, local) = (a.remote_path.clone(), absolute(&a.local_path));
-        self.file_call(&a.host, "files_upload", |_, home| json!({ "local": local, "remote": remote(home, &path), "replace": true, "transfer": detour_core::new_id() })).await?;
+        let (path, local) = (a.remote_path.clone(), a.local_path.clone());
+        if let Err(e) = self.file_call(&a.host, "files_upload", |_, home| json!({ "local": local, "remote": remote(home, &path), "replace": true, "transfer": detour_core::new_id() })).await {
+            let folder = self.folder(&a.host).await.map(|f| f.display().to_string()).unwrap_or_default();
+            return Err(format!("{e} Files to upload come from your folder: {folder}"));
+        }
         Ok("Uploaded.".into())
     }
 
@@ -1062,10 +1092,18 @@ impl Detour {
 
     /* ---------- tunnels and snippets ---------- */
 
-    /// The person's tunnels and their teams' (see `agent_tunnels`).
+    /// The tunnels through hosts our tokens reach, the person's and their teams' (see `agent_tunnels`).
     async fn all_tunnels(&self) -> Result<Vec<Value>, String> {
-        let r = self.core("agent_tunnels", json!({})).await.map_err(|e| explain(&e))?;
-        Ok(r.as_array().cloned().unwrap_or_default())
+        let mut out: Vec<Value> = Vec::new();
+        for g in self.grants().await {
+            let r = self.core("agent_tunnels", json!({ "token": g.secret })).await.map_err(|e| explain(&e))?;
+            for t in r.as_array().into_iter().flatten() {
+                if !out.iter().any(|x| x["vaultId"] == t["vaultId"] && x["tunnel"]["id"] == t["tunnel"]["id"]) {
+                    out.push(t.clone());
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The tunnels running now (empty without the tunnels scope).
@@ -1238,7 +1276,7 @@ impl Detour {
 
     /* ---------- the vault (vault:edit) ---------- */
 
-    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Add a host to the person's vault, or to a team (needs vault:edit; in a team, over all its hosts). To use it, request access to it.")]
+    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Add a host to the person's vault, or to a team (needs vault:edit over all of its hosts). To use it, request access to it.")]
     async fn add_host(&self, Parameters(a): Parameters<AddHost>) -> Out {
         let personal = self.vault().await?;
         let vault = match &a.team {
@@ -1361,11 +1399,6 @@ fn parent(path: &str) -> String {
         Some((p, _)) => p.into(),
         None => ".".into(),
     }
-}
-
-fn absolute(p: &str) -> String {
-    let path = Path::new(p);
-    if path.is_absolute() { p.to_string() } else { std::env::current_dir().map(|d| d.join(path).display().to_string()).unwrap_or_else(|_| p.to_string()) }
 }
 
 #[tool_handler(router = self.tool_router)]
