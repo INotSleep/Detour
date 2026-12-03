@@ -41,6 +41,7 @@ const es: typeof en = {
   dropTo: (where: string) => `Subir a ${where}`,
   modeSet: (name: string, mode: string) => `Permisos de "${name}": ${mode}`,
   pathCopied: (path: string) => `Copiado: ${path}`,
+  cdRefused: "El nombre de la carpeta tiene caracteres de control: el terminal se abrió en la carpeta personal",
   confirm: {
     removeOne: (name: string) => `¿Eliminar "${name}"?`,
     removeMany: (n: number) => `¿Eliminar ${n} ${plural(n, { one: "elemento", other: "elementos" })}?`,

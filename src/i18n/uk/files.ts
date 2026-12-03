@@ -41,6 +41,7 @@ const uk: typeof en = {
   dropTo: (where: string) => `Вивантажити в ${where}`,
   modeSet: (name: string, mode: string) => `Права «${name}»: ${mode}`,
   pathCopied: (path: string) => `Скопійовано: ${path}`,
+  cdRefused: "В імені папки є керувальні символи: термінал відкрито в домашній папці",
   confirm: {
     removeOne: (name: string) => `Видалити «${name}»?`,
     removeMany: (n: number) => `Видалити ${n} ${plural(n, { one: "елемент", few: "елементи", many: "елементів" })}?`,

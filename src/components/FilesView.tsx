@@ -376,8 +376,11 @@ export function sortEntries(list: FileEntry[], by: SortBy, desc: boolean) {
   });
 }
 
-/** A shell command that goes to `path`. */
-const cdTo = (path: string) => `cd '${path.replace(/'/g, `'\\''`)}'`;
+/**
+ * A shell command that goes to `path`; null when the path has control characters (C0, DEL, C1),
+ * which a terminal or the shell's line editor would act on instead of taking them as part of a name.
+ */
+const cdTo = (path: string) => (/[\u0000-\u001f\u007f-\u009f]/.test(path) ? null : `cd '${path.replace(/'/g, `'\\''`)}'`);
 
 const SPLIT_KEY = "detour.sftpSplit";
 
@@ -757,15 +760,31 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
 
   const edits = useRef(new Map<string, { remote: string; dir: string; name: string; modified: number | null; sending: boolean }>());
   const [editCount, setEditCount] = useState(0);
+  // Copies being edited go with the file browser: what is saved in them after that has nowhere to go.
+  useEffect(() => {
+    const copies = edits.current;
+    return () => copies.forEach((_, local) => void api.editCopyDone(local));
+  }, []);
+
+  /** A terminal on this host in `dir`; without going there when its name has control characters. */
+  const terminalAt = (dir: string) => {
+    const cd = cdTo(dir);
+    openTerminal(host.id, cd ?? undefined);
+    if (cd === null) toast({ text: t.files.cdRefused, tone: "error" });
+  };
 
   const edit = async (e: FileEntry, editor: Editor | null) => {
     if (!conn) return;
+    // A server's file is never opened with the system's app for its type, which runs scripts on
+    // Windows: without a chosen editor it asks which one. A sandbox has no list of editors; the
+    // system's chooser opens the copy there.
+    if (!editor && !api.flatpak) return setChoosing(e);
     const remote = join(path, e.name);
     try {
       const local = await api.editCopyPath(e.name);
       const t = transfer("down",e.name, e.size);
-      if (!(await run(t, (p) => api.filesDownload(conn.id, remote, local, t.id, p)))) return;
-      edits.current.set(local, { remote, dir: path, name: e.name, modified: await api.localModified(local), sending: false });
+      if (!(await run(t, (p) => api.filesDownload(conn.id, remote, local, t.id, p)))) return void api.editCopyDone(local);
+      edits.current.set(local, { remote, dir: path, name: e.name, modified: await api.editCopyModified(local), sending: false });
       setEditCount(edits.current.size);
       await openIn(local, editor);
     } catch (err) {
@@ -779,7 +798,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     const timer = setInterval(() => {
       for (const [local, ed] of edits.current) {
         if (ed.sending) continue;
-        void api.localModified(local).then((m) => {
+        void api.editCopyModified(local).then((m) => {
           if (m === null) return void edits.current.delete(local);
           if (m === ed.modified) return;
           ed.modified = m;
@@ -942,7 +961,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
       ...(isFile && !api.flatpak ? [{ label: t.files.menu.editIn, icon: AppWindow, onSelect: () => setChoosing(e) }] : []),
       { label: localDir ? t.files.downloadTo(lastPart(localDir)) : t.files.download, icon: Download, onSelect: () => void download([e]) },
       { label: t.files.menu.copyPath, icon: Copy, onSelect: () => void copyPath(e) },
-      ...(e.kind === "dir" ? [{ label: t.files.bar.terminalHere, icon: SquareTerminal, onSelect: () => openTerminal(host.id, cdTo(join(path, e.name))) }] : []),
+      ...(e.kind === "dir" ? [{ label: t.files.bar.terminalHere, icon: SquareTerminal, onSelect: () => terminalAt(join(path, e.name)) }] : []),
       { label: t.files.menu.permissions, icon: KeyRound, onSelect: () => setChmodding(e) },
       { label: t.common.rename, icon: Pencil, hint: keysOf("rename"), onSelect: () => setRenaming(e.name) },
       { label: t.common.delete, icon: Trash2, danger: true, hint: keysOf("removeFile"), onSelect: () => setRemoving([e]) },
@@ -1059,7 +1078,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
         )}
         {loading && <Loader2 size={14} className="spin muted" />}
         <IconButton icon={RotateCw} label={t.files.bar.refresh} onClick={() => void refresh()} />
-        <IconButton icon={SquareTerminal} label={t.files.bar.terminalHere} onClick={() => openTerminal(host.id, cdTo(path))} />
+        <IconButton icon={SquareTerminal} label={t.files.bar.terminalHere} onClick={() => terminalAt(path)} />
         <IconButton icon={FolderPlus} label={t.files.bar.newFolder} onClick={() => setCreating(true)} />
         <Button size="sm" variant="primary" icon={Download} disabled={picked.length === 0} title={localDir ? t.files.downloadTo(localDir) : t.files.download} onClick={() => void download(picked)}>
           <span className="btn-label">{t.files.download}</span>

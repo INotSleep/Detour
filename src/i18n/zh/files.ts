@@ -41,6 +41,7 @@ const zh: typeof en = {
   dropTo: (where: string) => `上传到 ${where}`,
   modeSet: (name: string, mode: string) => `“${name}”的权限：${mode}`,
   pathCopied: (path: string) => `已复制：${path}`,
+  cdRefused: "文件夹名称包含控制字符：终端已在主文件夹中打开",
   confirm: {
     removeOne: (name: string) => `删除“${name}”？`,
     removeMany: (n: number) => `删除 ${n} ${plural(n, { other: "项" })}？`,

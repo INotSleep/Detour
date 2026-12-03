@@ -247,10 +247,23 @@ async fn core_restart<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: State<'
     core.link(&app).await.map(|_| ())
 }
 
-/// Writes a file the user picked in the native save dialog (key export).
+/// Writes a file the user picked in the native save dialog (which asked before replacing one):
+/// keys, recovery keys, an ssh config. Only this user may read it, whatever was there before.
 #[tauri::command]
 fn write_text_file(path: String, contents: String) -> std::result::Result<(), String> {
-    std::fs::write(&path, contents).map_err(|e| e.to_string())
+    detour_core::localfs::write_private(std::path::Path::new(&path), contents.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Opens a link a server wrote in a terminal (OSC 8), after the person said so in the window:
+/// a web address only, never a file or another app's scheme.
+#[tauri::command]
+fn open_web_link(url: String) -> Result<()> {
+    let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+    let web = matches!(scheme.as_deref(), Some("https" | "http")) && !url.chars().any(|c| c.is_whitespace() || detour_core::valid::is_hidden(c));
+    if !web {
+        return Err(Error::Forbidden);
+    }
+    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| Error::Io { message: e.to_string() })
 }
 
 /* ---------- opening files in other apps ---------- */
@@ -346,28 +359,149 @@ fn open_with(path: String, program: String) -> Result<()> {
     cmd.arg(&path).spawn().map(|_| ()).map_err(|e| Error::Io { message: format!("{program}: {e}") })
 }
 
-/// A fresh place in the temp folder for the copy of a server's file being edited.
-#[tauri::command]
-fn edit_copy_path(name: String) -> Result<String> {
-    let safe: String = name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    // A sandbox's temp folder is its own: the app that edits the copy (outside) gets it from the
-    // app's cache folder, which the computer sees at the same path.
-    let base = match flatpak_id() {
-        Some(_) => std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir),
-        None => std::env::temp_dir(),
-    };
-    let dir = base.join("detour-edit").join(format!("{stamp:x}"));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.join(safe).display().to_string())
+/* ---------- copies of a server's files being edited here ---------- */
+
+/// A server's file name as a name on this computer: one plain name that shows as what it is.
+/// Hidden characters (a right-to-left mark can make `txt.exe` read as `exe.txt`) go, and so
+/// do path separators and what Windows doesn't allow in a name or reads as a device.
+fn plain_name(name: &str) -> String {
+    let kept: String = name.chars().filter(|c| !detour_core::valid::is_hidden(*c)).map(|c| if r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    // Windows drops dots and spaces at the end of a name.
+    let kept = kept.trim().trim_end_matches(['.', ' ']).to_string();
+    let stem = kept.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    match kept.as_str() {
+        "" | "." | ".." => "file".into(),
+        _ if device => format!("_{kept}"),
+        _ => kept,
+    }
 }
 
-/// When a file on this computer last changed (Unix ms); None once it is gone.
+/// The folder copies being edited are kept in, only this user's. Not the shared /tmp: other
+/// users could read the copies there, or put something in their place to be sent back.
+fn edit_base() -> Result<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    // A sandbox's temp folder is its own: the app that edits the copy (outside) gets it from the
+    // app's cache folder, which the computer sees at the same path.
+    let base = if flatpak_id().is_some() {
+        env("XDG_CACHE_HOME").unwrap_or_else(std::env::temp_dir)
+    } else if cfg!(all(unix, not(target_os = "macos"))) {
+        env("XDG_RUNTIME_DIR").or_else(|| env("XDG_CACHE_HOME")).or_else(|| env("HOME").map(|h| h.join(".cache"))).unwrap_or_else(std::env::temp_dir)
+    } else {
+        // Each user's own on Windows and macOS.
+        std::env::temp_dir()
+    };
+    let dir = base.join("detour-edit");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        std::fs::create_dir_all(&base)?;
+        match detour_core::localfs::new_private_dir(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
+        let meta = std::fs::symlink_metadata(&dir)?;
+        // SAFETY: getuid has no preconditions and cannot fail.
+        if !meta.is_dir() || meta.uid() != unsafe { libc::getuid() } {
+            return Err(Error::Io { message: format!("{} is not this user's own folder", dir.display()) });
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// How long a copy left behind (the app closed while it was edited) is kept.
+const EDIT_COPIES_KEPT: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+/// A fresh place for the copy of a server's file being edited, in a folder of its own.
 #[tauri::command]
-fn local_modified(path: String) -> Option<i64> {
-    let t = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+fn edit_copy_path(name: String) -> Result<String> {
+    let base = edit_base()?;
+    for old in std::fs::read_dir(&base)?.flatten() {
+        if old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > EDIT_COPIES_KEPT)) {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
+    let dir = base.join(detour_core::new_id());
+    detour_core::localfs::new_private_dir(&dir)?;
+    Ok(dir.join(plain_name(&name)).display().to_string())
+}
+
+/// A copy from `edit_copy_path`: inside its folder, one level down, and a file itself, not a
+/// link to somewhere else.
+fn edit_copy(path: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(path);
+    let base = std::fs::canonicalize(edit_base().ok()?).ok()?;
+    let dir = std::fs::canonicalize(path.parent()?).ok()?;
+    (dir.parent() == Some(base.as_path()) && std::fs::symlink_metadata(&path).ok()?.file_type().is_file()).then_some(path)
+}
+
+/// When a copy being edited last changed (Unix ms); None once it is gone or is no longer a
+/// plain file in its place, which then is not sent back.
+#[tauri::command]
+fn edit_copy_modified(path: String) -> Option<i64> {
+    let path = edit_copy(&path)?;
+    let t = std::fs::symlink_metadata(path).and_then(|m| m.modified()).ok()?;
     t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as i64)
 }
+
+/// Removes a copy that is done with (its file browser closed) and its folder.
+#[tauri::command]
+fn edit_copy_done(path: String) {
+    if let Some(dir) = edit_copy(&path).and_then(|p| p.parent().map(PathBuf::from)) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Marks a file, or the files of a folder, as come from another computer, as browsers mark
+/// downloads: Windows and macOS then ask before running it. Links are not followed.
+#[tauri::command]
+fn mark_downloaded(path: String) {
+    fn mark(path: &std::path::Path, depth: usize) {
+        let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+        if meta.is_dir() && depth < 64 {
+            for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
+                mark(&e.path(), depth + 1);
+            }
+        } else if meta.is_file() {
+            from_internet(path);
+        }
+    }
+    mark(std::path::Path::new(&path), 0);
+    // A copy to edit is only this user's, as its folder is.
+    #[cfg(unix)]
+    if let Some(copy) = edit_copy(&path) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(copy, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[cfg(windows)]
+fn from_internet(path: &std::path::Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let _ = std::fs::write(PathBuf::from(stream), "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
+#[cfg(target_os = "macos")]
+fn from_internet(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(file) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    // The mark browsers give a download: Gatekeeper checks the file when it is first opened.
+    let value = format!("0081;{secs:x};Detour;");
+    // SAFETY: NUL-terminated strings and a buffer with its length, as setxattr takes them.
+    unsafe {
+        libc::setxattr(file.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn from_internet(_: &std::path::Path) {}
 
 /// This person's home folder, where the side for this computer starts.
 #[tauri::command]
@@ -669,7 +803,9 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             editors,
             open_with,
             edit_copy_path,
-            local_modified,
+            edit_copy_modified,
+            edit_copy_done,
+            mark_downloaded,
             mcp_clients,
             mcp_client_set,
             mcp_client_token,
@@ -749,4 +885,24 @@ pub fn run() {
                 detour_core::logfile::stop("closed");
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_name;
+
+    #[test]
+    fn a_servers_file_name_is_one_plain_name_here() {
+        assert_eq!(plain_name("notes.txt"), "notes.txt");
+        // A right-to-left mark would show `invoice\u{202e}txt.exe` as `invoiceexe.txt`.
+        assert_eq!(plain_name("invoice\u{202e}txt.exe"), "invoicetxt.exe");
+        assert_eq!(plain_name("a\u{200b}b\u{2028}c\u{feff}"), "abc");
+        assert_eq!(plain_name("../../x"), ".._.._x");
+        assert_eq!(plain_name(r"C:\Windows\x"), "C__Windows_x");
+        assert_eq!(plain_name("report.txt. . "), "report.txt");
+        assert_eq!(plain_name("CON.txt"), "_CON.txt");
+        assert_eq!(plain_name("com1"), "_com1");
+        assert_eq!(plain_name(".."), "file");
+        assert_eq!(plain_name("\u{1b}[31m"), "[31m");
+    }
 }

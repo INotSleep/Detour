@@ -18,6 +18,7 @@ import { mockFiles } from "./mockFiles";
 import { mockLocal } from "./mockLocal";
 import type { ActivityItem, Coll, Conflict, Group, GroupPrefs, Host, Layout, Level, OwnLogin, Problem, ProxyKind, ProxySecret, Role, SavedProxy, Snippet, SshKey, Tunnel } from "./types";
 import { demoSync } from "./mockSync";
+import { withoutHidden } from "./valid";
 
 export interface CoreInfo {
   coreVersion: string;
@@ -1301,12 +1302,19 @@ export const api = {
   },
   /** Downloads a file to the place the user picked. */
   async filesDownload(id: string, remote: string, local: string, transfer: string, onProgress: OnProgress): Promise<void> {
-    if (real) return invoke("files_download", { id, remote, local, transfer, onProgress: progressChannel(onProgress) });
+    if (real) {
+      await invoke("files_download", { id, remote, local, transfer, onProgress: progressChannel(onProgress) });
+      return invoke("mark_downloaded", { path: local });
+    }
     await demoTransfer(transfer, mockFiles.size(demoUser(id), remote), onProgress);
   },
   /** Downloads a file or a whole folder into a local folder, under a name not taken there. Returns where it went. */
   async filesDownloadInto(id: string, remote: string, localDir: string, transfer: string, onProgress: OnProgress): Promise<string> {
-    if (real) return invoke("files_download_into", { id, remote, localDir, transfer, onProgress: progressChannel(onProgress) });
+    if (real) {
+      const path = await invoke<string>("files_download_into", { id, remote, localDir, transfer, onProgress: progressChannel(onProgress) });
+      await invoke("mark_downloaded", { path });
+      return path;
+    }
     const size = mockFiles.size(demoUser(id), remote);
     await demoTransfer(transfer, size, onProgress);
     return mockLocal.add(localDir, baseName(remote), size);
@@ -1379,9 +1387,13 @@ export const api = {
   async editCopyPath(name: string): Promise<string> {
     return real ? invoke("edit_copy_path", { name }) : `C:\\Temp\\detour-edit\\${name}`;
   },
-  /** When a file on this computer last changed; null once it is gone. */
-  async localModified(path: string): Promise<number | null> {
-    return real ? invoke("local_modified", { path }) : path ? 1 : null;
+  /** When a copy being edited last changed; null once it is gone or no longer a plain file in its place. */
+  async editCopyModified(path: string): Promise<number | null> {
+    return real ? invoke("edit_copy_modified", { path }) : path ? 1 : null;
+  },
+  /** Removes a copy that is done with. */
+  async editCopyDone(path: string): Promise<void> {
+    if (real) await invoke("edit_copy_done", { path });
   },
 
   /** Asks which files to upload; empty if cancelled. */
@@ -1410,7 +1422,8 @@ export const api = {
 
   /** Asks where to save a download; null if cancelled. */
   async pickDownloadTarget(name: string): Promise<string | null> {
-    if (real) return save({ defaultPath: name });
+    // A server's name, shown as what it is (a right-to-left mark can make `txt.exe` read as `exe.txt`).
+    if (real) return save({ defaultPath: withoutHidden(name) });
     return name;
   },
 

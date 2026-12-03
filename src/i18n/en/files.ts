@@ -40,6 +40,7 @@ const en = {
   dropTo: (where: string) => `Upload to ${where}`,
   modeSet: (name: string, mode: string) => `Permissions for "${name}": ${mode}`,
   pathCopied: (path: string) => `Copied: ${path}`,
+  cdRefused: "The folder's name has control characters: the terminal opened in the home folder",
   confirm: {
     removeOne: (name: string) => `Delete "${name}"?`,
     removeMany: (n: number) => `Delete ${n} ${plural(n, { one: "item", other: "items" })}?`,
