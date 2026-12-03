@@ -238,12 +238,12 @@ pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
                     opts.entry(k.clone()).or_insert_with(|| v.clone());
                 }
             }
-            let address = opts.get("hostname").map(|h| h.replace("%h", &alias)).unwrap_or_else(|| alias.clone());
+            let address = opts.get("hostname").map(|h| expand_tokens(h, &[("%h", &alias)])).unwrap_or_else(|| alias.clone());
             let user = opts.get("user").cloned().unwrap_or_else(local_user);
             let key_file = match opts.get("identityfile") {
                 Some(f) if f.eq_ignore_ascii_case("none") => None,
                 Some(f) => {
-                    let f = f.replace("%d", &home.display().to_string()).replace("%u", &local_user()).replace("%h", &address).replace("%r", &user);
+                    let f = expand_tokens(f, &[("%d", &home.display().to_string()), ("%u", &local_user()), ("%h", &address), ("%r", &user)]);
                     Some(expand_home(&f, home).display().to_string())
                 }
                 // As ssh does: the first of its default keys there is.
@@ -262,6 +262,21 @@ pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
             })
         })
         .collect()
+}
+
+/// `%h` and the like in a value, as ssh expands them. A value that would grow past any real
+/// name or path is left as written instead.
+fn expand_tokens(value: &str, tokens: &[(&str, &str)]) -> String {
+    const MAX: usize = 4096;
+    let mut out = value.to_string();
+    for (token, with) in tokens {
+        let grows = out.matches(token).count().saturating_mul(with.len());
+        if out.len().saturating_add(grows) > MAX {
+            return value.to_string();
+        }
+        out = out.replace(token, with);
+    }
+    out
 }
 
 /// The key ssh uses for a host whose config names none: the first of its defaults that exists.
@@ -347,6 +362,13 @@ Host named
         assert_eq!(h[1].key_file, None, "IdentityFile none means ssh-agent");
         assert_eq!(h[2].key_file.as_deref(), Some(ssh.join("work").display().to_string().as_str()));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn tokens_expand_only_to_a_bounded_length() {
+        assert_eq!(expand_tokens("%h.lan", &[("%h", "web")]), "web.lan");
+        let many = "%h".repeat(50_000);
+        assert_eq!(expand_tokens(&many, &[("%h", &"x".repeat(50_000))]), many);
     }
 
     #[test]
