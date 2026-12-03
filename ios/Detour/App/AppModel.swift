@@ -74,7 +74,14 @@ final class AppModel: ObservableObject {
     /// A `detour://join` link (the other device's QR, scanned with the camera) waiting for the
     /// join form.
     @Published var pendingJoin: JoinLink?
+    /// The typed password, only while Face ID is being offered for it.
     private var lastPassword: String?
+    /// When the app went to the background: back after `lockAfterMinutes`, it is locked.
+    private var leftAt: Date?
+    /// Minutes in the background after which the vault locks; 0 never.
+    static var lockAfterMinutes: Int {
+        UserDefaults.standard.object(forKey: "lockAfterMinutes") as? Int ?? 1
+    }
     private let network = NWPathMonitor()
     private var lastNetwork: [Bool]?
     private var background: UIBackgroundTaskIdentifier = .invalid
@@ -115,19 +122,23 @@ final class AppModel: ObservableObject {
 
     func create(_ password: String) async throws {
         _ = try await Core.shared.call("vault_create", ["masterPassword": password])
-        lastPassword = password
+        offer(password)
         await ready()
-        offerBiometry = Keychain.biometryAvailable
     }
 
     func unlock(_ password: String, typed: Bool) async throws {
         _ = try await Core.shared.call("vault_unlock", ["masterPassword": password])
-        if typed {
-            lastPassword = password
-            // A password changed on another device: the saved one is replaced on its next use.
-            if Keychain.isSaved { _ = Keychain.save(password) } else { offerBiometry = Keychain.biometryAvailable }
-        }
+        // Never saved again without asking: a saved one that stopped working (a new face, a
+        // password changed elsewhere) is gone by now, and Face ID is offered anew.
+        if typed && !Keychain.isSaved { offer(password) }
         await ready()
+    }
+
+    /// Offers Face ID for the password just typed, kept only until answered.
+    private func offer(_ password: String) {
+        guard Keychain.biometryAvailable else { return }
+        lastPassword = password
+        offerBiometry = true
     }
 
     func rememberWithBiometry(_ on: Bool) {
@@ -136,8 +147,10 @@ final class AppModel: ObservableObject {
     }
 
     func lock() async {
-        _ = try? await Core.shared.call("vault_lock")
         phase = .locked
+        lastPassword = nil
+        offerBiometry = false
+        _ = try? await Core.shared.call("vault_lock")
     }
 
     private func ready() async {
@@ -355,6 +368,12 @@ final class AppModel: ObservableObject {
     /// Back in front: sessions whose connection went while the app slept connect again.
     func resumed() {
         endBackground()
+        // Away longer than the setting: locked before anything shows.
+        if let at = leftAt, phase == .ready, Self.lockAfterMinutes > 0, Date().timeIntervalSince(at) >= Double(Self.lockAfterMinutes * 60) {
+            phase = .locked
+            Task { await lock() }
+        }
+        leftAt = nil
         // A drive's sign-in waiting for the browser: iOS may have taken its listening socket while
         // the app was away (the person off finding a password), so it listens again.
         Task { _ = try? await Core.shared.call("drive_sign_in_resume") }
@@ -365,6 +384,7 @@ final class AppModel: ObservableObject {
     /// To the background: iOS gives the app some time before suspending it, so a quick look at
     /// another app doesn't cost the sessions.
     func backgrounded() {
+        if leftAt == nil { leftAt = Date() }
         guard background == .invalid, !terminals.isEmpty else { return }
         background = UIApplication.shared.beginBackgroundTask(withName: "sessions") { [weak self] in
             MainActor.assumeIsolated { self?.endBackground() }

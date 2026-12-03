@@ -70,6 +70,8 @@ struct CoreErrorInfo: Decodable, Hashable {
     let message: String?
     /// The server key now (`hostKeyChanged`).
     let actual: String?
+    /// How many records wait to be deleted (`syncDeletes`).
+    let count: Int?
 
     var drive: DriveProvider? { provider.flatMap(DriveProvider.init(rawValue:)) }
 }

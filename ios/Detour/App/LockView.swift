@@ -62,6 +62,8 @@ struct LockView: View {
         Task {
             do {
                 if setup { try await app.create(password) } else { try await app.unlock(password, typed: true) }
+                password = ""
+                repeatPassword = ""
             } catch let f as CoreFailure {
                 error = f.kind == "wrongMasterPassword" ? String(localized: "Wrong master password") : f["message"] ?? f.kind
                 password = ""

@@ -101,6 +101,10 @@ fun SettingsScreen() {
                     }
                     error?.let { ErrorCell(it, last = false) }
                 }
+                PickCell(
+                    t("Lock in the background"), AppModel.lockAfterMinutes,
+                    listOf(1 to t("After 1 minute"), 5 to t("After 5 minutes"), 15 to t("After 15 minutes"), 60 to t("After 1 hour"), 0 to t("Never")),
+                ) { AppModel.setLockAfter(it) }
                 ButtonCell(t("Lock"), icon = Icons.Outlined.Lock, last = true) { scope.launch { AppModel.lock() } }
             }
             section(key = "version") {

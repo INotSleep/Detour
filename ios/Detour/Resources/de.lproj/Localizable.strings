@@ -286,6 +286,24 @@
 "Run" = "Ausführen";
 "The history needs the host's password" = "Für den Verlauf wird das Passwort des Hosts gebraucht";
 
+/* Sync, locking and links */
+"Open this link?" = "Diesen Link öffnen?";
+"Sync this device's vault with %@?" = "Den Tresor dieses Geräts mit %@ synchronisieren?";
+"Add this device's hosts and keys to the synced vault?" = "Hosts und Schlüssel dieses Geräts zum synchronisierten Tresor hinzufügen?";
+"Add and connect" = "Hinzufügen und verbinden";
+"Delete here too" = "Auch hier löschen";
+"Paused: the storage lost or altered changes" = "Angehalten: Im Speicher fehlen Änderungen oder wurden verändert";
+"Deleted on another device: %@" = "Auf einem anderen Gerät gelöscht: %@";
+"Show the recovery key" = "Wiederherstellungsschlüssel zeigen";
+"Make a code for another device" = "Code für ein anderes Gerät erstellen";
+"Continue" = "Weiter";
+"Lock in the background" = "Im Hintergrund sperren";
+"After 1 minute" = "Nach 1 Minute";
+"After 5 minutes" = "Nach 5 Minuten";
+"After 15 minutes" = "Nach 15 Minuten";
+"After 1 hour" = "Nach 1 Stunde";
+"Never" = "Nie";
+
 /* Android */
 "Address from the server, host:port" = "Adresse vom Server aus, Host:Port";
 "Address on the phone, host:port" = "Adresse auf dem Telefon, Host:Port";

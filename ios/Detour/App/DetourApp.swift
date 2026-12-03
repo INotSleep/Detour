@@ -14,9 +14,47 @@ struct DetourApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .active: app.resumed()
-            case .background: app.backgrounded()
-            default: break
+            case .active:
+                app.resumed()
+                PrivacyCover.hide()
+            case .background:
+                app.backgrounded()
+                PrivacyCover.show()
+            default:
+                // The app switcher takes its picture now: hosts, terminals and secrets stay out of it.
+                PrivacyCover.show()
+            }
+        }
+    }
+}
+
+/// A plain screen over everything the app shows (sheets and the terminals included, which a view
+/// in the hierarchy can't cover) while it is not in front.
+@MainActor
+enum PrivacyCover {
+    private static var window: UIWindow?
+
+    static func show() {
+        guard window == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        let w = UIWindow(windowScene: scene)
+        w.windowLevel = .alert + 1
+        w.rootViewController = UIHostingController(rootView: Cover())
+        w.isHidden = false
+        window = w
+    }
+
+    static func hide() {
+        window?.isHidden = true
+        window = nil
+    }
+
+    private struct Cover: View {
+        var body: some View {
+            ZStack {
+                Color(uiColor: .systemBackground).ignoresSafeArea()
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 36, weight: .semibold))
+                    .foregroundStyle(.tint)
             }
         }
     }

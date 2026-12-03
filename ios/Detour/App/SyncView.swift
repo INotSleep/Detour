@@ -1,5 +1,6 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Syncing the personal vault between this person's devices: where, how it goes, another
 /// device, the recovery key, turning it off here.
@@ -13,6 +14,10 @@ struct SyncView: View {
     @State private var replaceKey = false
     @State private var syncing = false
     @State private var error: String?
+    /// A secret to show once the person proved it is them.
+    @State private var checking: Secret?
+
+    enum Secret { case device, key }
 
     var body: some View {
         List {
@@ -30,8 +35,8 @@ struct SyncView: View {
                     fix(s)
                 }
                 Section {
-                    Button { addingDevice = true } label: { Label("Add another device", systemImage: "iphone.and.arrow.forward") }
-                    Button { showingKey = true } label: { Label("Recovery key", systemImage: "key") }
+                    Button { checking = .device } label: { Label("Add another device", systemImage: "iphone.and.arrow.forward") }
+                    Button { checking = .key } label: { Label("Recovery key", systemImage: "key") }
                 }
                 Section {
                     Button(role: .destructive) { confirmOff = true } label: { Label("Turn off on this device", systemImage: "xmark.circle") }
@@ -47,6 +52,10 @@ struct SyncView: View {
             }
         }
         .navigationTitle("Sync")
+        .modifier(IdentityCheck(pending: Binding(get: { checking != nil }, set: { if !$0 { checking = nil } }), reason: checking == .key ? String(localized: "Show the recovery key") : String(localized: "Make a code for another device")) {
+            if checking == .key { showingKey = true } else { addingDevice = true }
+            checking = nil
+        })
         .refreshable { await syncNow() }
         .sheet(item: $setup) { m in SyncJoinView(mode: m) }
         .sheet(isPresented: $addingDevice) { AddDeviceSheet(sync: app.sync) }
@@ -74,6 +83,8 @@ struct SyncView: View {
             DriveSignInAgainRow(need: DriveSignInNeed(provider: p, account: e?.account)) { Task { await app.driveSignedIn() } }
         } else if e?.kind == "hostKeyChanged" {
             Button("Replace server key") { replaceKey = true }
+        } else if e?.kind == "syncDeletes" {
+            Button("Delete here too", role: .destructive) { Task { await allowDeletions() } }.disabled(syncing)
         } else if e?.kind == "git", let m = e?.message, m.contains("token rejected") || m.contains("github sign-in needed") || m.contains("github app has no access") {
             Button("Sign in to the repository again") { newLogin = true }
         } else {
@@ -106,6 +117,18 @@ struct SyncView: View {
         syncing = false
     }
 
+    /// The person agreed to the deletions another device made.
+    private func allowDeletions() async {
+        syncing = true
+        defer { syncing = false }
+        do {
+            _ = try await Core.shared.call("sync_allow_deletions")
+        } catch {
+            self.error = coreErrorText(error)
+        }
+        await app.reload()
+    }
+
     private func turnOff() async {
         do {
             _ = try await Core.shared.call("sync_disable")
@@ -135,6 +158,8 @@ func syncErrorText(_ e: CoreErrorInfo) -> String {
         return String(localized: "Sign in to \(name) again")
     case "driveNoAccess": return String(localized: "The \(e.drive?.name ?? "") account has no access to the folder")
     case "hostKeyChanged": return String(localized: "The server's key has changed")
+    case "syncDamaged": return String(localized: "Paused: the storage lost or altered changes")
+    case "syncDeletes": return String(localized: "Deleted on another device: \(String(e.count ?? 0))")
     case "unreachable", "io": return String(localized: "No connection")
     default: return e.message ?? e.kind
     }
@@ -171,7 +196,7 @@ struct AddDeviceSheet: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Button {
-                        UIPasteboard.general.string = pairing.code
+                        SecretClipboard.copy(pairing.code)
                         Haptics.success()
                         copies += 1
                     } label: {
@@ -256,6 +281,60 @@ struct RepoLoginSheet: View {
             dismiss()
         } catch {
             self.error = coreErrorText(error)
+        }
+    }
+}
+
+/// Secrets copied: kept on this device only (no Universal Clipboard) and for two minutes.
+enum SecretClipboard {
+    static func copy(_ text: String) {
+        UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+    }
+}
+
+/// Asks for Face ID (or the master password without it) before a secret is shown or made.
+struct IdentityCheck: ViewModifier {
+    @Binding var pending: Bool
+    let reason: String
+    let confirmed: () -> Void
+    @State private var askPassword = false
+    @State private var password = ""
+    @State private var wrong = false
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: pending) { _, on in if on { Task { await start() } } }
+            .alert("Master password", isPresented: $askPassword) {
+                SecureField("Master password", text: $password)
+                Button("Cancel", role: .cancel) {
+                    password = ""
+                    pending = false
+                }
+                Button("Continue") { Task { await check() } }
+            } message: {
+                if wrong { Text("Wrong master password") }
+            }
+    }
+
+    private func start() async {
+        wrong = false
+        if Keychain.isSaved, await Keychain.load(reason: reason) != nil {
+            confirmed()
+            return
+        }
+        askPassword = true
+    }
+
+    private func check() async {
+        let pw = password
+        password = ""
+        do {
+            // Checked by the core: the vault is open already.
+            _ = try await Core.shared.call("vault_unlock", ["masterPassword": pw])
+            confirmed()
+        } catch {
+            wrong = true
+            askPassword = true
         }
     }
 }

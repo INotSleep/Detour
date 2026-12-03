@@ -112,7 +112,18 @@ object AppModel {
     var offerBiometry by mutableStateOf(false)
     /** A `detour://join` link (the other device's QR) waiting for the join form. */
     var pendingJoin by mutableStateOf<JoinLink?>(null)
+    /** The typed password, only while the fingerprint is being offered for it. */
     private var lastPassword: String? = null
+    /** When the app left the screen: back after `lockAfterMinutes`, it is locked. */
+    private var leftAt: Long? = null
+    /** Minutes in the background after which the vault locks; 0 never. */
+    var lockAfterMinutes by mutableStateOf(prefs?.getInt("lockAfterMinutes", 1) ?: 1)
+        private set
+
+    fun setLockAfter(minutes: Int) {
+        lockAfterMinutes = minutes
+        prefs?.edit()?.putInt("lockAfterMinutes", minutes)?.apply()
+    }
     /** Teams being opened from a drive folder, by team id: shown with their progress in the lists. */
     val openingTeams = mutableStateMapOf<String, OpeningTeam>()
     /** Bumped when a team joined here: the teams screen reads its list again. */
@@ -151,20 +162,24 @@ object AppModel {
 
     suspend fun create(password: String) {
         Core.call("vault_create", mapOf("masterPassword" to password))
-        lastPassword = password
+        offer(password)
         ready()
-        offerBiometry = Biometry.available
     }
 
     /** `typed`: the person typed it (not the one saved behind the fingerprint). */
     suspend fun unlock(password: String, typed: Boolean = true) {
         Core.call("vault_unlock", mapOf("masterPassword" to password))
-        if (typed) {
-            lastPassword = password
-            // A password changed on another device: the saved one is replaced on its next use.
-            if (Biometry.isSaved) Biometry.save(password) else offerBiometry = Biometry.available
-        }
+        // Never saved again without asking: a saved one that stopped working (a new finger, a
+        // password changed elsewhere) is gone by now, and the fingerprint is offered anew.
+        if (typed && !Biometry.isSaved) offer(password)
         ready()
+    }
+
+    /** Offers the fingerprint for the password just typed, kept only until answered. */
+    private fun offer(password: String) {
+        if (!Biometry.available) return
+        lastPassword = password
+        offerBiometry = true
     }
 
     fun rememberWithBiometry(on: Boolean) {
@@ -175,8 +190,10 @@ object AppModel {
     }
 
     suspend fun lock() {
-        runCatching { Core.call("vault_lock") }
         phase = Phase.Locked
+        lastPassword = null
+        offerBiometry = false
+        runCatching { Core.call("vault_lock") }
     }
 
     private suspend fun ready() {
@@ -360,8 +377,21 @@ object AppModel {
 
     /** Back in front, or on another network: sessions whose connection went connect again. */
     fun resumed() {
+        val at = leftAt
+        leftAt = null
+        // Away longer than the setting: locked before anything shows.
+        if (at != null && phase == Phase.Ready && lockAfterMinutes > 0 && System.currentTimeMillis() - at >= lockAfterMinutes * 60_000L) {
+            phase = Phase.Locked
+            scope.launch { lock() }
+            return
+        }
         if (phase != Phase.Ready) return
         terminals.forEach { it.checkConnection() }
+    }
+
+    /** The app left the screen. */
+    fun backgrounded() {
+        if (leftAt == null) leftAt = System.currentTimeMillis()
     }
 
     /** The app was opened with a `detour://join` link. */

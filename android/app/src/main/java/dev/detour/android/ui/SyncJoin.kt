@@ -65,6 +65,11 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
     var found by remember { mutableStateOf(false) }
     /** Turned on: the recovery key to keep. */
     var recovery by remember { mutableStateOf(false) }
+    /** The repository or drive folder came from a link: where it leads is confirmed before connecting. */
+    var fromLink by remember { mutableStateOf(false) }
+    var confirmPlace by remember { mutableStateOf(false) }
+    /** The vault is someone's other than this phone's: its own hosts and keys go there only if the person says so. */
+    var askMerge by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val ready = storage.ready && (mode == SyncJoinMode.Create || code.isNotBlank())
@@ -77,21 +82,35 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
         link.repo?.let {
             storage.url = it
             storage.kind = StorageModel.Kind.Git
+            fromLink = true
         }
         link.drive?.let { d ->
             storage.kind = StorageModel.Kind.Drive
             storage.drive.provider = d.provider
             storage.drive.folder = d
             storage.drive.account = d.account
+            fromLink = true
         }
         AppModel.pendingJoin = null
+    }
+
+    // Where the vault would sync: the repository's server and path, or the drive and its folder.
+    fun placeName(): String {
+        if (storage.kind == StorageModel.Kind.Drive) return "${storage.drive.provider.title}: ${storage.drive.folder?.title ?: ""}"
+        val u = runCatching { android.net.Uri.parse(storage.trimmedURL) }.getOrNull()
+        return u?.host?.let { it + (u.path ?: "") } ?: storage.trimmedURL
     }
 
     LaunchedEffect(AppModel.pendingJoin) { apply(AppModel.pendingJoin) }
     LaunchedEffect(storage.kind) { error = null; found = false }
 
-    fun submit() {
+    fun submit(placeConfirmed: Boolean = false, merge: Boolean = false) {
         if (!ready || busy) return
+        // A link chose where this phone's vault goes: the person sees where first.
+        if (mode == SyncJoinMode.Connect && fromLink && !placeConfirmed) {
+            confirmPlace = true
+            return
+        }
         busy = true
         error = null
         val c = code.trim()
@@ -100,8 +119,8 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
                 val drive = storage.kind == StorageModel.Kind.Drive
                 when (mode) {
                     SyncJoinMode.Connect ->
-                        if (drive) Core.call("sync_join_drive", mapOf("drive" to storage.driveJson, "code" to c))
-                        else Core.call("sync_join_git", storage.git + ("code" to c))
+                        if (drive) Core.call("sync_join_drive", mapOf("drive" to storage.driveJson, "code" to c, "merge" to merge))
+                        else Core.call("sync_join_git", storage.git + ("code" to c) + ("merge" to merge))
                     SyncJoinMode.Create ->
                         if (drive) Core.call("sync_enable_drive", mapOf("drive" to storage.driveJson))
                         else Core.call("sync_enable_git", storage.git)
@@ -109,7 +128,9 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
                 AppModel.reload()
                 if (mode == SyncJoinMode.Create) recovery = true else close()
             } catch (f: CoreFailure) {
-                if (f.kind == "syncExists") {
+                if (f.kind == "syncHasRecords") {
+                    askMerge = true
+                } else if (f.kind == "syncExists") {
                     // The person's vault is there already: this phone joins it.
                     mode = SyncJoinMode.Connect
                     found = true
@@ -186,6 +207,25 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
             errorItem(error)
         }
     }
+    if (confirmPlace) {
+        Ask(t("Sync this device's vault with %@?", placeName()), t("Connect"), { confirmPlace = false }) { submit(placeConfirmed = true) }
+    }
+    if (askMerge) {
+        Ask(t("Add this device's hosts and keys to the synced vault?"), t("Add and connect"), { askMerge = false }) { submit(placeConfirmed = true, merge = true) }
+    }
+}
+
+/** A question with an action and Cancel; the action isn't marked destructive. */
+@Composable
+private fun Ask(title: String, action: String, dismiss: () -> Unit, confirm: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(title, fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
+        confirmButton = { androidx.compose.material3.TextButton({ dismiss(); confirm() }) { Text(action, color = colors.accent) } },
+        dismissButton = { androidx.compose.material3.TextButton(dismiss) { Text(t("Cancel")) } },
+        containerColor = colors.cell,
+        titleContentColor = colors.label,
+    )
 }
 
 /** The recovery key of the synced vault: the way back in without another device. */
@@ -199,6 +239,7 @@ private fun RecoveryKey() {
     var copies by remember { mutableStateOf(0) }
     val context = LocalContext.current
     LaunchedEffect(Unit) { key = runCatching { Core.call("sync_recovery_key") as? String }.getOrNull() ?: "" }
+    SecureScreen()
     Column {
         GroupCard {
             Cell(last = true) {
@@ -208,7 +249,7 @@ private fun RecoveryKey() {
             }
         }
         GroupCard {
-            Cell(last = key.isEmpty(), onClick = if (key.isEmpty()) null else ({ Clipboard.copy(key); copies++ })) {
+            Cell(last = key.isEmpty(), onClick = if (key.isEmpty()) null else ({ Clipboard.copySecret(key); copies++ })) {
                 CopyIcon(copies > 0)
                 Spacer(Modifier.width(14.dp))
                 Text(if (copies > 0) t("Copied") else t("Copy"), color = if (key.isEmpty()) colors.tertiary else colors.accent, fontSize = 17.sp)

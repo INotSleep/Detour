@@ -286,6 +286,24 @@
 "Run" = "Виконати";
 "The history needs the host's password" = "Для історії потрібен пароль хоста";
 
+/* Sync, locking and links */
+"Open this link?" = "Відкрити це посилання?";
+"Sync this device's vault with %@?" = "Синхронізувати сховище цього пристрою з %@?";
+"Add this device's hosts and keys to the synced vault?" = "Додати хости й ключі цього пристрою до синхронізованого сховища?";
+"Add and connect" = "Додати й підключити";
+"Delete here too" = "Видалити й тут";
+"Paused: the storage lost or altered changes" = "Призупинено: у сховищі зникли або змінені записи";
+"Deleted on another device: %@" = "Видалено на іншому пристрої: %@";
+"Show the recovery key" = "Показати ключ відновлення";
+"Make a code for another device" = "Створити код для іншого пристрою";
+"Continue" = "Продовжити";
+"Lock in the background" = "Блокувати у фоні";
+"After 1 minute" = "Через 1 хвилину";
+"After 5 minutes" = "Через 5 хвилин";
+"After 15 minutes" = "Через 15 хвилин";
+"After 1 hour" = "Через 1 годину";
+"Never" = "Ніколи";
+
 /* Android */
 "Address from the server, host:port" = "Адреса з боку сервера, хост:порт";
 "Address on the phone, host:port" = "Адреса на телефоні, хост:порт";
