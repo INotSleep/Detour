@@ -198,6 +198,12 @@ fn wireguard(text: &str) -> Result<ProxyEntry> {
         return Err(bad("several peers"));
     }
     let (Some(private), Some(public), Some(endpoint)) = (private, public, endpoint) else { return Err(invalid()) };
+    for a in &addresses {
+        super::wireguard::address(a)?;
+    }
+    for a in &allowed {
+        super::wireguard::cidr(a)?;
+    }
     let name = endpoint.rsplit_once(':').map(|(h, _)| h.trim_matches(['[', ']']).to_string()).unwrap_or_else(|| endpoint.clone());
     let kind = ProxyKind::Wireguard { endpoint, public_key: public, addresses, dns, mtu, allowed_ips: allowed, keepalive };
     Ok(ProxyEntry { id: String::new(), name, kind, password: None, private_key: Some(private), preshared_key: psk, uuid: None })
@@ -308,5 +314,15 @@ mod tests {
         let again = parse(&wireguard_conf(&p).unwrap()).unwrap();
         assert_eq!((again.kind, again.private_key), (p.kind, p.private_key));
         assert!(matches!(parse("[Interface]\nPrivateKey=a\n[Peer]\nPublicKey=b\nEndpoint=c:1\n[Peer]\nPublicKey=d\n"), Err(Error::Proxy { reason }) if reason == "unsupported:several peers"));
+    }
+
+    #[test]
+    fn wireguard_networks_must_fit_their_addresses() {
+        let conf = |address: &str, allowed: &str| parse(&format!("[Interface]\nPrivateKey = a\nAddress = {address}\n[Peer]\nPublicKey = b\nAllowedIPs = {allowed}\nEndpoint = c:1\n"));
+        assert!(conf("10.66.0.12/32, fd00::12/128", "0.0.0.0/0, ::/0").is_ok());
+        assert!(conf("10.66.0.12", "10.0.0.0/8").is_ok());
+        for (address, allowed) in [("10.66.0.12/40", "0.0.0.0/0"), ("fd00::12/129", "::/0"), ("10.66.0.12/300", "0.0.0.0/0"), ("10.66.0.12/x", "0.0.0.0/0"), ("224.0.0.1/32", "0.0.0.0/0"), ("255.255.255.255", "0.0.0.0/0"), ("ff02::1/128", "::/0"), ("10.66.0.12/32", "0.0.0.0/33"), ("10.66.0.12/32", "vpn.example")] {
+            assert!(matches!(conf(address, allowed), Err(Error::Proxy { .. })), "{address} {allowed}");
+        }
     }
 }
