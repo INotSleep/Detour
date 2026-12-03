@@ -75,11 +75,19 @@ async fn tunnel_status(core: Arc<Core>) {
 }
 
 async fn lock_and_exit(core: Arc<Core>) {
-    let mut tick = tokio::time::interval(Duration::from_secs(15));
+    // Often enough that a computer woken from sleep is locked before anyone gets to it.
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    let mut sleep = crate::clock::SleepWatch::new();
+    let mut screen_was_locked = false;
     loop {
         tick.tick().await;
         let minutes = core.settings.lock().unwrap().auto_lock_minutes;
-        if minutes > 0 && unlocked(&core) && core.idle_for() > Duration::from_secs(minutes as u64 * 60) {
+        // The computer slept, or its session was locked: the person went away.
+        let slept = sleep.slept();
+        let screen_locked = crate::clock::session_locked() == Some(true);
+        let away = slept || (screen_locked && !screen_was_locked);
+        screen_was_locked = screen_locked;
+        if minutes > 0 && unlocked(&core) && (away || core.idle_for() > Duration::from_secs(minutes as u64 * 60)) {
             core.lock();
         }
         let busy = unlocked(&core) || !core.sessions.is_empty() || !core.tunnels.statuses().is_empty() || core.has_clients();

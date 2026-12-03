@@ -113,10 +113,12 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
     if !OPEN.contains(&method) && !core.is_trusted(ctx.id) {
         return Err(json!({ "kind": "notTrusted", "window": core.has_window() }));
     }
-    if method != "tunnels_status" {
+    let result = dispatch(core, ctx, method, p).await;
+    // Only what the person does counts as use for auto-lock: a change they make, or the window
+    // saying they are at it. Reading (a window refreshing what it shows after a change) doesn't.
+    if result.is_ok() && core.is_trusted(ctx.id) && (IN_USE.contains(&method) || !READ_ONLY.contains(&method)) {
         core.touch();
     }
-    let result = dispatch(core, ctx, method, p).await;
     if result.is_ok() && !READ_ONLY.contains(&method) {
         core.emit("data.changed", json!({ "by": ctx.id, "method": method }));
     }
