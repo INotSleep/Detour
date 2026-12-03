@@ -306,3 +306,30 @@ fn agent_forwarding_is_each_members_own_choice() {
     assert!(!view.data.hosts[0].forward_agent);
     assert!(!bob.connect_request_in(&id, "h1", None, None).unwrap().host.forward_agent);
 }
+
+#[test]
+fn a_groups_proxy_counts_only_from_people_who_may_edit_the_host() {
+    let (mut alice, mut bob, id) = team_with_bob(Level::None);
+    let mut h1 = alice.team_view(&id).unwrap().data.hosts[0].clone();
+    h1.group = "Prod".into();
+    alice.team_put(&id, VaultUpdate { hosts: vec![h1], keys: vec![], snippets: vec![], tunnels: vec![], proxies: None, groups: None }).unwrap();
+    let route = |s: &mut Store| {
+        s.sync_team(&id).unwrap();
+        proxy_port(&s.connect_request_in(&id, "h1", None, None).unwrap().route)
+    };
+    assert_eq!(route(&mut alice), None);
+
+    // Bob can't see the host; a group of his with the same name, listed first, changes nothing.
+    bob.sync_team(&id).unwrap();
+    let his = Group { id: "0-first".into(), name: "Prod".into(), order: 0.0, proxy_id: Some("bobs".into()) };
+    bob.team_put(&id, VaultUpdate { hosts: vec![], keys: vec![], snippets: vec![], tunnels: vec![], proxies: Some(vec![socks("bobs", 2001)]), groups: Some(vec![his]) }).unwrap();
+    assert_eq!(route(&mut alice), None);
+
+    // Alice's own group of that name does.
+    let mut groups = alice.team_view(&id).unwrap().data.groups;
+    groups.push(Group { id: "g-alice".into(), name: "Prod".into(), order: 1.0, proxy_id: Some("alices".into()) });
+    let mut proxies: Vec<ProxyView> = alice.team_view(&id).unwrap().data.proxies;
+    proxies.push(socks("alices", 2002));
+    alice.team_put(&id, VaultUpdate { hosts: alice.team_view(&id).unwrap().data.hosts, keys: vec![], snippets: vec![], tunnels: vec![], proxies: Some(proxies), groups: Some(groups) }).unwrap();
+    assert_eq!(route(&mut alice), Some(2002));
+}
