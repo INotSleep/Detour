@@ -317,7 +317,7 @@ pub async fn sync_join(ctx: &Ctx, arg: &str, code: Option<String>, login: &GitLo
     let join = |merge: bool| {
         let (place, code) = (&place, code.trim());
         async move {
-            Ok(match place {
+            Ok::<_, Fail>(match place {
                 Place::Folder(path) => ctx.c.call("sync_join_folder", json!({ "path": path, "code": code, "merge": merge })).await,
                 Place::Git(p) => trusting_call(&ctx.c, "sync_join_git", with_place(p, json!({ "code": code, "merge": merge }))).await?,
                 Place::Drive(d) => ctx.c.call("sync_join_drive", json!({ "drive": d, "code": code, "merge": merge })).await,
