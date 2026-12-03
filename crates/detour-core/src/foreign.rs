@@ -517,12 +517,14 @@ pub fn parse_securecrt_xml(text: &str) -> Vec<ForeignHost> {
             }
         } else if tag.starts_with("string ") || tag.starts_with("dword ") {
             let close = if tag.starts_with("string") { "</string>" } else { "</dword>" };
-            if let (Some(name), Some(stop)) = (attr(tag), rest.find(close)) {
-                let value = xml_unescape(&rest[end + 1..stop]);
+            // The value starts after this tag: a closing tag inside the tag itself doesn't end it.
+            let body = &rest[end + 1..];
+            if let (Some(name), Some(stop)) = (attr(tag), body.find(close)) {
+                let value = xml_unescape(&body[..stop]);
                 if let Some((_, values)) = stack.last_mut() {
                     values.insert(name, value);
                 }
-                rest = &rest[stop + close.len()..];
+                rest = &body[stop + close.len()..];
                 continue;
             }
         }
@@ -671,6 +673,15 @@ mod tests {
         let hosts = parse_securecrt_xml(xml);
         assert_eq!(hosts.len(), 1);
         assert_eq!((hosts[0].group.as_str(), hosts[0].label.as_str(), hosts[0].port), ("Work", "api", 2200));
+    }
+
+    #[test]
+    fn broken_securecrt_xml_reads_what_it_can() {
+        for xml in [r#"<key name="Sessions"><key name="a"><string name="a" </string>"#, r#"<dword name="b" </dword>"#, r#"<string name="</dword>"#, "<dword name=\"a\"></dword", "<key name=\"é</string>\"><string name=\"é\">é", "<", "<>"] {
+            assert!(parse_securecrt_xml(xml).is_empty(), "{xml}");
+        }
+        let xml = r#"<key name="Sessions"><key name="a"><string name="Hostname">h</string><string name="x</string>">ignored</string></key></key>"#;
+        assert_eq!(parse_securecrt_xml(xml).len(), 1);
     }
 
     #[test]
