@@ -551,11 +551,11 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
                     need(&t, Scope::FilesRead)?;
                     need_host(&*core.store.lock().map_err(poisoned)?, &t, str_arg(&params, "vaultId"), str_arg(&params, "hostId"))?;
                 }
-                "files_list" | "files_resolve" | "files_download" | "files_download_into" => {
+                "files_list" | "files_resolve" | "files_names" | "files_download" | "files_download_into" => {
                     need(&t, Scope::FilesRead)?;
                     owned_files(&params)?;
                 }
-                "files_upload" | "files_mkdir" | "files_rename" | "files_remove" | "files_chmod" => {
+                "files_upload" | "files_mkdir" | "files_rename" | "files_remove" | "files_chmod" | "files_chown" | "files_symlink" => {
                     need(&t, Scope::FilesWrite)?;
                     owned_files(&params)?;
                 }

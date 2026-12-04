@@ -329,6 +329,31 @@ impl Session {
         Ok(channel.into_stream())
     }
 
+    /// Runs a command with stdin closed and returns its stdout when it exits 0,
+    /// or None (failed, or more output than `limit` bytes).
+    pub async fn output(&self, command: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        let mut channel = self.0.handle.channel_open_session().await.map_err(connect_error)?;
+        channel.exec(true, command).await.map_err(connect_error)?;
+        channel.eof().await.map_err(connect_error)?;
+        let mut out = Vec::new();
+        let mut status = None;
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    if out.len() + data.len() > limit {
+                        let _ = channel.close().await;
+                        return Ok(None);
+                    }
+                    out.extend_from_slice(&data);
+                }
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        Ok((status == Some(0)).then_some(out))
+    }
+
     pub async fn stop_remote(&self, port: u16) {
         self.0.forwards.lock().unwrap().remove(&(port as u32));
         let _ = self.0.handle.cancel_tcpip_forward("localhost", port as u32).await;

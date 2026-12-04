@@ -2,7 +2,7 @@
 //! cancelling, and the usual operations. A file browser shares its host's
 //! kept SSH connection, on a channel of its own.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,11 +35,38 @@ pub struct FileEntry {
     pub modified: Option<i64>,
     /// Unix mode bits (`0o755`), when the server says.
     pub permissions: Option<u32>,
+    /// Owner and group ids, when the server says; `Files::names` has their names.
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+}
+
+/// The server's user and group names by id. Empty when it couldn't tell.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Names {
+    pub users: BTreeMap<u32, String>,
+    pub groups: BTreeMap<u32, String>,
+}
+
+/// `getent passwd` / `getent group` output: `name:x:id:...` per line. Lines that
+/// don't look like that, or names no one could type, are left out.
+pub fn parse_ids(text: &str) -> BTreeMap<u32, String> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let mut f = line.split(':');
+        let (Some(name), Some(_), Some(id)) = (f.next(), f.next(), f.next()) else { continue };
+        let Ok(id) = id.parse::<u32>() else { continue };
+        if name.is_empty() || name.len() > 64 || name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            continue;
+        }
+        out.entry(id).or_insert_with(|| name.to_string());
+    }
+    out
 }
 
 struct Open {
     sftp: SftpSession,
-    _session: Session,
+    session: Session,
+    names: tokio::sync::OnceCell<Names>,
 }
 
 /// Open file browsers by id, and transfers that can be cancelled.
@@ -122,7 +149,7 @@ impl Files {
         sftp.set_timeout(30);
         let home = sftp.canonicalize(".").await.map_err(|e| err(e, "."))?;
         let id = crate::new_id();
-        self.open.lock().unwrap().insert(id.clone(), Arc::new(Open { sftp, _session: session }));
+        self.open.lock().unwrap().insert(id.clone(), Arc::new(Open { sftp, session, names: Default::default() }));
         Ok((id, home, known))
     }
 
@@ -153,6 +180,8 @@ impl Files {
                     size: m.size.unwrap_or(0),
                     modified: m.mtime.map(|t| t as i64 * 1000),
                     permissions: m.permissions.map(|p| p & 0o7777),
+                    uid: m.uid,
+                    gid: m.gid,
                 }
             })
             .collect();
@@ -193,6 +222,64 @@ impl Files {
         let mut attrs = FileAttributes::empty();
         attrs.permissions = Some(mode & 0o7777);
         self.get(id)?.sftp.set_metadata(path, attrs).await.map_err(|e| err(e, path))
+    }
+
+    /// Sets the owner and group ids; one left out stays as it is (SFTP sets both at once).
+    pub async fn chown(&self, id: &str, path: &str, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
+        let o = self.get(id)?;
+        let (uid, gid) = match (uid, gid) {
+            (Some(u), Some(g)) => (u, g),
+            (None, None) => return Ok(()),
+            _ => {
+                let now = o.sftp.metadata(path).await.map_err(|e| err(e, path))?;
+                let missing = || Error::Sftp { message: "the server does not say who owns it".into() };
+                (uid.or(now.uid).ok_or_else(missing)?, gid.or(now.gid).ok_or_else(missing)?)
+            }
+        };
+        let mut attrs = FileAttributes::empty();
+        attrs.uid = Some(uid);
+        attrs.gid = Some(gid);
+        o.sftp.set_metadata(path, attrs).await.map_err(|e| err(e, path))
+    }
+
+    /// Makes `path` a symbolic link to `target` (as given: relative to the link's folder or absolute).
+    pub async fn symlink(&self, id: &str, path: &str, target: &str) -> Result<()> {
+        let o = self.get(id)?;
+        if o.sftp.symlink_metadata(path).await.is_ok() {
+            return Err(Error::Sftp { message: format!("{path} already exists") });
+        }
+        // OpenSSH's sftp-server, which most servers run, takes the two paths the
+        // other way round from the protocol draft: ask its way first.
+        o.sftp.symlink(target, path).await.map_err(|e| err(e, path))?;
+        if o.sftp.read_link(path).await.is_ok() {
+            return Ok(());
+        }
+        // A server that follows the draft made the link at `target`: undo it and ask the draft's way.
+        if o.sftp.read_link(target).await.ok().as_deref() == Some(path) {
+            let _ = o.sftp.remove_file(target).await;
+        }
+        o.sftp.symlink(path, target).await.map_err(|e| err(e, path))
+    }
+
+    /// The server's user and group names, asked once per browser (`getent`); empty
+    /// where it has no `getent` or runs no commands.
+    pub async fn names(&self, id: &str) -> Result<Names> {
+        let o = self.get(id)?;
+        let names = o
+            .names
+            .get_or_init(|| async {
+                let ids = |command: &'static str| async {
+                    let out = tokio::time::timeout(Duration::from_secs(10), o.session.output(command, 4 << 20)).await;
+                    match out {
+                        Ok(Ok(Some(bytes))) => parse_ids(&String::from_utf8_lossy(&bytes)),
+                        _ => BTreeMap::new(),
+                    }
+                };
+                let (users, groups) = tokio::join!(ids("getent passwd"), ids("getent group"));
+                Names { users, groups }
+            })
+            .await;
+        Ok(names.clone())
     }
 
     fn begin(&self, transfer: &str) -> watch::Receiver<bool> {
@@ -542,7 +629,7 @@ pub fn local_home() -> String {
 /// on Windows stay out, as Explorer does; a link counts as what it points to.
 pub fn local_list(path: &str) -> Result<Vec<FileEntry>> {
     if path.is_empty() {
-        return Ok(local_roots().into_iter().map(|name| FileEntry { name, kind: FileKind::Dir, size: 0, modified: None, permissions: None }).collect());
+        return Ok(local_roots().into_iter().map(|name| FileEntry { name, kind: FileKind::Dir, size: 0, modified: None, permissions: None, uid: None, gid: None }).collect());
     }
     let mut out = Vec::new();
     for entry in std::fs::read_dir(path)?.flatten() {
@@ -570,6 +657,8 @@ pub fn local_list(path: &str) -> Result<Vec<FileEntry>> {
             modified: meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64),
             kind,
             permissions,
+            uid: None,
+            gid: None,
         });
     }
     Ok(out)
@@ -606,6 +695,21 @@ mod tests {
         assert!(list[0].modified.is_some());
         assert!(!local_list("").unwrap().is_empty(), "the roots");
         assert!(local_list(&dir.join("missing").display().to_string()).is_err());
+    }
+
+    #[test]
+    fn getent_lines() {
+        let ids = parse_ids("root:x:0:0:root:/root:/bin/bash
+www-data:x:33:33::/var/www:/usr/sbin/nologin
+bad line
+x:x:notanumber
+:x:5:
+sp ace:x:6:
+alias:x:0:
+");
+        assert_eq!(ids.into_iter().collect::<Vec<_>>(), [(0, "root".to_string()), (33, "www-data".to_string())]);
+        assert_eq!(parse_ids("adm:x:4:syslog,marat
+").get(&4).map(String::as_str), Some("adm"));
     }
 
     #[test]

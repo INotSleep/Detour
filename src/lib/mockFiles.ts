@@ -1,13 +1,21 @@
 // Demo file system for the file browser in a plain browser (no detour-core).
-import type { FileEntry } from "./api";
+import type { FileEntry, FileNames } from "./api";
 
 interface Node {
-  kind: "file" | "dir";
+  kind: "file" | "dir" | "link";
   size: number;
   modified: number;
   mode?: number;
+  uid?: number;
+  gid?: number;
+  /** A link's target. */
+  target?: string;
   children?: Map<string, Node>;
 }
+
+const ROOT = 0;
+const USER = 1000;
+const WWW = 33;
 
 const day = 86_400_000;
 const now = Date.now();
@@ -35,6 +43,7 @@ function fsFor(user: string): Node {
           "notes.md": file(2_150, 5),
         }, 1),
       }),
+      srv: dir({ www: { ...dir({ "index.html": { ...file(5_120, 4), uid: WWW, gid: WWW } }, 4), uid: WWW, gid: WWW } }, 4),
       etc: dir({ hostname: file(12, 200), hosts: file(221, 40), "nginx": dir({ "nginx.conf": file(1_490, 30) }, 30) }, 30),
       var: dir({ log: dir({ syslog: file(2_341_120, 0) }, 0) }, 10),
     });
@@ -45,9 +54,18 @@ function fsFor(user: string): Node {
 
 const split = (path: string) => path.split("/").filter(Boolean);
 
-function find(user: string, path: string): Node | null {
+function find(user: string, path: string, depth = 0): Node | null {
   let n: Node | undefined = fsFor(user);
-  for (const part of split(path)) n = n?.children?.get(part);
+  const parts = split(path);
+  for (const [i, part] of parts.entries()) {
+    n = n?.children?.get(part);
+    // A link to a folder leads into it.
+    if (n?.kind === "link" && n.target !== undefined && depth < 8) {
+      const base = "/" + parts.slice(0, i).join("/");
+      const to: string = n.target.startsWith("/") ? n.target : `${base}/${n.target}`;
+      n = find(user, to, depth + 1) ?? undefined;
+    }
+  }
   return n ?? null;
 }
 
@@ -60,7 +78,15 @@ export const mockFiles = {
     const n = find(user, path);
     if (!n?.children) throw notFound(path);
     return [...n.children.entries()]
-      .map(([name, c]) => ({ name, kind: c.kind, size: c.size, modified: c.modified, permissions: c.mode ?? (c.kind === "dir" ? 0o755 : 0o644) }))
+      .map(([name, c]) => ({
+        name,
+        kind: c.kind,
+        size: c.size,
+        modified: c.modified,
+        permissions: c.mode ?? (c.kind === "dir" ? 0o755 : c.kind === "link" ? 0o777 : 0o644),
+        uid: c.uid ?? (path.startsWith(`/home/${user}`) ? USER : ROOT),
+        gid: c.gid ?? (path.startsWith(`/home/${user}`) ? USER : ROOT),
+      }))
       .sort((a, b) => Number(a.kind !== "dir") - Number(b.kind !== "dir") || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
   },
 
@@ -102,6 +128,26 @@ export const mockFiles = {
     if (!node) throw notFound(from);
     mockFiles.remove(user, from);
     mockFiles.put(user, to, node);
+  },
+
+  chown(user: string, path: string, uid: number | null, gid: number | null) {
+    const n = find(user, path);
+    if (!n) throw notFound(path);
+    if (uid !== null) n.uid = uid;
+    if (gid !== null) n.gid = gid;
+  },
+
+  symlink(user: string, path: string, target: string) {
+    const parts = split(path);
+    const name = parts.pop()!;
+    const parent = find(user, "/" + parts.join("/"));
+    if (!parent?.children) throw notFound(path);
+    if (parent.children.has(name)) throw { kind: "sftp", message: `${path} already exists` };
+    parent.children.set(name, { kind: "link", size: target.length, modified: Date.now(), target });
+  },
+
+  names(user: string): FileNames {
+    return { users: { [ROOT]: "root", [USER]: user, [WWW]: "www-data" }, groups: { [ROOT]: "root", [USER]: user, [WWW]: "www-data", 27: "sudo" } };
   },
 
   chmod(user: string, path: string, mode: number) {

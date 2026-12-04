@@ -182,6 +182,25 @@ struct Chmod {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct Chown {
+    host: String,
+    path: String,
+    /// The new owner: a user name or a numeric uid. Left out, it stays.
+    user: Option<String>,
+    /// The new group: a group name or a numeric gid. Left out, it stays.
+    group: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Symlink {
+    host: String,
+    /// Where the link goes; relative paths start at the home directory.
+    path: String,
+    /// What it points to, kept as given: absolute, or relative to the link's folder.
+    target: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct NameArg {
     /// Its name.
     name: String,
@@ -519,6 +538,20 @@ fn remote(home: &str, path: &str) -> String {
     format!("{}/{rel}", home.trim_end_matches('/'))
 }
 
+/// A numeric id, or the id of a name in `known` (`files_names`: id -> name).
+fn id_of(v: Option<&str>, known: &Value, what: &str) -> Result<Option<u32>, String> {
+    let Some(v) = v.map(str::trim) else { return Ok(None) };
+    if let Ok(id) = v.parse::<u32>() {
+        return Ok(Some(id));
+    }
+    known
+        .as_object()
+        .and_then(|m| m.iter().find(|(_, n)| n.as_str() == Some(v)))
+        .and_then(|(id, _)| id.parse().ok())
+        .map(Some)
+        .ok_or_else(|| format!("No {what} named {v} on this host (give the numeric id if the host doesn't list it)."))
+}
+
 fn temp_path() -> PathBuf {
     std::env::temp_dir().join(format!("detour-mcp-{}", detour_core::new_id()))
 }
@@ -702,6 +735,13 @@ impl Detour {
     }
 
     /// A file operation through the person's methods, with a browser opened again if the old one closed.
+    /// A file or folder downloaded into `dir` under its own (or the first free) name; returns where.
+    async fn download_into(&self, host: &str, path: &str, dir: &Path) -> Result<PathBuf, String> {
+        let dir = dir.display().to_string();
+        let to = self.file_call(host, "files_download_into", |_, home| json!({ "remote": remote(home, path), "localDir": dir, "transfer": detour_core::new_id() })).await?;
+        Ok(PathBuf::from(to.as_str().unwrap_or_default()))
+    }
+
     async fn file_call(&self, host: &str, method: &str, params: impl Fn(&str, &str) -> Value) -> Result<Value, String> {
         for attempt in 0..2 {
             let (token, id, home, h) = self.files(host).await?;
@@ -1017,11 +1057,29 @@ impl Detour {
         Ok("Written.".into())
     }
 
-    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Download a file or folder from a host to this computer.")]
+    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Download a file or folder from a host to this computer. Into an existing local folder it goes under its own name, as `cp -r` does.")]
     async fn download(&self, Parameters(a): Parameters<Transfer>) -> Out {
-        let (path, local) = (a.remote_path.clone(), absolute(&a.local_path));
-        self.file_call(&a.host, "files_download", |_, home| json!({ "remote": remote(home, &path), "local": local, "transfer": detour_core::new_id() })).await?;
-        Ok(format!("Downloaded to {}.", absolute(&a.local_path)))
+        let (path, local) = (a.remote_path.clone(), PathBuf::from(absolute(&a.local_path)));
+        if local.is_dir() {
+            return Ok(format!("Downloaded to {}.", self.download_into(&a.host, &path, &local).await?.display()));
+        }
+        // `files_download` takes one file; a folder goes through `files_download_into`, then gets the asked name.
+        let is_dir = self.file_call(&a.host, "files_list", |_, home| json!({ "path": remote(home, &path) })).await.is_ok();
+        if !is_dir {
+            let l = local.display().to_string();
+            self.file_call(&a.host, "files_download", |_, home| json!({ "remote": remote(home, &path), "local": l, "transfer": detour_core::new_id() })).await?;
+            return Ok(format!("Downloaded to {}.", local.display()));
+        }
+        if local.exists() {
+            return Err(format!("{} exists and is not a folder.", local.display()));
+        }
+        let parent = local.parent().ok_or_else(|| format!("{} has no parent folder.", local.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let got = self.download_into(&a.host, &path, parent).await?;
+        if got != local {
+            std::fs::rename(&got, &local).map_err(|e| format!("Downloaded to {}, but could not rename it: {e}", got.display()))?;
+        }
+        Ok(format!("Downloaded to {}.", local.display()))
     }
 
     #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Upload a file or folder from this computer to a host. An existing file there is replaced.")]
@@ -1058,6 +1116,28 @@ impl Detour {
         let path = a.path.clone();
         self.file_call(&a.host, "files_chmod", |_, home| json!({ "path": remote(home, &path), "mode": mode })).await?;
         Ok("Changed.".into())
+    }
+
+    #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Change who owns a file or folder on a host: user, group or both, by name or numeric id.")]
+    async fn chown(&self, Parameters(a): Parameters<Chown>) -> Out {
+        if a.user.is_none() && a.group.is_none() {
+            return Err("Give a user, a group or both.".into());
+        }
+        // Names need the server's list; plain numbers don't.
+        let numeric = |v: &Option<String>| v.as_deref().is_none_or(|x| x.parse::<u32>().is_ok());
+        let names = if numeric(&a.user) && numeric(&a.group) { json!({}) } else { self.file_call(&a.host, "files_names", |_, _| json!({})).await? };
+        let uid = id_of(a.user.as_deref(), &names["users"], "user")?;
+        let gid = id_of(a.group.as_deref(), &names["groups"], "group")?;
+        let path = a.path.clone();
+        self.file_call(&a.host, "files_chown", |_, home| json!({ "path": remote(home, &path), "uid": uid, "gid": gid })).await?;
+        Ok("Changed.".into())
+    }
+
+    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Create a symbolic link on a host.")]
+    async fn symlink(&self, Parameters(a): Parameters<Symlink>) -> Out {
+        let (path, target) = (a.path.clone(), a.target.clone());
+        self.file_call(&a.host, "files_symlink", |_, home| json!({ "path": remote(home, &path), "target": target })).await?;
+        Ok("Created.".into())
     }
 
     /* ---------- tunnels and snippets ---------- */
@@ -1457,6 +1537,16 @@ mod tests {
         assert_eq!(remote("/home/u", "~"), "/home/u");
         assert_eq!(parent("/etc/hosts"), "/etc");
         assert_eq!(parent("/hosts"), "/");
+    }
+
+    #[test]
+    fn owners_by_name_or_id() {
+        let users = json!({ "0": "root", "33": "www-data" });
+        assert_eq!(id_of(Some("www-data"), &users, "user"), Ok(Some(33)));
+        assert_eq!(id_of(Some(" 1000 "), &users, "user"), Ok(Some(1000)));
+        assert_eq!(id_of(None, &users, "user"), Ok(None));
+        assert!(id_of(Some("nobody"), &users, "user").is_err());
+        assert!(id_of(Some("root"), &json!({}), "user").is_err(), "no names from the host");
     }
 
     #[test]

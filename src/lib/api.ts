@@ -381,6 +381,15 @@ export interface FileEntry {
   /** Unix ms */
   modified: number | null;
   permissions: number | null;
+  /** Owner and group ids; `FileNames` has their names. */
+  uid?: number | null;
+  gid?: number | null;
+}
+
+/** A server's user and group names by id (empty when it couldn't tell), see `detour_core::sftp::Names`. */
+export interface FileNames {
+  users: Record<string, string>;
+  groups: Record<string, string>;
 }
 
 /** A team joined on another device of this person and not here (detour_core::store::PendingTeam). */
@@ -1303,6 +1312,21 @@ export const api = {
   async filesChmod(id: string, path: string, mode: number): Promise<void> {
     if (real) return invoke("files_chmod", { id, path, mode });
     mockFiles.chmod(demoUser(id), path, mode);
+  },
+  /** Sets the owner and group ids; one left null stays. */
+  async filesChown(id: string, path: string, uid: number | null, gid: number | null): Promise<void> {
+    if (real) return invoke("files_chown", { id, path, uid, gid });
+    mockFiles.chown(demoUser(id), path, uid, gid);
+  },
+  /** Makes `path` a symbolic link to `target`. */
+  async filesSymlink(id: string, path: string, target: string): Promise<void> {
+    if (real) return invoke("files_symlink", { id, path, target });
+    mockFiles.symlink(demoUser(id), path, target);
+  },
+  /** The server's user and group names, asked once per browser. */
+  async filesNames(id: string): Promise<FileNames> {
+    if (real) return invoke("files_names", { id });
+    return mockFiles.names(demoUser(id));
   },
   async filesCancel(transfer: string): Promise<void> {
     if (real) return invoke("files_cancel", { transfer });
