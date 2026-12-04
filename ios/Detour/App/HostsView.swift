@@ -503,7 +503,7 @@ struct HostsView: View {
                 try? await Task.sleep(for: .milliseconds(250))
             }
             try? await Task.sleep(for: .seconds(1))
-            app.terminals.first?.run("ls -la")
+            app.terminals.first?.run("clear\nls -la app logs")
             app.terminals.first?.showKeysKeyboard(true)
             if screen == "editor" {
                 try? await Task.sleep(for: .seconds(1))
