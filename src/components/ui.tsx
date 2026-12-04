@@ -245,7 +245,8 @@ export function Modal({ title, onClose, children, footer, width = 440, onSubmit,
 
   useEffect(() => {
     if (guarded) return ref.current?.focus();
-    ref.current?.querySelector<HTMLElement>("input:not([readonly]), select, textarea, button.btn-primary, button.btn-danger")?.focus();
+    // A destructive button never has the keyboard at first: Enter doesn't delete.
+    ref.current?.querySelector<HTMLElement>("input:not([readonly]), select, textarea, button.btn-primary")?.focus();
     // Only when it opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -280,6 +281,9 @@ export function Modal({ title, onClose, children, footer, width = 440, onSubmit,
 
 export function ConfirmDialog({ title, body, confirm, onConfirm, onClose }: { title: string; body?: ReactNode; confirm: string; onConfirm: () => void; onClose: () => void }) {
   const t = useT().common;
+  const cancel = useRef<HTMLButtonElement>(null);
+  // What it confirms can't be undone: Enter as it opens cancels; confirming takes a click or Tab.
+  useEffect(() => cancel.current?.focus(), []);
   return (
     <Modal
       title={title}
@@ -291,7 +295,7 @@ export function ConfirmDialog({ title, body, confirm, onConfirm, onClose }: { ti
       }}
       footer={
         <>
-          <Button type="button" variant="ghost" onClick={onClose}>{t.cancel}</Button>
+          <Button ref={cancel} type="button" variant="ghost" onClick={onClose}>{t.cancel}</Button>
           <Button type="submit" variant="danger">{confirm}</Button>
         </>
       }
