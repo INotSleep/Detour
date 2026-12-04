@@ -129,9 +129,56 @@ pub fn decode_text(bytes: &[u8]) -> String {
     }
 }
 
+/// The file the person chose: only a regular file, and only up to `FILE_MAX`.
 fn read_text(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).map_err(|_| not_found(path.display().to_string()))?;
+    let bytes = crate::import::read_regular(path, crate::import::FILE_MAX).ok_or_else(|| not_found(path.display().to_string()))?;
     Ok(decode_text(&bytes))
+}
+
+/// What reading a folder of session files may take: files in all, bytes in all, and how deep.
+struct Walk {
+    files: usize,
+    bytes: u64,
+}
+
+const WALK_FILES: usize = 10_000;
+const WALK_BYTES: u64 = 64 << 20;
+const WALK_DEPTH: usize = 32;
+
+impl Walk {
+    fn new() -> Self {
+        Walk { files: 0, bytes: 0 }
+    }
+
+    /// The entries of a folder that are themselves files or folders: links are not followed,
+    /// so a folder can't lead back into itself or out of the chosen one.
+    /// Each folder looked into counts as a file.
+    fn entries(&mut self, dir: &Path) -> Vec<(PathBuf, bool)> {
+        if self.files >= WALK_FILES {
+            return vec![];
+        }
+        self.files += 1;
+        let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+        entries
+            .flatten()
+            .take(WALK_FILES)
+            .filter_map(|e| {
+                let t = e.file_type().ok()?;
+                (t.is_file() || t.is_dir()).then(|| (e.path(), t.is_dir()))
+            })
+            .collect()
+    }
+
+    /// A session file's text, while the walk has files and bytes left.
+    fn read(&mut self, path: &Path) -> Option<String> {
+        if self.files >= WALK_FILES {
+            return None;
+        }
+        self.files += 1;
+        let bytes = crate::import::read_regular(path, crate::import::SMALL_FILE_MAX.min(WALK_BYTES - self.bytes))?;
+        self.bytes += bytes.len() as u64;
+        Some(decode_text(&bytes))
+    }
 }
 
 /// `%20` and the like, as PuTTY writes session names.
@@ -289,13 +336,13 @@ pub fn parse_reg(text: &str) -> Sessions {
 
 /// A folder of session files: PuTTY on Linux and macOS (`Key=value`), portable KiTTY (`Key\value\`).
 fn read_session_dir(dir: &Path) -> Sessions {
-    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    let mut walk = Walk::new();
     let mut out = vec![];
-    for e in entries.flatten() {
-        if !e.path().is_file() {
+    for (path, is_dir) in walk.entries(dir) {
+        if is_dir {
             continue;
         }
-        let Ok(text) = read_text(&e.path()) else { continue };
+        let Some(text) = walk.read(&path) else { continue };
         let mut values = HashMap::new();
         for line in text.lines() {
             // KiTTY writes `Key\value\`, PuTTY `Key=value`.
@@ -307,7 +354,8 @@ fn read_session_dir(dir: &Path) -> Sessions {
                 values.insert(k.to_string(), v.to_string());
             }
         }
-        out.push((url_decode(&e.file_name().to_string_lossy()), values));
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        out.push((url_decode(&name), values));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
@@ -456,14 +504,15 @@ pub fn parse_securecrt_ini(text: &str) -> HashMap<String, String> {
 }
 
 fn read_securecrt_dir(root: &Path) -> Vec<ForeignHost> {
+    let mut walk = Walk::new();
     let mut out = vec![];
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
+    let mut stack = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        for (p, is_dir) in walk.entries(&dir) {
+            if is_dir {
+                if depth < WALK_DEPTH {
+                    stack.push((p, depth + 1));
+                }
                 continue;
             }
             let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -472,7 +521,7 @@ fn read_securecrt_dir(root: &Path) -> Vec<ForeignHost> {
                 continue;
             }
             let rel = p.parent().and_then(|d| d.strip_prefix(root).ok()).map(|d| d.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join(" / ")).unwrap_or_default();
-            let Ok(text) = read_text(&p) else { continue };
+            let Some(text) = walk.read(&p) else { continue };
             if let Some(h) = crt_host(format!("{rel}/{label}"), label.to_string(), rel, &parse_securecrt_ini(&text)) {
                 out.push(h);
             }
@@ -491,6 +540,11 @@ pub fn parse_securecrt_xml(text: &str) -> Vec<ForeignHost> {
     let mut out = vec![];
     // Open keys, each with its values.
     let mut stack: Vec<(String, HashMap<String, String>)> = vec![];
+    // Keys nested deeper than any export goes are passed over, with what is in them.
+    const DEPTH: usize = 64;
+    let mut too_deep = 0usize;
+    // Once a closing tag is not found further on, it is not looked for again.
+    let mut closes = [true, true];
     let mut rest = text;
     while let Some(i) = rest.find('<') {
         rest = &rest[i..];
@@ -503,9 +557,15 @@ pub fn parse_securecrt_xml(text: &str) -> Vec<ForeignHost> {
                 rest = &rest[end + 1..];
                 continue;
             }
-            stack.push((name, HashMap::new()));
+            if too_deep > 0 || stack.len() >= DEPTH {
+                too_deep += 1;
+            } else {
+                stack.push((name, HashMap::new()));
+            }
         } else if tag == "/key" {
-            if let Some((name, values)) = stack.pop()
+            if too_deep > 0 {
+                too_deep -= 1;
+            } else if let Some((name, values)) = stack.pop()
                 && values.contains_key("Hostname")
             {
                 // The keys above it, after "Sessions", are its folders.
@@ -516,12 +576,18 @@ pub fn parse_securecrt_xml(text: &str) -> Vec<ForeignHost> {
                 }
             }
         } else if tag.starts_with("string ") || tag.starts_with("dword ") {
-            let close = if tag.starts_with("string") { "</string>" } else { "</dword>" };
+            let (close, kind) = if tag.starts_with("string") { ("</string>", 0) } else { ("</dword>", 1) };
             // The value starts after this tag: a closing tag inside the tag itself doesn't end it.
             let body = &rest[end + 1..];
-            if let (Some(name), Some(stop)) = (attr(tag), body.find(close)) {
+            // A value found moves past what was searched, so the text is searched about once.
+            let name = attr(tag);
+            let stop = if name.is_some() && closes[kind] { body.find(close) } else { None };
+            closes[kind] &= name.is_none() || stop.is_some();
+            if let (Some(name), Some(stop)) = (name, stop) {
                 let value = xml_unescape(&body[..stop]);
-                if let Some((_, values)) = stack.last_mut() {
+                if too_deep == 0
+                    && let Some((_, values)) = stack.last_mut()
+                {
                     values.insert(name, value);
                 }
                 rest = &body[stop + close.len()..];
@@ -682,6 +748,57 @@ mod tests {
         }
         let xml = r#"<key name="Sessions"><key name="a"><string name="Hostname">h</string><string name="x</string>">ignored</string></key></key>"#;
         assert_eq!(parse_securecrt_xml(xml).len(), 1);
+    }
+
+    #[test]
+    fn large_securecrt_xml_is_read_in_one_pass() {
+        // Values that never close, and keys nested far deeper than any export.
+        let open = r#"<string name="a">"#.repeat(200_000);
+        let deep = format!("{}{}", r#"<key name="k"><string name="Hostname">h</string>"#.repeat(20_000), "</key>".repeat(20_000));
+        let started = std::time::Instant::now();
+        assert!(parse_securecrt_xml(&open).is_empty());
+        let hosts = parse_securecrt_xml(&deep);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(hosts.len(), 64, "only keys up to the depth limit are hosts");
+    }
+
+    fn temp(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("detour-foreign-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn session_folders_are_read_without_following_links() {
+        let root = temp("crt");
+        std::fs::create_dir_all(root.join("Work")).unwrap();
+        std::fs::write(root.join("Work").join("api.ini"), "S:\"Hostname\"=api.lan\r\n").unwrap();
+        std::fs::create_dir_all(root.join("Work").join("folder.ini")).unwrap();
+        // A link back to the top would make the folder endless.
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(root.join("Work").join("loop")).arg(&root).output().unwrap().status.success();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&root, root.join("Work").join("loop")).is_ok();
+        assert!(linked);
+        let hosts = read(Client::Securecrt, Some(&root)).unwrap().hosts;
+        assert_eq!(hosts.iter().map(|h| (h.group.as_str(), h.label.as_str())).collect::<Vec<_>>(), [("Work", "api")]);
+        let putty = temp("putty");
+        std::fs::write(putty.join("web"), "HostName=web.lan\n").unwrap();
+        std::fs::create_dir_all(putty.join("sub")).unwrap();
+        assert_eq!(read(Client::Putty, Some(&putty)).unwrap().hosts.len(), 1);
+        #[cfg(windows)]
+        let _ = std::process::Command::new("cmd").args(["/C", "rmdir"]).arg(root.join("Work").join("loop")).output();
+    }
+
+    #[test]
+    fn a_chosen_file_must_be_a_regular_file() {
+        let dir = temp("chosen");
+        assert!(read(Client::Csv, Some(&dir)).is_err(), "a folder");
+        #[cfg(unix)]
+        assert!(read(Client::Csv, Some(Path::new("/dev/zero"))).is_err());
+        #[cfg(windows)]
+        assert!(read(Client::Csv, Some(Path::new(r"\\.\NUL"))).is_err());
     }
 
     #[test]
