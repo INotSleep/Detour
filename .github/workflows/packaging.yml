@@ -6,12 +6,17 @@ on:
     paths: ["packaging/aur/**", "packaging/glama/**", ".github/workflows/packaging.yml"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   aur:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Tools
         run: pacman -Syu --noconfirm --needed base-devel namcap sudo
       - name: Build
@@ -34,6 +39,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Build
         run: docker build -t detour-mcp packaging/glama
       - name: Introspect
