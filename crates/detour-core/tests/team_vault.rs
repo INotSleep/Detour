@@ -322,6 +322,19 @@ fn undo_delete_restores_host_with_its_password() {
 }
 
 #[test]
+fn a_shared_password_stays_behind_when_the_host_is_pointed_elsewhere() {
+    let (_t, mut a) = new_team();
+    a.put(hosts(vec![with_password(host("h1", "api-1"), "pw")])).unwrap();
+    let mut h = host("h1", "api-1");
+    h.label = "api-one".into();
+    a.put(hosts(vec![h.clone()])).unwrap();
+    assert_eq!(a.host("h1").unwrap().password.as_deref(), Some("pw"));
+    h.address = "203.0.113.9".into();
+    a.put(hosts(vec![h])).unwrap();
+    assert_eq!(a.host("h1").unwrap().password, None);
+}
+
+#[test]
 fn activity_names_records_as_they_were() {
     let (_t, mut a) = new_team();
     a.put(hosts(vec![host("h1", "team-box")])).unwrap();

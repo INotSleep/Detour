@@ -37,6 +37,16 @@ pub struct ConnectRequest {
     pub route: Route,
 }
 
+/// A trust list without "accept any new key": the fingerprints the person agreed to stay.
+pub fn without_accept_new(trust: Option<String>) -> Option<String> {
+    let kept: Vec<&str> = trust.as_deref().unwrap_or_default().split(',').filter(|f| !f.is_empty() && *f != ACCEPT_NEW).collect();
+    (!kept.is_empty()).then(|| kept.join(","))
+}
+
+fn accepts_new(trust: &Option<String>) -> bool {
+    trust.as_deref().is_some_and(|t| t.split(',').any(|f| f == ACCEPT_NEW))
+}
+
 /// How the connection to a host is made.
 #[derive(Clone, Default)]
 pub enum Route {
@@ -235,9 +245,15 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
             tokio::time::timeout(CONNECT_TIMEOUT, client::connect(config, addr, handler)).await.map_err(|_| unreachable())?
         }
         Route::Jump(jump) => {
-            // The same answers to "trust this key?" hold on the way.
+            // The same answers to "trust this key?" hold on the way; accepting any new key holds
+            // there only if the jump host's own request allows it (it may be a host an agent's
+            // token doesn't reach).
             let mut jump = (**jump).clone();
-            jump.trust_fingerprint = req.trust_fingerprint.clone();
+            let mut trust = without_accept_new(req.trust_fingerprint.clone());
+            if accepts_new(&jump.trust_fingerprint) {
+                trust = Some(trust.map_or_else(|| ACCEPT_NEW.to_string(), |t| format!("{t},{ACCEPT_NEW}")));
+            }
+            jump.trust_fingerprint = trust;
             let (via_session, keys) = Box::pin(session(&jump)).await.map_err(|e| via(e, &jump.host.id))?;
             // Its new key is pinned only if this login succeeds: until then, don't keep the
             // connection for others, or the next attempt would reuse it and never report the key.
@@ -268,7 +284,10 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
         Err(e) => return Err(connect_error(e)),
     };
 
-    if let (None, Some(key)) = (&req.known, seen.lock().unwrap().clone()) {
+    // A key passed as the one pinned for another address (the host was pointed elsewhere and
+    // the server there has the same key) is pinned for this address too.
+    let pinned_here = req.known.as_ref().is_some_and(|k| crate::store::same_endpoint(&k.endpoint, &endpoint(host)));
+    if let (false, Some(key)) = (pinned_here, seen.lock().unwrap().clone()) {
         new_keys.push(KnownHost { endpoint: endpoint(host), key: key.to_openssh().map_err(connect_error)?, fingerprint: fingerprint(&key), added_at: now_ms() });
     }
 
@@ -351,9 +370,11 @@ fn pool_key(req: &ConnectRequest) -> String {
         Auth::Agent => "agent".into(),
         Auth::Password => "password".into(),
     };
-    // A different pinned server key means a different server: never reuse.
+    // A different pinned server key means a different server: never reuse. A connection that
+    // forwards ssh-agent answers the server's requests for keys: one that doesn't is another.
     let pinned = req.known.as_ref().map(|k| k.fingerprint.as_str()).unwrap_or_default();
-    format!("{}@{}|{login}|{pinned}{}", h.user, endpoint(h), req.route.key())
+    let forward = if h.forward_agent { "|agent" } else { "" };
+    format!("{}@{}|{login}|{pinned}{forward}{}", h.user, endpoint(h), req.route.key())
 }
 
 fn pooled(key: &str) -> Option<Session> {

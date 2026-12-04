@@ -118,6 +118,7 @@ const es: typeof en = {
     serverKeyCount: (n: number) => `${n} ${plural(n, { one: "clave de host", other: "claves de host" })}`,
     hosts: (n: number) => `Hosts: ${n}`,
     knownHosts: (n: number) => `Claves de host de known_hosts: ${n}`,
+    fileKnownHosts: (n: number) => `Claves de host del archivo: ${n}`,
     exists: "Ya añadido",
     proxyCommand: "ProxyCommand no se importa",
     keyMissing: "Clave no encontrada, se usa ssh-agent",

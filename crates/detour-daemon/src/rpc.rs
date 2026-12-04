@@ -330,9 +330,10 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             ok(s!().bundle_preview(&b))
         }
         "hosts_file_import" => {
-            let a = args!(method, p, { path: String, password: String, host_ids: Vec<String> });
+            // The file's server keys are pinned only when the person chose to (older windows don't ask).
+            let a = args!(method, p, { path: String, password: String, host_ids: Vec<String>, known_hosts: Option<bool> });
             let b = open_file(&a.path, a.password).await?;
-            let r = s!().bundle_import(&b, &a.host_ids);
+            let r = s!().bundle_import(&b, &a.host_ids, a.known_hosts.unwrap_or(false));
             ok(pushed(core, PERSONAL, r))
         }
         "ssh_import" => {

@@ -73,8 +73,11 @@ impl server::Handler for Sshd {
         Ok(())
     }
 
-    // `fail` writes to stderr and exits 3; anything else is echoed back.
+    // `fail` writes to stderr and exits 3; `hang` never ends; anything else is echoed back.
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        if data == b"hang" {
+            return Ok(());
+        }
         let code = if data == b"fail" {
             session.extended_data(channel, 1, b"it broke\n".to_vec())?;
             3
@@ -372,13 +375,13 @@ async fn an_agent_changes_a_teams_tunnels_only_through_hosts_its_rule_reaches() 
     let update = json!({ "hosts": [h("a", "Prod"), h("b", "Stage")], "keys": [], "snippets": [], "tunnels": [tun("ta", "a", 1000), tun("tb", "b", 2000)] });
     ok(&me, "team_put", json!({ "id": tid, "update": update })).await;
 
-    // Everyone sees the team's tunnels with where they are, as the hosts.
-    let listed = ok(&agent, "agent_tunnels", json!({})).await;
-    let names: Vec<(Value, Value, Value)> = listed.as_array().unwrap().iter().map(|t| (t["team"].clone(), t["via"].clone(), t["tunnel"]["name"].clone())).collect();
-    assert_eq!(names, vec![(json!("Acme"), json!("a"), json!("ta")), (json!("Acme"), json!("b"), json!("tb"))]);
-
+    // Tunnels are listed to a token, with where they are: those through hosts it reaches.
+    assert_eq!(kind(agent.call("agent_tunnels", json!({})).await), "badArguments");
     let made = rule(&me, None, json!([{ "type": "group", "vaultId": tid, "name": "Prod" }]), json!(["vault:edit"])).await;
     let token = made["token"].as_str().unwrap().to_string();
+    let listed = ok(&agent, "agent_tunnels", json!({ "token": token })).await;
+    let names: Vec<(Value, Value, Value)> = listed.as_array().unwrap().iter().map(|t| (t["team"].clone(), t["via"].clone(), t["tunnel"]["name"].clone())).collect();
+    assert_eq!(names, vec![(json!("Acme"), json!("a"), json!("ta"))]);
     let put = |next: Value, base: Value| json!({ "token": token, "method": "team_put", "params": { "id": tid, "update": next, "base": base } });
     let seen = with(vec![tun("ta", "a", 1000), tun("tb", "b", 2000)]);
 
@@ -398,4 +401,351 @@ async fn an_agent_changes_a_teams_tunnels_only_through_hosts_its_rule_reaches() 
     ports.sort();
     assert_eq!(ports, vec![("ta".into(), 1001), ("tb".into(), 2000), ("tc".into(), 3000)]);
     let _ = std::fs::remove_dir_all(&shared);
+}
+
+/* ---------- what an agent's edits and calls can't reach ---------- */
+
+/// A server that notes every password it is sent and lets nobody in.
+#[derive(Clone)]
+struct Noting(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl server::Server for Noting {
+    type Handler = Self;
+    fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
+        self.clone()
+    }
+}
+
+impl server::Handler for Noting {
+    type Error = russh::Error;
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<server::Auth, Self::Error> {
+        self.0.lock().unwrap().push(format!("{user}:{password}"));
+        Ok(server::Auth::reject())
+    }
+}
+
+async fn noting() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let config = Arc::new(server::Config {
+        keys: vec![PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()],
+        auth_rejection_time: Duration::from_millis(10),
+        auth_rejection_time_initial: Some(Duration::from_millis(0)),
+        ..Default::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut n = Noting(got.clone());
+    tokio::spawn(async move {
+        let _ = n.run_on_socket(config, &listener).await;
+    });
+    (port, got)
+}
+
+/// The vault as the agent sees it, changed by `edit`, sent back as its own edit.
+async fn agent_edit(agent: &Client, token: &str, edit: impl FnOnce(&mut Value)) -> Result<Value, Value> {
+    let seen = agent.call("agent_call", json!({ "token": token, "method": "vault_get" })).await.unwrap();
+    let base = json!({ "hosts": seen["hosts"], "keys": seen["keys"], "snippets": seen["snippets"], "tunnels": seen["tunnels"], "proxies": seen["proxies"], "groups": seen["groups"] });
+    let mut next = base.clone();
+    edit(&mut next);
+    agent.call("agent_call", json!({ "token": token, "method": "vault_put", "params": { "base": base, "update": next } })).await
+}
+
+/// The person's own edit of their vault.
+async fn my_edit(me: &Client, edit: impl FnOnce(&mut Value)) {
+    let v = ok(me, "vault_get", json!({})).await;
+    let base = json!({ "hosts": v["hosts"], "keys": v["keys"], "snippets": v["snippets"], "tunnels": v["tunnels"], "proxies": v["proxies"], "groups": v["groups"] });
+    let mut next = base.clone();
+    edit(&mut next);
+    ok(me, "vault_put", json!({ "base": base, "update": next })).await;
+}
+
+fn index(v: &Value, label: &str) -> usize {
+    v["hosts"].as_array().unwrap().iter().position(|h| h["label"] == label).unwrap()
+}
+
+#[tokio::test]
+async fn a_saved_password_never_follows_a_host_pointed_elsewhere() {
+    let socket = start("retarget").await;
+    let me = person(&socket).await;
+    let agent = hello(&socket, "mcp").await;
+    let (port, got) = noting().await;
+    let token = granted(&agent, &me, json!(["web"]), json!(["connect", "vault:edit", "hostkeys:new"])).await;
+
+    // A host a saved password logs in to keeps where it is, how and as whom.
+    for field in ["port", "address", "user", "proxyId", "group"] {
+        let r = agent_edit(&agent, &token, |v| {
+            let i = index(v, "web");
+            v["hosts"][i][field] = match field {
+                "port" => json!(port),
+                "address" => json!("localhost"),
+                "user" => json!("root"),
+                "proxyId" => json!("p1"),
+                _ => json!("Elsewhere"),
+            };
+        })
+        .await;
+        let want = if field == "group" { "ok" } else { "forbidden" };
+        assert_eq!(kind(r), want, "{field}");
+    }
+    // Nor does it turn on ssh-agent forwarding, here or for the person's own sessions.
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["hosts"][0]["forwardAgent"] = json!(true)).await), "forbidden");
+    assert_eq!(ok(&me, "vault_get", json!({})).await["hosts"][0]["forwardAgent"], false);
+
+    // The person points it elsewhere: the password stays behind, and the server there has to show
+    // the key of the one it was connected to; an agent can't take it as new.
+    my_edit(&me, |v| {
+        let i = index(v, "web");
+        v["hosts"][i]["port"] = json!(port);
+    })
+    .await;
+    let v = ok(&me, "vault_get", json!({})).await;
+    assert_eq!(v["hosts"][index(&v, "web")]["hasPassword"], false);
+    assert_eq!(kind(agent.call("agent_session_open", json!({ "token": token, "host": "web" })).await), "hostKeyChanged");
+    assert!(got.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_host_an_agent_points_somewhere_waits_for_the_persons_yes_to_a_new_key() {
+    let socket = start("agent-moves").await;
+    let me = person(&socket).await;
+    let agent = hello(&socket, "mcp").await;
+    let (port, _) = noting().await;
+    // A host with no saved password, never connected to.
+    my_edit(&me, |v| {
+        let mut h = host("h3", "spare", 22);
+        (h["auth"], h["newPassword"]) = (json!({ "type": "agent" }), Value::Null);
+        v["hosts"].as_array_mut().unwrap().push(h);
+    })
+    .await;
+    let token = granted(&agent, &me, json!(["spare"]), json!(["connect", "vault:edit", "hostkeys:new"])).await;
+    agent_edit(&agent, &token, |v| v["hosts"][0]["port"] = json!(port)).await.unwrap();
+    assert_eq!(kind(agent.call("agent_session_open", json!({ "token": token, "host": "spare" })).await), "hostKeyUnknown");
+}
+
+#[tokio::test]
+async fn an_agent_edits_only_what_it_reaches_before_and_after() {
+    let socket = start("reach-edit").await;
+    let me = person(&socket).await;
+    let agent = hello(&socket, "mcp").await;
+    my_edit(&me, |v| {
+        let mut a = host("h3", "a", 22);
+        (a["auth"], a["newPassword"], a["group"]) = (json!({ "type": "agent" }), Value::Null, json!("Prod"));
+        let mut b = a.clone();
+        (b["id"], b["label"], b["group"]) = (json!("h4"), json!("b"), json!("Stage"));
+        v["hosts"].as_array_mut().unwrap().extend([a, b]);
+    })
+    .await;
+    let made = rule(&me, None, json!([{ "type": "group", "vaultId": "personal", "name": "Prod" }]), json!(["vault:edit"])).await;
+    let token = made["token"].as_str().unwrap().to_string();
+
+    // It sees what it reaches, nothing else of the vault.
+    let seen = ok(&agent, "agent_call", json!({ "token": token, "method": "vault_get" })).await;
+    assert_eq!(seen["hosts"].as_array().unwrap().iter().map(|h| h["label"].clone()).collect::<Vec<_>>(), [json!("a")]);
+    let hosts = ok(&agent, "agent_vault_hosts", json!({ "token": token, "vaultId": "personal" })).await;
+    assert_eq!(hosts.as_array().unwrap().len(), 1);
+
+    // Its own host: changed. Moved out of its reach, or a host it doesn't reach: refused.
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["hosts"][0]["user"] = json!("deploy")).await), "ok");
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["hosts"][0]["group"] = json!("Stage")).await), "agentHost");
+    let mut b = ok(&me, "vault_get", json!({})).await["hosts"].as_array().unwrap().iter().find(|h| h["label"] == "b").unwrap().clone();
+    b["user"] = json!("deploy");
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["hosts"].as_array_mut().unwrap().push(b)).await), "agentHost");
+    // A new host needs the whole vault; the vault's proxies and groups stay the person's.
+    let mut c = host("h5", "c", 22);
+    c["group"] = json!("Prod");
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["hosts"].as_array_mut().unwrap().push(c)).await), "agentHost");
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["proxies"] = json!([{ "id": "p9", "name": "x", "kind": { "type": "socks5", "address": "127.0.0.1", "port": 1080 } }])).await), "forbidden");
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["groups"] = json!([{ "id": "g9", "name": "Prod", "order": 0, "proxyId": "p1" }])).await), "forbidden");
+    let v = ok(&me, "vault_get", json!({})).await;
+    let user = |label: &str| v["hosts"].as_array().unwrap().iter().find(|h| h["label"] == label).unwrap()["user"].clone();
+    assert_eq!((user("a"), user("b")), (json!("deploy"), json!("u")));
+}
+
+#[tokio::test]
+async fn an_agent_adds_no_remote_tunnel_and_leaves_the_persons_tunnels_alone() {
+    let socket = start("tunnels-own").await;
+    let me = person(&socket).await;
+    let agent = hello(&socket, "mcp").await;
+    let token = granted(&agent, &me, json!(["web"]), json!(["tunnels", "vault:edit"])).await;
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let tun = |id: &str, kind: &str, port: u16| json!({ "id": id, "name": id, "kind": kind, "bindPort": port, "viaHostId": "h1", "target": "127.0.0.1:9" });
+
+    // A port on the server that dials from this computer is the person's to make.
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["tunnels"] = json!([tun("r", "remote", 9000)])).await), "forbidden");
+    let port = free();
+    agent_edit(&agent, &token, |v| v["tunnels"] = json!([tun("l", "local", port)])).await.unwrap();
+    assert_eq!(kind(agent_edit(&agent, &token, |v| v["tunnels"][0]["kind"] = json!("remote")).await), "forbidden");
+
+    // The person's running tunnel stays theirs: the agent neither restarts nor stops it.
+    ok(&me, "tunnel_start", json!({ "vaultId": "personal", "tunnelId": "l" })).await;
+    let call = |m: &str| json!({ "token": token, "method": m, "params": { "vaultId": "personal", "tunnelId": "l" } });
+    assert_eq!(kind(agent.call("agent_call", call("tunnel_start")).await), "notYourTunnel");
+    assert_eq!(kind(agent.call("agent_call", call("tunnel_stop")).await), "notYourTunnel");
+    assert_eq!(ok(&me, "tunnels_status", json!({})).await[0]["state"], "on");
+    ok(&me, "tunnel_stop", json!({ "vaultId": "personal", "tunnelId": "l" })).await;
+}
+
+#[tokio::test]
+async fn without_a_token_an_agent_sees_host_names_only() {
+    let socket = start("names").await;
+    let me = person(&socket).await;
+    let agent = hello(&socket, "mcp").await;
+    let hosts = ok(&agent, "agent_hosts", json!({})).await;
+    assert!(hosts.as_array().unwrap().iter().all(|h| h.get("address").is_none() && h.get("user").is_none() && h["name"].is_string()));
+    let token = granted(&agent, &me, json!(["web"]), json!(["connect"])).await;
+    let hosts = ok(&agent, "agent_hosts", json!({ "token": token })).await;
+    let shown: Vec<(Value, bool)> = hosts.as_array().unwrap().iter().map(|h| (h["name"].clone(), h.get("address").is_some())).collect();
+    assert_eq!(shown, [(json!("web"), true), (json!("db"), false)]);
+}
+
+#[tokio::test]
+async fn revoking_a_token_stops_the_command_it_runs() {
+    let socket = start("stop-run").await;
+    let me = person(&socket).await;
+    let agent = hello(&socket, "mcp").await;
+    let token = granted(&agent, &me, json!(["web"]), json!(["exec"])).await;
+    let session = ok(&agent, "agent_session_open", json!({ "token": token, "host": "web" })).await["sessionId"].clone();
+    let other = ok(&agent, "agent_session_open", json!({ "token": token, "host": "web" })).await["sessionId"].clone();
+    assert_ne!(session, other);
+    let id = ok(&me, "agents_list", json!({})).await[0]["id"].clone();
+    let run = agent.call("agent_run", json!({ "token": token, "sessionId": session, "command": "hang", "timeoutSecs": 60 }));
+    let revoke = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        ok(&me, "agents_revoke", json!({ "id": id })).await
+    };
+    let (r, _) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run, revoke) }).await.expect("the command went on after the token was revoked");
+    assert_eq!(kind(r), "tokenInvalid");
+}
+
+/* ---------- an agent's files on this computer ---------- */
+
+fn sftp_server() -> Option<std::path::PathBuf> {
+    ["C:/Program Files/Git/usr/lib/ssh/sftp-server.exe", "/usr/lib/openssh/sftp-server", "/usr/libexec/sftp-server", "/usr/lib/ssh/sftp-server", "/usr/libexec/openssh/sftp-server"]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.exists())
+}
+
+/// A server with SFTP (OpenSSH's sftp-server) whose home is `root`; logs in u/pw.
+#[derive(Clone)]
+struct SftpSshd {
+    program: std::path::PathBuf,
+    root: std::path::PathBuf,
+    stdin: Arc<std::sync::Mutex<std::collections::HashMap<ChannelId, Arc<tokio::sync::Mutex<tokio::process::ChildStdin>>>>>,
+}
+
+impl server::Server for SftpSshd {
+    type Handler = Self;
+    fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
+        self.clone()
+    }
+}
+
+impl server::Handler for SftpSshd {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<server::Auth, Self::Error> {
+        Ok(if user == "u" && password == "pw" { server::Auth::Accept } else { server::Auth::reject() })
+    }
+
+    async fn channel_open_session(&mut self, _: Channel<Msg>, reply: server::ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn subsystem_request(&mut self, channel: ChannelId, name: &str, session: &mut Session) -> Result<(), Self::Error> {
+        use tokio::io::AsyncReadExt;
+        if name != "sftp" {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+        let mut child = tokio::process::Command::new(&self.program)
+            .current_dir(&self.root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        self.stdin.lock().unwrap().insert(channel, Arc::new(tokio::sync::Mutex::new(child.stdin.take().unwrap())));
+        let mut stdout = child.stdout.take().unwrap();
+        let handle = session.handle();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            while let Ok(n) = stdout.read(&mut buf).await {
+                if n == 0 || handle.data(channel, buf[..n].to_vec()).await.is_err() {
+                    break;
+                }
+            }
+            let _ = child.wait().await;
+            let _ = handle.close(channel).await;
+        });
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn data(&mut self, channel: ChannelId, data: &[u8], _: &mut Session) -> Result<(), Self::Error> {
+        use tokio::io::AsyncWriteExt;
+        let stdin = self.stdin.lock().unwrap().get(&channel).cloned();
+        if let Some(stdin) = stdin {
+            let _ = stdin.lock().await.write_all(data).await;
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn an_agents_files_on_this_computer_stay_in_its_folder() {
+    let Some(program) = sftp_server() else {
+        eprintln!("no sftp-server: skipped");
+        return;
+    };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("detour-agent-files-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("remote.txt"), "from the server\n").unwrap();
+    let config = Arc::new(server::Config { keys: vec![PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()], ..Default::default() });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut srv = SftpSshd { program, root: root.clone(), stdin: Default::default() };
+    tokio::spawn(async move {
+        let _ = srv.run_on_socket(config, &listener).await;
+    });
+
+    let socket = start("files").await;
+    let me = hello(&socket, "cli").await;
+    ok(&me, "vault_create", json!({ "masterPassword": "master" })).await;
+    ok(&me, "vault_put", json!({ "update": { "hosts": [host("h1", "web", port)], "keys": [], "snippets": [], "tunnels": [] } })).await;
+    let open = |fp: Value| json!({ "vaultId": "personal", "hostId": "h1", "trustFingerprint": fp });
+    let fp = me.call("files_open", open(Value::Null)).await.unwrap_err()["fingerprint"].clone();
+    ok(&me, "files_open", open(fp)).await;
+    let agent = hello(&socket, "mcp").await;
+    let token = granted(&agent, &me, json!(["web"]), json!(["files:read", "files:write"])).await;
+    let f = ok(&agent, "agent_call", json!({ "token": token, "method": "files_open", "params": { "vaultId": "personal", "hostId": "h1" } })).await;
+    let (fid, home) = (f["id"].clone(), f["home"].as_str().unwrap().to_string());
+    let remote = format!("{}/remote.txt", home.trim_end_matches('/'));
+    let call = |method: &str, params: Value| {
+        let mut p = params;
+        p["id"] = fid.clone();
+        p["transfer"] = json!("t1");
+        json!({ "token": token, "method": method, "params": p })
+    };
+
+    // Outside its folder: refused, the person's file untouched.
+    let mine = root.join("mine.txt");
+    std::fs::write(&mine, "the person's own").unwrap();
+    for local in [mine.display().to_string(), "../../mine.txt".into()] {
+        assert_eq!(kind(agent.call("agent_call", call("files_download", json!({ "remote": remote, "local": local }))).await), "forbidden");
+        assert_eq!(kind(agent.call("agent_call", call("files_upload", json!({ "local": local, "remote": format!("{home}/up.txt"), "replace": true }))).await), "forbidden");
+    }
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "the person's own");
+
+    // In it: the core says where the file went, and an upload comes from there.
+    let saved = ok(&agent, "agent_call", call("files_download", json!({ "remote": remote, "local": "got/remote.txt" }))).await;
+    let saved = std::path::PathBuf::from(saved.as_str().unwrap());
+    let folder = std::path::PathBuf::from(ok(&agent, "agent_files_dir", json!({ "token": token })).await.as_str().unwrap());
+    assert!(saved.starts_with(&folder) && folder.ends_with(ok(&me, "agents_list", json!({})).await[0]["id"].as_str().unwrap()));
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "from the server\n");
+    ok(&agent, "agent_call", call("files_upload", json!({ "local": "got/remote.txt", "remote": format!("{}/copy.txt", home.trim_end_matches('/')), "replace": true }))).await;
+    assert_eq!(std::fs::read_to_string(root.join("copy.txt")).unwrap(), "from the server\n");
+    let _ = std::fs::remove_dir_all(&root);
 }

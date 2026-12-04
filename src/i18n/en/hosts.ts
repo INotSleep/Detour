@@ -117,6 +117,7 @@ const en = {
     serverKeyCount: (n: number) => `${n} ${plural(n, { one: "host key", other: "host keys" })}`,
     hosts: (n: number) => `Hosts: ${n}`,
     knownHosts: (n: number) => `Host keys from known_hosts: ${n}`,
+    fileKnownHosts: (n: number) => `Host keys from the file: ${n}`,
     exists: "Already added",
     proxyCommand: "ProxyCommand isn't imported",
     keyMissing: "Key not found, using ssh-agent",

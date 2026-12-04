@@ -5,16 +5,20 @@
 //! hosts it may use and how. It gets a token by asking (`agent_request`); the
 //! person answers in the window or with `detour approve`. Its sessions, file
 //! browsers and tunnels are its own: another one's id is refused. Keys and
-//! passwords are used for it, never sent to it, and it can't accept a server key.
+//! passwords are used for it, never sent to it, and it accepts a server key never
+//! seen only where its token allows that. Its edits never send a saved password or
+//! ssh-agent somewhere new, and its files on this computer stay in a folder of its own.
 
 use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use detour_core::model::{Millis, now_ms};
+use detour_core::model::{Auth, HostView, Millis, Tunnel, TunnelKind, normalize_address, now_ms};
 use detour_core::ssh;
 use detour_core::store::{PERSONAL, Store};
 use detour_core::tokens::{AgentToken, HostRef, Reach, Scope};
+use detour_core::tunnel::TunnelSpec;
 use detour_core::{Error, new_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -123,14 +127,32 @@ struct TokenView {
     last_used: Option<Millis>,
 }
 
+/// A file browser an agent opened: whose it is and on which host.
+struct OwnFiles {
+    token: String,
+    vault: String,
+    host: String,
+}
+
+/// Tokens revoked or expired since the core started: what they still run stops.
+struct Ended(watch::Sender<BTreeSet<String>>);
+
+impl Default for Ended {
+    fn default() -> Self {
+        Self(watch::channel(BTreeSet::new()).0)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Agents {
     pending: Mutex<HashMap<String, Pending>>,
     /// When each token was last used, since the core started (not worth a vault write each call).
     last_used: Mutex<HashMap<String, Millis>>,
-    /// File browsers and tunnels agents opened: id → token id.
-    files: Mutex<HashMap<String, String>>,
+    /// File browsers agents opened, by id.
+    files: Mutex<HashMap<String, OwnFiles>>,
+    /// Tunnels agents started: key -> token id.
     tunnels: Mutex<HashMap<String, String>>,
+    ended: Ended,
 }
 
 impl Agents {
@@ -172,14 +194,17 @@ impl Agents {
         out
     }
 
-    /// Ends what a token opened (it was revoked).
+    /// Ends what a token opened and what it runs (it was revoked or expired).
     fn close_all(&self, core: &Core, token_id: &str) {
+        self.ended.0.send_modify(|e| {
+            e.insert(token_id.to_string());
+        });
         core.sessions.close_owned_by(token_id);
-        self.files.lock().unwrap().retain(|id, t| {
-            if t == token_id {
+        self.files.lock().unwrap().retain(|id, f| {
+            if f.token == token_id {
                 core.files.close(id);
             }
-            t != token_id
+            f.token != token_id
         });
         self.tunnels.lock().unwrap().retain(|key, t| {
             if t == token_id {
@@ -188,6 +213,37 @@ impl Agents {
             t != token_id
         });
     }
+}
+
+/// Ends what expired tokens opened: an expired token is refused at once, and what it still
+/// runs stops here. Called on a timer.
+pub(crate) fn sweep(core: &Core) {
+    let tokens = match core.store.lock() {
+        Ok(s) if s.is_unlocked() => s.agent_tokens().unwrap_or_default(),
+        _ => return,
+    };
+    let ended = core.agents.ended.0.borrow().clone();
+    for t in tokens.iter().filter(|t| t.is_expired() && !ended.contains(&t.id)) {
+        core.agents.close_all(core, &t.id);
+        core.emit("agents.changed", Value::Null);
+    }
+}
+
+/// What a token runs, stopped as soon as the token is revoked or expires.
+async fn unless_ended<T>(core: &Core, token_id: &str, work: impl Future<Output = Result<T, Value>>) -> Result<T, Value> {
+    let mut ended = core.agents.ended.0.subscribe();
+    tokio::select! {
+        r = work => r,
+        Ok(_) = ended.wait_for(|e| e.contains(token_id)) => Err(json!({ "kind": "tokenInvalid" })),
+    }
+}
+
+/// An agent's name or reason as the person is shown it: no control or direction characters,
+/// which could hide or reorder what the request says.
+fn plain(text: &str, max: usize) -> String {
+    let bidi = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let text: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control() && !bidi(*c)).collect();
+    text.trim().chars().take(max).collect()
 }
 
 async fn wait(mut rx: watch::Receiver<Option<Answer>>, secs: u64) -> Option<Answer> {
@@ -259,24 +315,37 @@ fn need_host(s: &Store, t: &AgentToken, vault_id: &str, host_id: &str) -> Result
     if s.token_reaches(t, vault_id, host_id) { Ok(()) } else { Err(json!({ "kind": "agentHost" })) }
 }
 
+fn forbidden() -> Value {
+    json!({ "kind": "forbidden" })
+}
+
 /// A server key no one pinned yet is accepted for a token allowed to; otherwise only the person can.
 fn accept_new(t: &AgentToken) -> Option<String> {
     t.may(Scope::HostKeysNew).then(|| ssh::ACCEPT_NEW.to_string())
 }
 
-/// Hosts of a vault as an agent may change them: the ids of those changed, added and removed.
-fn host_changes(base: &Value, next: &Value) -> (Vec<String>, Vec<String>) {
-    let ids = |v: &Value| -> HashMap<String, Value> { v["hosts"].as_array().into_iter().flatten().map(|h| (str_arg(h, "id").to_string(), h.clone())).collect() };
-    let (before, after) = (ids(base), ids(next));
-    let mut touched: Vec<String> = before.iter().filter(|(id, h)| after.get(*id) != Some(*h)).map(|(id, _)| id.clone()).collect();
-    touched.sort();
-    let added = after.keys().filter(|id| !before.contains_key(*id)).cloned().collect();
-    (touched, added)
+/// A connection for an agent to a host it reaches.
+fn agent_request(s: &Store, t: &AgentToken, vault: &str, host_id: &str) -> Result<ssh::ConnectRequest, Value> {
+    Ok(fenced(s, t, vault, s.connect_request_in(vault, host_id, None, accept_new(t)).map_err(err)?))
+}
+
+/// An agent's connection never forwards ssh-agent, on the way either: from its host, the
+/// person's keys would reach hosts its token doesn't name. A new server key on the way is
+/// accepted only on a host the token reaches.
+fn fenced(s: &Store, t: &AgentToken, vault: &str, mut r: ssh::ConnectRequest) -> ssh::ConnectRequest {
+    r.host.forward_agent = false;
+    if !s.token_reaches(t, vault, &r.host.id) {
+        r.trust_fingerprint = ssh::without_accept_new(r.trust_fingerprint);
+    }
+    if let ssh::Route::Jump(j) = r.route {
+        r.route = ssh::Route::Jump(Box::new(fenced(s, t, vault, *j)));
+    }
+    r
 }
 
 /// The hosts the tunnels an agent changes go through: as it saw them, as it wants them and as
 /// they are saved (what it says it saw is not taken on trust).
-fn tunnel_vias(base: &Value, next: &Value, saved: &[detour_core::model::Tunnel]) -> BTreeSet<String> {
+fn tunnel_vias(base: &Value, next: &Value, saved: &[Tunnel]) -> BTreeSet<String> {
     let ids = |v: &Value| -> HashMap<String, Value> { v["tunnels"].as_array().into_iter().flatten().map(|t| (str_arg(t, "id").to_string(), t.clone())).collect() };
     let (before, after) = (ids(base), ids(next));
     let changed = before.keys().chain(after.keys()).filter(|id| before.get(*id) != after.get(*id));
@@ -292,8 +361,144 @@ fn tunnel_vias(base: &Value, next: &Value, saved: &[detour_core::model::Tunnel])
     vias
 }
 
-/// The agent's own session; another one's is refused as if it didn't exist.
+fn rows<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Result<Vec<T>, Value> {
+    serde_json::from_value(v.get(key).cloned().unwrap_or_else(|| json!([]))).map_err(|e| json!({ "kind": "badArguments", "message": format!("{key}: {e}") }))
+}
+
+fn same<T: Serialize>(a: &T, b: &T) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+}
+
+/// Checks an agent's edit of a vault (`base` as it saw it, `update` as it wants it) before it is
+/// made, as the edit will be applied to what is saved now:
+/// - every host it changes or removes it reaches now, and every host it changes it still
+///   reaches after; new hosts only with the whole vault;
+/// - a host a saved password logs in to keeps its address, port, way there, user and login,
+///   and no host moves into a group whose own login holds a password;
+/// - ssh-agent forwarding stays as the person set it;
+/// - tunnels only through hosts it reaches, before and after, and no remote tunnel (a port on
+///   the server that dials from this computer) is added or pointed elsewhere;
+/// - the vault's keys, proxies and groups (and a team's snippets) stay as they are.
+///
+/// Returns the hosts whose address or way there it sets: a new server key for them waits for the person.
+fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Result<Vec<String>, Value> {
+    let personal = vault == PERSONAL;
+    let (Some(mut base), Some(mut update)) = (params.get("base").filter(|b| b.is_object()).cloned(), params.get("update").filter(|u| u.is_object()).cloned()) else {
+        return Err(json!({ "kind": "badArguments", "message": "base" }));
+    };
+    let fixed: &[&str] = if personal { &["keys", "proxies", "groups"] } else { &["keys", "snippets", "proxies", "groups"] };
+    if fixed.iter().any(|key| update.get(*key) != base.get(*key)) {
+        return Err(forbidden());
+    }
+    let (current, saved_tunnels): (Vec<HostView>, Vec<Tunnel>) = if personal {
+        let v = s.view().map_err(err)?;
+        (v.hosts, v.tunnels)
+    } else {
+        let v = s.team_view(vault).map_err(err)?;
+        (v.data.hosts, v.data.tunnels)
+    };
+    let current: HashMap<String, HostView> = current.into_iter().map(|h| (h.id.clone(), h)).collect();
+
+    // ssh-agent forwarding is the person's: an agent's edit keeps it as it is.
+    for (side, list) in [("update", &mut update), ("base", &mut base)] {
+        for h in list.get_mut("hosts").and_then(Value::as_array_mut).into_iter().flatten() {
+            let Some(o) = h.as_object_mut() else { return Err(json!({ "kind": "badArguments", "message": "hosts" })) };
+            let id = o.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let now = current.contains_key(&id) && s.host_forwards_agent(vault, &id);
+            if side == "update" && o.get("forwardAgent").and_then(Value::as_bool).is_some_and(|f| f != now) {
+                return Err(forbidden());
+            }
+            o.insert("forwardAgent".into(), json!(now));
+        }
+    }
+
+    let (before, after): (Vec<HostView>, Vec<HostView>) = (rows(&base, "hosts")?, rows(&update, "hosts")?);
+    let mut marks = Vec::new();
+    for n in &after {
+        let seen = before.iter().find(|b| b.id == n.id);
+        let typed = n.new_password.is_some() || n.new_proxy_password.is_some();
+        if seen.is_some_and(|b| same(b, n)) && !typed {
+            continue;
+        }
+        match current.get(&n.id) {
+            Some(c) => {
+                need_host(s, t, vault, &n.id)?;
+                if !s.token_reaches_in(t, vault, &n.id, &n.group) {
+                    return Err(json!({ "kind": "agentHost" }));
+                }
+                let moved = normalize_address(&n.address) != normalize_address(&c.address) || n.port != c.port || n.proxy != c.proxy || n.proxy_id != c.proxy_id;
+                let login = n.user != c.user || n.auth != c.auth;
+                if (moved || login) && s.host_has_saved_login(vault, &n.id) {
+                    return Err(forbidden());
+                }
+                if n.group != c.group && s.group_has_saved_login(vault, &n.group) {
+                    return Err(forbidden());
+                }
+                if moved {
+                    marks.push(n.id.clone());
+                }
+            }
+            None => {
+                if !t.reaches_vault(vault) {
+                    return Err(json!({ "kind": "agentHost" }));
+                }
+                if s.group_has_saved_login(vault, &n.group) {
+                    return Err(forbidden());
+                }
+                marks.push(n.id.clone());
+            }
+        }
+    }
+    for b in before.iter().filter(|b| !after.iter().any(|n| n.id == b.id) && current.contains_key(&b.id)) {
+        need_host(s, t, vault, &b.id)?;
+    }
+
+    for via in tunnel_vias(&base, &update, &saved_tunnels) {
+        need_host(s, t, vault, &via)?;
+    }
+    let (seen, wanted): (Vec<Tunnel>, Vec<Tunnel>) = (rows(&base, "tunnels")?, rows(&update, "tunnels")?);
+    for n in wanted.iter().filter(|n| n.kind == TunnelKind::Remote && !seen.iter().any(|b| b.id == n.id && same(b, *n))) {
+        let kept = saved_tunnels.iter().any(|o| o.id == n.id && o.kind == TunnelKind::Remote && o.target == n.target && o.via_host_id == n.via_host_id);
+        if !kept {
+            return Err(forbidden());
+        }
+    }
+
+    params["base"] = base;
+    params["update"] = update;
+    Ok(marks)
+}
+
+/// The personal vault as far as a token reaches it: its hosts and the tunnels through them,
+/// the keys, proxies and groups they use (all of those to change them, with `vault:edit`), and
+/// the snippets.
+fn scoped_vault(s: &Store, t: &AgentToken) -> Result<Value, Value> {
+    let v = s.view().map_err(err)?;
+    let edit = t.may(Scope::VaultEdit);
+    let hosts: Vec<HostView> = v.hosts.into_iter().filter(|h| s.token_reaches(t, PERSONAL, &h.id)).collect();
+    let ids: BTreeSet<&str> = hosts.iter().map(|h| h.id.as_str()).collect();
+    let groups: Vec<_> = v.groups.into_iter().filter(|g| edit || hosts.iter().any(|h| h.group == g.name)).collect();
+    let used_keys: BTreeSet<&str> = hosts.iter().filter_map(|h| if let Auth::Key { key_id } = &h.auth { Some(key_id.as_str()) } else { None }).collect();
+    let used_proxies: BTreeSet<&str> = hosts.iter().filter_map(|h| h.proxy_id.as_deref()).chain(groups.iter().filter_map(|g| g.proxy_id.as_deref())).collect();
+    let keys: Vec<_> = v.keys.into_iter().filter(|k| edit || used_keys.contains(k.id.as_str())).collect();
+    let proxies: Vec<_> = v.proxies.into_iter().filter(|p| edit || used_proxies.contains(p.id.as_str())).collect();
+    let tunnels: Vec<_> = v.tunnels.into_iter().filter(|x| ids.contains(x.via_host_id.as_str())).collect();
+    Ok(json!({ "hosts": hosts, "keys": keys, "snippets": v.snippets, "tunnels": tunnels, "proxies": proxies, "groups": groups }))
+}
+
+/// The agent's own session, on a host it still reaches; another one's is refused as if it
+/// didn't exist, and one on a host it no longer reaches ends.
 fn own_session(core: &Core, t: &AgentToken, id: &str) -> Result<Arc<crate::sessions::Session>, Value> {
+    let session = owned_session(core, t, id)?;
+    let reached = core.store.lock().map_err(poisoned)?.token_reaches(t, &session.info.vault_id, &session.info.host_id);
+    if !reached {
+        session.close();
+        return Err(json!({ "kind": "agentHost" }));
+    }
+    Ok(session)
+}
+
+fn owned_session(core: &Core, t: &AgentToken, id: &str) -> Result<Arc<crate::sessions::Session>, Value> {
     core.sessions.get(id).filter(|s| s.info.owner.token_id() == Some(t.id.as_str())).ok_or_else(|| json!({ "kind": "notYourSession" }))
 }
 
@@ -305,20 +510,13 @@ async fn may_run(core: &Core, t: &AgentToken, session: &SessionInfo, command: &s
     need(t, Scope::Connect)?;
     let host = label_of(&*core.store.lock().map_err(poisoned)?, &HostRef { vault_id: session.vault_id.clone(), host_id: session.host_id.clone() });
     let (id, rx) = core.agents.ask(core, Ask::Command { token_id: t.id.clone(), agent: t.agent.clone(), host, command: command.to_string() })?;
-    let answer = wait(rx, ASK_FOR.as_secs()).await;
+    let answer = unless_ended(core, &t.id, async { Ok(wait(rx, ASK_FOR.as_secs()).await) }).await;
     core.agents.done(core, &id);
-    match answer {
+    match answer? {
         Some(Answer::Allowed) => Ok(()),
         Some(_) => Err(json!({ "kind": "denied" })),
         None => Err(json!({ "kind": "approvalTimedOut", "window": core.has_window() })),
     }
-}
-
-/// An agent's connection never forwards ssh-agent: from its host, the person's keys
-/// would reach hosts its token doesn't name.
-fn no_forwarding(mut r: ssh::ConnectRequest) -> ssh::ConnectRequest {
-    r.host.forward_agent = false;
-    r
 }
 
 fn strip_secrets(mut p: Value) -> Value {
@@ -334,6 +532,11 @@ fn str_arg<'a>(p: &'a Value, key: &str) -> &'a str {
     p.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+/// A transfer of an agent's, apart from the person's and other agents' with the same id.
+fn transfer_id(t: &AgentToken, p: &Value) -> String {
+    format!("agent-{}-{}", t.id, str_arg(p, "transfer"))
+}
+
 /* ---------- what agents call ---------- */
 
 pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) -> Out {
@@ -346,7 +549,8 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
         }};
     }
     match method {
-        // Every host, so an agent knows what to ask for; nothing secret is in it.
+        // Every host by name, so an agent knows what to ask for; where a host is and how it is
+        // logged in to only for those its token reaches. Nothing secret is in it.
         "agent_hosts" => {
             let a = a!({ token: Option<String> });
             let t = a.token.as_deref().map(|s| token(core, s)).transpose()?;
@@ -358,25 +562,30 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
                 .into_iter()
                 .map(|(l, h)| {
                     let granted = t.as_ref().is_some_and(|t| s.token_reaches(t, &l.vault_id, &l.host_id));
-                    json!({ "id": l.host_id, "vaultId": l.vault_id, "team": l.team, "name": l.label, "address": h["address"], "port": h["port"], "user": h["user"], "group": h["group"], "tags": h["tags"], "granted": granted })
+                    let mut out = json!({ "id": l.host_id, "vaultId": l.vault_id, "team": l.team, "name": l.label, "granted": granted });
+                    if granted {
+                        for k in ["address", "port", "user", "group", "tags"] {
+                            out[k] = h[k].clone();
+                        }
+                    }
+                    out
                 })
                 .collect();
             Ok(json!(hosts))
         }
-        // The person's tunnels and their teams', like the hosts: each as saved, with where it is.
+        // The tunnels through hosts the token reaches, the person's and their teams': each as saved, with where it is.
         "agent_tunnels" => {
+            let a = a!({ token: String });
+            let t = token(core, &a.token)?;
             let s = core.store.lock().map_err(poisoned)?;
-            if !s.is_unlocked() {
-                return Err(err(Error::Locked));
-            }
             let hosts = all_hosts(&s)?;
             let mut vaults = vec![(PERSONAL.to_string(), None, s.view().map_err(err)?.tunnels)];
             vaults.extend(s.teams().into_iter().filter_map(|t| t.view.map(|v| (t.id, Some(v.name), v.data.tunnels))));
             let mut out = Vec::new();
             for (vault_id, team, tunnels) in vaults {
-                for t in tunnels {
-                    let via = hosts.iter().find(|(l, _)| l.vault_id == vault_id && l.host_id == t.via_host_id).map(|(l, _)| l.label.clone());
-                    out.push(json!({ "vaultId": vault_id, "team": team, "via": via, "tunnel": t }));
+                for x in tunnels.into_iter().filter(|x| s.token_reaches(&t, &vault_id, &x.via_host_id)) {
+                    let via = hosts.iter().find(|(l, _)| l.vault_id == vault_id && l.host_id == x.via_host_id).map(|(l, _)| l.label.clone());
+                    out.push(json!({ "vaultId": vault_id, "team": team, "via": via, "tunnel": x }));
                 }
             }
             Ok(json!(out))
@@ -401,8 +610,8 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
                 hosts
             };
             let scopes: Vec<Scope> = a.scopes.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
-            let agent = a.agent.trim().chars().take(64).collect::<String>();
-            let reason = a.reason.map(|r| r.chars().take(500).collect());
+            let agent = plain(&a.agent, 64);
+            let reason = a.reason.map(|r| plain(&r, 500)).filter(|r| !r.is_empty());
             let (id, rx) = core.agents.ask(core, Ask::Access { agent, hosts, scopes, ttl: a.ttl.unwrap_or(Ttl::Hours2), reason })?;
             answered(core, &id, rx, a.wait_secs.unwrap_or(0)).await
         }
@@ -417,15 +626,14 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
             let t = token(core, &a.token)?;
             Ok(serde_json::to_value(view(core, &t)).unwrap_or_default())
         }
-
-        // A vault's hosts as they are kept (no secrets), for changing them (`vault:edit`).
+        // The hosts of a vault it reaches, as they are kept (no secrets), for changing them (`vault:edit`).
         "agent_vault_hosts" => {
             let a = a!({ token: String, vault_id: String });
             let t = token(core, &a.token)?;
             need(&t, Scope::VaultEdit)?;
             let s = core.store.lock().map_err(poisoned)?;
-            let hosts = if a.vault_id == PERSONAL { serde_json::to_value(s.view().map_err(err)?.hosts) } else { serde_json::to_value(s.team_view(&a.vault_id).map_err(err)?.data.hosts) };
-            let mut hosts = hosts.unwrap_or_default();
+            let hosts = if a.vault_id == PERSONAL { s.view().map_err(err)?.hosts } else { s.team_view(&a.vault_id).map_err(err)?.data.hosts };
+            let mut hosts = serde_json::to_value(hosts.into_iter().filter(|h| s.token_reaches(&t, &a.vault_id, &h.id)).collect::<Vec<_>>()).unwrap_or_default();
             // What only this device keeps doesn't go back into the team.
             for h in hosts.as_array_mut().into_iter().flatten() {
                 if let Some(o) = h.as_object_mut() {
@@ -448,13 +656,13 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
                 let s = core.store.lock().map_err(poisoned)?;
                 let h = resolve(&s, &a.host)?;
                 need_host(&s, &t, &h.vault_id, &h.host_id)?;
-                let request = no_forwarding(s.connect_request_in(&h.vault_id, &h.host_id, None, accept_new(&t)).map_err(err)?);
+                let request = agent_request(&s, &t, &h.vault_id, &h.host_id)?;
                 (h, request)
             };
             let size = (a.cols.unwrap_or(120), a.rows.unwrap_or(40));
-            let connected = ssh::connect(request, size.0, size.1).await.map_err(err)?;
+            let connected = unless_ended(core, &t.id, async { ssh::connect(request, size.0, size.1).await.map_err(err) }).await?;
             core.store.lock().map_err(poisoned)?.record_connection_in(&h.vault_id, &h.host_id, connected.new_keys).map_err(err)?;
-            let id = format!("a{:x}{:x}", now_ms(), ctx.id);
+            let id = format!("a{}", new_id());
             let info = SessionInfo { id: id.clone(), vault_id: h.vault_id, host_id: h.host_id, owner: Owner::Agent { token_id: t.id.clone(), agent: t.agent.clone() }, started_at: now_ms(), transient: false };
             let c = core.clone();
             core.sessions.add(info, size, connected.handle, connected.events, None, move || c.emit("sessions.changed", json!({ "by": 0 })));
@@ -470,7 +678,7 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
         "agent_session_close" => {
             let a = a!({ token: String, session_id: String });
             let t = token(core, &a.token)?;
-            own_session(core, &t, &a.session_id)?.close();
+            owned_session(core, &t, &a.session_id)?.close();
             Ok(Value::Null)
         }
         "agent_input" => {
@@ -491,13 +699,18 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
             Ok(json!({ "output": String::from_utf8_lossy(&tail), "cols": cols, "rows": rows }))
         }
         // A command on the session's host, on a channel of its own: its output comes back
-        // whole. The person sees it in the session's tab, beside the terminal.
+        // whole. The person sees it in the session's tab, beside the terminal. It stops when
+        // the token is revoked or expires.
         "agent_run" => {
             let a = a!({ token: String, session_id: String, command: String, timeout_secs: Option<u64> });
             let t = token(core, &a.token)?;
             let session = own_session(core, &t, &a.session_id)?;
             may_run(core, &t, &session.info, &a.command).await?;
-            let request = no_forwarding(core.store.lock().map_err(poisoned)?.connect_request_in(&session.info.vault_id, &session.info.host_id, None, accept_new(&t)).map_err(err)?);
+            let request = {
+                let s = core.store.lock().map_err(poisoned)?;
+                need_host(&s, &t, &session.info.vault_id, &session.info.host_id)?;
+                agent_request(&s, &t, &session.info.vault_id, &session.info.host_id)?
+            };
             let run = session.run_started(&a.command, now_ms());
             let ran = || core.emit("session.runs", json!({ "sessionId": session.info.id }));
             ran();
@@ -512,131 +725,217 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
                 }
             };
             let secs = a.timeout_secs.unwrap_or(60).clamp(1, 3600);
-            let result = tokio::time::timeout(Duration::from_secs(secs), ssh::run_command(&request, &a.command, &[], collect(out.clone()), collect(errs.clone()))).await;
+            let command = tokio::time::timeout(Duration::from_secs(secs), ssh::run_command(&request, &a.command, &[], collect(out.clone()), collect(errs.clone())));
+            let result = unless_ended(core, &t.id, async { Ok(command.await) }).await;
             let (status, timed_out) = match result {
-                Ok(Ok((status, keys))) => {
+                Ok(Ok(Ok((status, keys)))) => {
                     let _ = core.store.lock().map_err(poisoned)?.record_connection_in(&session.info.vault_id, &session.info.host_id, keys);
                     (status, false)
                 }
-                Ok(Err(e)) => {
+                Ok(Ok(Err(e))) => {
                     session.run_output(run, e.to_string().as_bytes());
                     session.run_finished(run, now_ms(), None, false);
                     ran();
                     return Err(err(e));
                 }
-                Err(_) => (None, true),
+                Ok(Err(_)) => (None, true),
+                Err(e) => {
+                    session.run_finished(run, now_ms(), None, false);
+                    ran();
+                    return Err(e);
+                }
             };
             session.run_finished(run, now_ms(), status, timed_out);
             ran();
             let text = |v: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&v.lock().unwrap()).to_string();
             Ok(json!({ "stdout": text(&out), "stderr": text(&errs), "exitStatus": status, "timedOut": timed_out }))
         }
+        // The folder its files on this computer stay in (downloads go there, uploads come from there).
+        "agent_files_dir" => {
+            let a = a!({ token: String });
+            let t = token(core, &a.token)?;
+            if !t.may(Scope::FilesRead) && !t.may(Scope::FilesWrite) {
+                return Err(json!({ "kind": "agentScope", "scope": Scope::FilesRead }));
+            }
+            let dir = core.store.lock().map_err(poisoned)?.agent_files_dir(&t.id).map_err(err)?;
+            Ok(json!(dir.display().to_string()))
+        }
 
         /* ---------- everything else, through the person's methods ---------- */
         "agent_call" => {
             let a = a!({ token: String, method: String, params: Option<Value> });
             let t = token(core, &a.token)?;
-            let (inner, mut params) = (a.method.as_str(), strip_secrets(a.params.unwrap_or_else(|| json!({}))));
-            if matches!(inner, "files_open" | "tunnel_start")
-                && let (Some(o), Some(f)) = (params.as_object_mut(), accept_new(&t))
-            {
-                o.insert("trustFingerprint".into(), json!(f));
-            }
-            let owned_files = |p: &Value| -> Result<(), Value> {
-                let id = str_arg(p, "id");
-                if core.agents.files.lock().unwrap().get(id) == Some(&t.id) { Ok(()) } else { Err(json!({ "kind": "notYourFiles" })) }
-            };
-            match inner {
-                "files_open" => {
-                    need(&t, Scope::FilesRead)?;
-                    need_host(&*core.store.lock().map_err(poisoned)?, &t, str_arg(&params, "vaultId"), str_arg(&params, "hostId"))?;
-                }
-                "files_list" | "files_resolve" | "files_download" | "files_download_into" => {
-                    need(&t, Scope::FilesRead)?;
-                    owned_files(&params)?;
-                }
-                "files_upload" | "files_mkdir" | "files_rename" | "files_remove" | "files_chmod" => {
-                    need(&t, Scope::FilesWrite)?;
-                    owned_files(&params)?;
-                }
-                "files_close" => owned_files(&params)?,
-                "files_cancel" => need(&t, Scope::FilesRead)?,
-                "tunnel_start" | "tunnel_stop" => {
-                    need(&t, Scope::Tunnels)?;
-                    let (vault, tunnel) = (str_arg(&params, "vaultId"), str_arg(&params, "tunnelId"));
-                    let via = tunnel_host(core, vault, tunnel)?;
-                    need_host(&*core.store.lock().map_err(poisoned)?, &t, vault, &via)?;
-                    if inner == "tunnel_stop" && core.agents.tunnels.lock().unwrap().get(&format!("{vault}/{tunnel}")) != Some(&t.id) {
-                        return Err(json!({ "kind": "notYourTunnel" }));
-                    }
-                }
-                "tunnels_status" => need(&t, Scope::Tunnels)?,
-                "vault_get" => {}
-                "vault_put" => {
-                    need(&t, Scope::VaultEdit)?;
-                    // Only its own changes: an agent never sends the whole vault over what it didn't see.
-                    if params.get("base").is_none_or(Value::is_null) {
-                        return Err(json!({ "kind": "badArguments", "message": "base" }));
-                    }
-                }
-                // A team's hosts: only those it reaches change; new ones only with the whole team.
-                // Its tunnels: only through hosts it reaches, before and after.
-                "team_put" => {
-                    need(&t, Scope::VaultEdit)?;
-                    let team = str_arg(&params, "id").to_string();
-                    let (base, update) = (params.get("base").cloned().unwrap_or(Value::Null), params.get("update").cloned().unwrap_or(Value::Null));
-                    if !base.is_object() || !update.is_object() {
-                        return Err(json!({ "kind": "badArguments", "message": "base" }));
-                    }
-                    for key in ["keys", "snippets", "proxies", "groups"] {
-                        if update.get(key) != base.get(key) {
-                            return Err(json!({ "kind": "forbidden" }));
-                        }
-                    }
-                    let (touched, added) = host_changes(&base, &update);
-                    let s = core.store.lock().map_err(poisoned)?;
-                    for id in touched.iter().filter(|id| !added.contains(id)) {
-                        need_host(&s, &t, &team, id)?;
-                    }
-                    if !added.is_empty() && !t.reaches_vault(&team) {
-                        return Err(json!({ "kind": "agentHost" }));
-                    }
-                    let saved = s.team_view(&team).map_err(err)?.data.tunnels;
-                    for via in tunnel_vias(&base, &update, &saved) {
-                        need_host(&s, &t, &team, &via)?;
-                    }
-                }
-                "key_generate" | "key_import" => {
-                    need(&t, Scope::VaultEdit)?;
-                    if str_arg(&params, "vaultId") != PERSONAL {
-                        return Err(json!({ "kind": "forbidden" }));
-                    }
-                }
-                "sync_now" => need(&t, Scope::VaultEdit)?,
-                _ => return Err(json!({ "kind": "forbidden" })),
-            }
-            let tunnel_key = format!("{}/{}", str_arg(&params, "vaultId"), str_arg(&params, "tunnelId"));
-            let files_id = str_arg(&params, "id").to_string();
-            let r = rpc::dispatch(core, ctx, inner, params).await?;
-            match inner {
-                "files_open" => {
-                    core.agents.files.lock().unwrap().insert(str_arg(&r, "id").to_string(), t.id.clone());
-                }
-                "files_close" => {
-                    core.agents.files.lock().unwrap().remove(&files_id);
-                }
-                "tunnel_start" => {
-                    core.agents.tunnels.lock().unwrap().insert(tunnel_key, t.id.clone());
-                }
-                _ => {}
-            }
-            if !rpc::READ_ONLY.contains(&inner) {
-                core.emit("data.changed", json!({ "by": ctx.id, "method": inner }));
-            }
-            Ok(r)
+            let params = strip_secrets(a.params.unwrap_or_else(|| json!({})));
+            agent_call(core, ctx, &t, &a.method, params).await
         }
         _ => Err(json!({ "kind": "unknownMethod", "message": method })),
     }
+}
+
+/// The person's methods an agent may call, each within its token.
+async fn agent_call(core: &Arc<Core>, ctx: &Ctx, t: &AgentToken, inner: &str, mut params: Value) -> Out {
+    // A file browser of its own, on a host it still reaches.
+    let own_files = |p: &Value| -> Result<(), Value> {
+        let id = str_arg(p, "id");
+        let (vault, host) = match core.agents.files.lock().unwrap().get(id) {
+            Some(f) if f.token == t.id => (f.vault.clone(), f.host.clone()),
+            _ => return Err(json!({ "kind": "notYourFiles" })),
+        };
+        let reached = core.store.lock().map_err(poisoned)?.token_reaches(t, &vault, &host);
+        if !reached {
+            core.agents.files.lock().unwrap().remove(id);
+            core.files.close(id);
+            return Err(json!({ "kind": "agentHost" }));
+        }
+        Ok(())
+    };
+    // A path of its folder on this computer, in place of the one it named.
+    let local = |p: &mut Value, key: &str, make: bool| -> Result<std::path::PathBuf, Value> {
+        let path = core.store.lock().map_err(poisoned)?.agent_path(&t.id, str_arg(p, key), make).map_err(err)?;
+        p[key] = json!(path.display().to_string());
+        Ok(path)
+    };
+    match inner {
+        "files_open" => {
+            need(t, Scope::FilesRead)?;
+            let (vault, host) = (str_arg(&params, "vaultId").to_string(), str_arg(&params, "hostId").to_string());
+            let request = {
+                let s = core.store.lock().map_err(poisoned)?;
+                need_host(&s, t, &vault, &host)?;
+                agent_request(&s, t, &vault, &host)?
+            };
+            let (id, home, keys) = unless_ended(core, &t.id, async { core.files.open(&request).await.map_err(err) }).await?;
+            core.store.lock().map_err(poisoned)?.record_connection_in(&vault, &host, keys).map_err(err)?;
+            core.agents.files.lock().unwrap().insert(id.clone(), OwnFiles { token: t.id.clone(), vault, host });
+            return Ok(json!({ "id": id, "home": home }));
+        }
+        "files_list" | "files_resolve" => {
+            need(t, Scope::FilesRead)?;
+            own_files(&params)?;
+        }
+        // Downloads land in its folder; the answer says where.
+        "files_download" => {
+            need(t, Scope::FilesRead)?;
+            own_files(&params)?;
+            params["transfer"] = json!(transfer_id(t, &params));
+            let path = local(&mut params, "local", true)?;
+            rpc::dispatch(core, ctx, inner, params).await?;
+            return Ok(json!(path.display().to_string()));
+        }
+        "files_download_into" => {
+            need(t, Scope::FilesRead)?;
+            own_files(&params)?;
+            params["transfer"] = json!(transfer_id(t, &params));
+            let dir = local(&mut params, "localDir", true)?;
+            if !dir.exists() {
+                std::fs::create_dir(&dir).map_err(|e| err(e.into()))?;
+            }
+        }
+        "files_upload" => {
+            need(t, Scope::FilesWrite)?;
+            own_files(&params)?;
+            params["transfer"] = json!(transfer_id(t, &params));
+            local(&mut params, "local", false)?;
+        }
+        "files_remove" => {
+            need(t, Scope::FilesWrite)?;
+            own_files(&params)?;
+            params["transfer"] = json!(transfer_id(t, &params));
+        }
+        "files_mkdir" | "files_rename" | "files_chmod" => {
+            need(t, Scope::FilesWrite)?;
+            own_files(&params)?;
+        }
+        "files_close" => {
+            let id = str_arg(&params, "id").to_string();
+            let mine = core.agents.files.lock().unwrap().get(&id).is_some_and(|f| f.token == t.id);
+            if !mine {
+                return Err(json!({ "kind": "notYourFiles" }));
+            }
+            core.agents.files.lock().unwrap().remove(&id);
+            core.files.close(&id);
+            return Ok(Value::Null);
+        }
+        // Only its own transfers.
+        "files_cancel" => {
+            need(t, Scope::FilesRead)?;
+            core.files.cancel(&transfer_id(t, &params));
+            return Ok(Value::Null);
+        }
+        "tunnel_start" => {
+            need(t, Scope::Tunnels)?;
+            let (vault, tunnel) = (str_arg(&params, "vaultId").to_string(), str_arg(&params, "tunnelId").to_string());
+            let key = format!("{vault}/{tunnel}");
+            // The person's tunnel running (or stopped by itself) stays theirs.
+            let theirs = core.tunnels.statuses().iter().any(|x| x.key == key) && core.agents.tunnels.lock().unwrap().get(&key) != Some(&t.id);
+            if theirs {
+                return Err(json!({ "kind": "notYourTunnel" }));
+            }
+            let (spec, via, request) = {
+                let s = core.store.lock().map_err(poisoned)?;
+                let x = s.tunnel_in(&vault, &tunnel).map_err(err)?;
+                need_host(&s, t, &vault, &x.via_host_id)?;
+                let request = agent_request(&s, t, &vault, &x.via_host_id)?;
+                (TunnelSpec { kind: x.kind, bind_port: x.bind_port, target: x.target }, x.via_host_id, request)
+            };
+            core.agents.tunnels.lock().unwrap().insert(key.clone(), t.id.clone());
+            let started = unless_ended(core, &t.id, async { core.tunnels.start(&key, spec, &request).await.map_err(err) }).await;
+            let keys = match started {
+                Ok(keys) => keys,
+                Err(e) => {
+                    core.agents.tunnels.lock().unwrap().remove(&key);
+                    core.tunnels.stop(&key);
+                    return Err(e);
+                }
+            };
+            core.store.lock().map_err(poisoned)?.record_connection_in(&vault, &via, keys).map_err(err)?;
+            return Ok(Value::Null);
+        }
+        "tunnel_stop" => {
+            need(t, Scope::Tunnels)?;
+            let key = format!("{}/{}", str_arg(&params, "vaultId"), str_arg(&params, "tunnelId"));
+            {
+                let mut mine = core.agents.tunnels.lock().unwrap();
+                if mine.get(&key) != Some(&t.id) {
+                    return Err(json!({ "kind": "notYourTunnel" }));
+                }
+                mine.remove(&key);
+            }
+            core.tunnels.stop(&key);
+            return Ok(Value::Null);
+        }
+        // Those through hosts it reaches.
+        "tunnels_status" => {
+            need(t, Scope::Tunnels)?;
+            let s = core.store.lock().map_err(poisoned)?;
+            let reached = |key: &str| key.split_once('/').and_then(|(v, id)| s.tunnel_in(v, id).ok().map(|x| s.token_reaches(t, v, &x.via_host_id))).unwrap_or(false);
+            let list: Vec<_> = core.tunnels.statuses().into_iter().filter(|x| reached(&x.key)).collect();
+            return Ok(serde_json::to_value(list).unwrap_or_default());
+        }
+        "vault_get" => return scoped_vault(&*core.store.lock().map_err(poisoned)?, t),
+        // Only its own changes (`base` is what it saw), within what its token reaches.
+        "vault_put" | "team_put" => {
+            need(t, Scope::VaultEdit)?;
+            let vault = if inner == "vault_put" { PERSONAL.to_string() } else { str_arg(&params, "id").to_string() };
+            let mut s = core.store.lock().map_err(poisoned)?;
+            let marks = check_edit(&s, t, &vault, &mut params)?;
+            // Marked before the edit is saved: no moment where a new key there is the agent's to accept.
+            s.mark_agent_endpoints(&vault, &marks).map_err(err)?;
+        }
+        "key_generate" | "key_import" => {
+            need(t, Scope::VaultEdit)?;
+            if str_arg(&params, "vaultId") != PERSONAL {
+                return Err(forbidden());
+            }
+        }
+        "sync_now" => need(t, Scope::VaultEdit)?,
+        _ => return Err(forbidden()),
+    }
+    let r = rpc::dispatch(core, ctx, inner, params).await?;
+    if !rpc::READ_ONLY.contains(&inner) {
+        core.emit("data.changed", json!({ "by": ctx.id, "method": inner }));
+    }
+    Ok(r)
 }
 
 /// Tells the agent how its request went, waiting for the person up to `secs`.
@@ -652,12 +951,6 @@ async fn answered(core: &Core, id: &str, rx: watch::Receiver<Option<Answer>>, se
             }
         }
     }
-}
-
-fn tunnel_host(core: &Core, vault: &str, tunnel: &str) -> Result<String, Value> {
-    let s = core.store.lock().map_err(poisoned)?;
-    let tunnels = if vault == PERSONAL { s.view().map_err(err)?.tunnels } else { s.team_view(vault).map_err(err)?.data.tunnels };
-    tunnels.into_iter().find(|t| t.id == tunnel).map(|t| t.via_host_id).ok_or_else(|| err(Error::NotFound { what: "tunnel".into() }))
 }
 
 fn view(core: &Core, t: &AgentToken) -> TokenView {
@@ -789,11 +1082,11 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
                     let (files, tunnels) = (!t.may(Scope::FilesRead) || t.reach != old.reach || t.hosts != old.hosts, !t.may(Scope::Tunnels));
                     {
                         if files {
-                            core.agents.files.lock().unwrap().retain(|fid, owner| {
-                                if *owner == id {
+                            core.agents.files.lock().unwrap().retain(|fid, f| {
+                                if f.token == id {
                                     core.files.close(fid);
                                 }
-                                *owner != id
+                                f.token != id
                             });
                         }
                         if tunnels {
@@ -808,7 +1101,7 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
                     json!({ "tokenId": t.id })
                 }
                 None => {
-                    let agent = a.agent.unwrap_or_default().trim().chars().take(64).collect::<String>();
+                    let agent = plain(&a.agent.unwrap_or_default(), 64);
                     if agent.is_empty() {
                         return Err(json!({ "kind": "badArguments", "message": "agent" }));
                     }
@@ -820,7 +1113,7 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
             core.emit("agents.changed", Value::Null);
             Ok(out)
         }
-        // Takes a token away; what it opened closes at once.
+        // Takes a token away; what it opened closes at once, and what it runs stops.
         "agents_revoke" => {
             let a: TokenId = rpc::args(method, p)?;
             let removed = core.store.lock().map_err(poisoned)?.agent_token_remove(&a.id).map_err(err)?;
@@ -837,4 +1130,16 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
 #[derive(Deserialize)]
 struct TokenId {
     id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_reasons_lose_control_and_direction_characters() {
+        assert_eq!(plain("Claude\u{1b}[2J\rCode\u{202E}evil\u{2066}", 64), "Claude[2J Codeevil");
+        assert_eq!(plain("  a\nb\tc\u{85}d  ", 64), "a b c d");
+        assert_eq!(plain("x".repeat(100).as_str(), 64).len(), 64);
+    }
 }

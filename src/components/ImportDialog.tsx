@@ -11,10 +11,10 @@ const DEMO: ImportPreview = {
   configPath: "~/.ssh/config",
   configFound: true,
   hosts: [
-    { alias: "bastion", address: "203.0.113.10", port: 22, user: "ops", keyFile: "~/.ssh/id_ed25519", jumps: [], unsupported: null, exists: false, keyMissing: false },
-    { alias: "db-internal", address: "10.10.0.7", port: 22, user: "postgres", keyFile: "~/.ssh/id_ed25519", jumps: ["bastion"], unsupported: null, exists: false, keyMissing: false },
-    { alias: "old-box", address: "192.0.2.44", port: 2222, user: "root", keyFile: null, jumps: [], unsupported: "proxyCommand", exists: false, keyMissing: false },
-    { alias: "api-1", address: "10.0.1.11", port: 22, user: "deploy", keyFile: null, jumps: [], unsupported: null, exists: true, keyMissing: false },
+    { alias: "bastion", address: "203.0.113.10", port: 22, user: "ops", keyFile: "~/.ssh/id_ed25519", jumps: [], unsupported: null, forwardAgent: true, exists: false, keyMissing: false },
+    { alias: "db-internal", address: "10.10.0.7", port: 22, user: "postgres", keyFile: "~/.ssh/id_ed25519", jumps: ["bastion"], unsupported: null, forwardAgent: false, exists: false, keyMissing: false },
+    { alias: "old-box", address: "192.0.2.44", port: 2222, user: "root", keyFile: null, jumps: [], unsupported: "proxyCommand", forwardAgent: false, exists: false, keyMissing: false },
+    { alias: "api-1", address: "10.0.1.11", port: 22, user: "deploy", keyFile: null, jumps: [], unsupported: null, forwardAgent: false, exists: true, keyMissing: false },
   ],
   knownNew: 12,
   knownDifferent: 0,
@@ -179,6 +179,7 @@ function ImportRow({ h, checked, onChange }: { h: ImportHost; checked: boolean; 
           )}
         </span>
       </span>
+      {h.forwardAgent && !h.exists && <span className="chip warn">{t.hosts.form.forwardAgent}</span>}
       {note && <span className={`chip ${h.exists ? "" : "warn"}`}>{note}</span>}
     </label>
   );
@@ -191,6 +192,7 @@ function FileImport({ path, onClose }: { path: string; onClose: () => void }) {
   const [password, setPassword] = useState("");
   const [preview, setPreview] = useState<{ hosts: FileHost[]; counts: FileCounts } | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [known, setKnown] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -213,7 +215,7 @@ function FileImport({ path, onClose }: { path: string; onClose: () => void }) {
     setBusy(true);
     try {
       if (api.real) {
-        const r = await api.hostsFileImport(path, password, [...chosen]);
+        const r = await api.hostsFileImport(path, password, [...chosen], known && preview.counts.knownHosts > 0);
         await refreshPersonal();
         const parts = [t.common.hostCount(r.hosts)];
         if (r.keys) parts.push(t.common.keyCount(r.keys));
@@ -295,6 +297,11 @@ function FileImport({ path, onClose }: { path: string; onClose: () => void }) {
               </label>
             ))}
           </div>
+          {preview.counts.knownHosts > 0 && (
+            <Checkbox checked={known} onChange={setKnown}>
+              {t.hosts.import.fileKnownHosts(preview.counts.knownHosts)}
+            </Checkbox>
+          )}
         </>
       )}
     </Modal>

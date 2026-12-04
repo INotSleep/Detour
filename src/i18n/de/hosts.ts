@@ -118,6 +118,7 @@ const de: typeof en = {
     serverKeyCount: (n: number) => `${n} Host-Schlüssel`,
     hosts: (n: number) => `Hosts: ${n}`,
     knownHosts: (n: number) => `Host-Schlüssel aus known_hosts: ${n}`,
+    fileKnownHosts: (n: number) => `Host-Schlüssel aus der Datei: ${n}`,
     exists: "Bereits hinzugefügt",
     proxyCommand: "ProxyCommand wird nicht importiert",
     keyMissing: "Schlüssel nicht gefunden, ssh-agent wird genutzt",

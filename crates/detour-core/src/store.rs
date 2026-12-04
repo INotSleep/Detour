@@ -36,11 +36,12 @@ struct Unlocked {
 }
 
 pub struct Store {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     state: Option<Unlocked>,
     /// Records deleted during this session, so a UI "undo" can bring their secrets back.
     trash_keys: HashMap<String, KeyEntry>,
-    trash_passwords: HashMap<String, String>,
+    /// Passwords of deleted hosts, with where they went, for undoing a delete.
+    trash_passwords: HashMap<String, (String, String)>,
     trash_proxies: HashMap<String, ProxyEntry>,
     teams: BTreeMap<String, TeamVault>,
     /// Teams that could not be opened (folder unavailable, ...), with the reason as error JSON.
@@ -212,7 +213,33 @@ impl Store {
         }
         self.open_teams();
         self.open_sync();
+        if self.note_connected_pins() {
+            self.save()?;
+        }
         Ok(())
+    }
+
+    /// Hosts connected to before this device kept which server each was connected to: the
+    /// server pinned at their address now. Returns whether anything was noted.
+    fn note_connected_pins(&mut self) -> bool {
+        let Ok(v) = self.vault() else { return false };
+        let mut connected: Vec<(String, String)> = v.hosts.iter().filter(|h| h.last_connected.is_some()).map(|h| (PERSONAL.to_string(), h.id.clone())).collect();
+        connected.extend(v.team_last_connected.keys().filter_map(|k| k.split_once('/').map(|(t, h)| (t.to_string(), h.to_string()))));
+        let mut found = Vec::new();
+        for (vault, id) in connected {
+            let key = format!("{vault}/{id}");
+            let host = if vault == PERSONAL { v.hosts.iter().find(|h| h.id == id).cloned() } else { self.team(&vault).ok().and_then(|t| t.host(&id)) };
+            if let Some(h) = host
+                && !v.host_pins.contains_key(&key)
+                && known_at(v, &endpoint(&h)).is_some()
+            {
+                found.push((key, endpoint(&h)));
+            }
+        }
+        let Ok(v) = self.vault_mut() else { return false };
+        let any = !found.is_empty();
+        v.host_pins.extend(found);
+        any
     }
 
     /// Forgets every decrypted secret held in memory.
@@ -316,8 +343,14 @@ impl Store {
                 let old = old_hosts.remove(&v.id);
                 // Login time is recorded by the core, never edited by a UI.
                 let last_connected = old.as_ref().and_then(|h| h.last_connected);
-                let kept_proxy = v.new_proxy_password.filter(|p| !p.is_empty()).or_else(|| old.as_ref().and_then(|h| h.proxy_password.clone()));
-                let kept = v.new_password.filter(|p| !p.is_empty()).or_else(|| old.and_then(|h| h.password)).or_else(|| trash_passwords.remove(&v.id));
+                // A saved password goes only where it went before: pointed elsewhere (another
+                // address, port or way there), the host needs it typed in again.
+                let to = destination(&v.address, v.port, &v.proxy, &v.proxy_id);
+                let kept_proxy = old.as_ref().filter(|h| proxy_destination(&h.proxy) == proxy_destination(&v.proxy)).and_then(|h| h.proxy_password.clone());
+                let kept_proxy = v.new_proxy_password.filter(|p| !p.is_empty()).or(kept_proxy);
+                let was = old.filter(|h| destination(&h.address, h.port, &h.proxy, &h.proxy_id) == to).and_then(|h| h.password);
+                let trashed = trash_passwords.remove(&v.id).filter(|(went, _)| *went == to).map(|(_, p)| p);
+                let kept = v.new_password.filter(|p| !p.is_empty()).or(was).or(trashed);
                 Host {
                     password: if v.auth == Auth::Password { kept } else { None },
                     proxy_password: if v.proxy.as_ref().and_then(Proxy::user).is_some() { kept_proxy } else { None },
@@ -339,7 +372,7 @@ impl Store {
             .collect();
         for (id, h) in old_hosts {
             if let Some(p) = h.password {
-                trash_passwords.insert(id, p);
+                trash_passwords.insert(id, (destination(&h.address, h.port, &h.proxy, &h.proxy_id), p));
             }
         }
 
@@ -439,15 +472,7 @@ impl Store {
 
     /// Records a successful login: pins newly trusted host keys and the time.
     pub fn record_connection(&mut self, host_id: &str, new_keys: ssh::NewKeys) -> Result<()> {
-        let vault = self.vault_mut()?;
-        for k in new_keys {
-            vault.known_hosts.retain(|x| x.endpoint != k.endpoint);
-            vault.known_hosts.push(k);
-        }
-        if let Some(h) = vault.hosts.iter_mut().find(|h| h.id == host_id) {
-            h.last_connected = Some(now_ms());
-        }
-        self.save()
+        self.record_connection_in(PERSONAL, host_id, new_keys)
     }
 
     /// Saves a secret the user typed in during a login.
@@ -471,11 +496,7 @@ impl Store {
 
     /// Forgets a pinned host key, e.g. after the server was reinstalled.
     pub fn forget_host_key(&mut self, host_id: &str) -> Result<()> {
-        let vault = self.vault_mut()?;
-        let host = vault.hosts.iter().find(|h| h.id == host_id).ok_or_else(|| not_found("host"))?;
-        let ep = endpoint(host);
-        vault.known_hosts.retain(|k| k.endpoint != ep);
-        self.save()
+        self.forget_host_key_in(PERSONAL, host_id)
     }
 }
 
@@ -1028,8 +1049,13 @@ impl Store {
         }
         seen.push(host_id.to_string());
         let (host, key, prefs) = self.login_in(vault, host_id)?;
-        let ep = endpoint(&host);
-        let known = self.unlocked()?.vault.known_hosts.iter().find(|k| k.endpoint == ep).cloned();
+        let v = &self.unlocked()?.vault;
+        let pin_key = format!("{vault}/{host_id}");
+        // Its address's pinned key; else, for a host pointed elsewhere since it was connected,
+        // the key of the server it was connected to, so that only that server passes unasked.
+        let known = known_at(v, &endpoint(&host)).or_else(|| v.host_pins.get(&pin_key).and_then(|was| known_at(v, was))).cloned();
+        // An agent set where it goes: a key never seen there is not the agent's to accept.
+        let trust_fingerprint = if v.agent_endpoints.contains(&pin_key) { ssh::without_accept_new(trust_fingerprint) } else { trust_fingerprint };
         let shared = || self.shared_proxy(vault, &host);
         let route = match (prefs.proxy.clone(), &host.proxy_id, host.proxy.clone()) {
             (Some(r), _, _) => ssh::Route::Proxy(Box::new(self.proxy_for_connect(&r.vault, &r.id)?)),
@@ -1069,17 +1095,74 @@ impl Store {
         Ok(ProxyEntry::from_view(view, saved.as_ref()))
     }
 
+    /// Records a successful login: pins newly trusted host keys, which server the host and the
+    /// hosts on the way to it were connected to, and the time.
     pub fn record_connection_in(&mut self, vault: &str, host_id: &str, new_keys: ssh::NewKeys) -> Result<()> {
+        let route = self.route_endpoints(vault, host_id);
+        let v = self.vault_mut()?;
+        pin_keys(v, new_keys);
+        for (key, ep) in route {
+            if known_at(v, &ep).is_some() {
+                v.host_pins.insert(key.clone(), ep);
+                // Its key is pinned now, by the person or before: nothing new is left to accept.
+                v.agent_endpoints.remove(&key);
+            }
+        }
         if vault == PERSONAL {
-            return self.record_connection(host_id, new_keys);
+            if let Some(h) = v.hosts.iter_mut().find(|h| h.id == host_id) {
+                h.last_connected = Some(now_ms());
+            }
+        } else {
+            v.team_last_connected.insert(format!("{vault}/{host_id}"), now_ms());
+        }
+        self.save()
+    }
+
+    /// A host and the jump hosts a connection to it goes through, each with its endpoint.
+    fn route_endpoints(&self, vault: &str, host_id: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut id = host_id.to_string();
+        while out.len() < 6 {
+            let Ok((host, _, prefs)) = self.login_in(vault, &id) else { break };
+            out.push((format!("{vault}/{id}"), endpoint(&host)));
+            match (prefs.proxy, host.proxy_id, host.proxy) {
+                (None, None, Some(Proxy::Jump { host_id: jump })) if !out.iter().any(|(k, _)| *k == format!("{vault}/{jump}")) => id = jump,
+                _ => break,
+            }
+        }
+        out
+    }
+
+    /// Marks hosts whose address or way there an agent set: their new server keys wait for the person.
+    pub fn mark_agent_endpoints(&mut self, vault: &str, host_ids: &[String]) -> Result<()> {
+        if host_ids.is_empty() {
+            return Ok(());
         }
         let v = self.vault_mut()?;
-        for k in new_keys {
-            v.known_hosts.retain(|x| x.endpoint != k.endpoint);
-            v.known_hosts.push(k);
-        }
-        v.team_last_connected.insert(format!("{vault}/{host_id}"), now_ms());
+        v.agent_endpoints.extend(host_ids.iter().map(|id| format!("{vault}/{id}")));
         self.save()
+    }
+
+    /// Whether a saved password would log in to this host: the host's own, this person's own
+    /// login to it, or this person's login for its group (on or off).
+    pub fn host_has_saved_login(&self, vault: &str, host_id: &str) -> bool {
+        let Ok(v) = self.vault() else { return false };
+        if v.team_own.get(&format!("{vault}/{host_id}")).is_some_and(|o| o.password.is_some()) {
+            return true;
+        }
+        let Ok((host, _, prefs)) = self.login_in(vault, host_id) else { return false };
+        let raw = if vault == PERSONAL { v.hosts.iter().find(|h| h.id == host_id).cloned() } else { self.team(vault).ok().and_then(|t| t.host(host_id)) };
+        host.password.is_some() || prefs.password.is_some() || raw.is_some_and(|h| h.password.is_some() || h.proxy_password.is_some()) || self.group_has_saved_login(vault, &host.group)
+    }
+
+    /// Whether this person's own login for a group of a vault holds a saved password.
+    pub fn group_has_saved_login(&self, vault: &str, group: &str) -> bool {
+        !group.is_empty() && self.vault().is_ok_and(|v| v.group_prefs.get(&format!("{vault}/team:{group}")).is_some_and(|p| p.password.is_some()))
+    }
+
+    /// Whether this person forwards ssh-agent to a host.
+    pub fn host_forwards_agent(&self, vault: &str, host_id: &str) -> bool {
+        self.login_in(vault, host_id).is_ok_and(|(h, _, _)| h.forward_agent)
     }
 
     /// Saves a secret typed in during a login to wherever that login comes from.
@@ -1128,13 +1211,14 @@ impl Store {
         self.team(vault)?.tunnel(tunnel_id).ok_or_else(|| not_found("tunnel"))
     }
 
+    /// Forgets the key pinned for a host's address and which server it was connected to: the
+    /// next connection asks about whatever key it meets.
     pub fn forget_host_key_in(&mut self, vault: &str, host_id: &str) -> Result<()> {
-        if vault == PERSONAL {
-            return self.forget_host_key(host_id);
-        }
-        let host = self.team(vault)?.host(host_id).ok_or_else(|| not_found("host"))?;
-        let ep = endpoint(&host);
-        self.vault_mut()?.known_hosts.retain(|k| k.endpoint != ep);
+        let host = if vault == PERSONAL { self.vault()?.hosts.iter().find(|h| h.id == host_id).cloned() } else { self.team(vault)?.host(host_id) };
+        let ep = endpoint(&host.ok_or_else(|| not_found("host"))?);
+        let v = self.vault_mut()?;
+        v.known_hosts.retain(|k| !same_endpoint(&k.endpoint, &ep));
+        v.host_pins.remove(&format!("{vault}/{host_id}"));
         self.save()
     }
 }
@@ -1567,7 +1651,7 @@ impl Store {
             proxy_password: None, proxy_id: None,
             forward_agent: false, order: None,
         };
-        let known = v.known_hosts.iter().find(|k| k.endpoint == endpoint(&host)).cloned();
+        let known = known_at(v, &endpoint(&host)).cloned();
         Ok(Remote::Ssh { request: ssh::ConnectRequest { host, key, secret: None, known, trust_fingerprint, route: ssh::Route::Direct }, path: url.path })
     }
 
@@ -1580,9 +1664,7 @@ impl Store {
     /// Pins a server key the user agreed to trust.
     pub fn pin_known_host(&mut self, k: Option<KnownHost>) -> Result<()> {
         let Some(k) = k else { return Ok(()) };
-        let v = self.vault_mut()?;
-        v.known_hosts.retain(|x| x.endpoint != k.endpoint);
-        v.known_hosts.push(k);
+        pin_keys(self.vault_mut()?, vec![k]);
         self.save()
     }
 
@@ -1695,8 +1777,51 @@ fn repo_keys(v: &VaultData) -> Vec<String> {
     remotes.filter_map(|r| if let Auth::Key { key_id } = &r.auth { Some(key_id.clone()) } else { None }).collect()
 }
 
+/// `address:port` as server keys are pinned by (see `normalize_address`).
 pub fn endpoint(host: &Host) -> String {
-    format!("{}:{}", host.address, host.port)
+    format!("{}:{}", crate::model::normalize_address(&host.address), host.port)
+}
+
+/// The key pinned for an endpoint.
+fn known_at<'a>(v: &'a VaultData, endpoint: &str) -> Option<&'a KnownHost> {
+    v.known_hosts.iter().find(|k| same_endpoint(&k.endpoint, endpoint))
+}
+
+/// Pins server keys trusted during a login, each in place of what its endpoint had.
+fn pin_keys(v: &mut VaultData, keys: ssh::NewKeys) {
+    for k in keys {
+        v.known_hosts.retain(|x| !same_endpoint(&x.endpoint, &k.endpoint));
+        v.known_hosts.push(k);
+    }
+}
+
+/// An `address:port` as `endpoint` writes it.
+pub fn normalize_endpoint(ep: &str) -> String {
+    match ep.rsplit_once(':') {
+        Some((address, port)) => format!("{}:{port}", crate::model::normalize_address(address)),
+        None => crate::model::normalize_address(ep),
+    }
+}
+
+/// Is this pin for that endpoint? Pins saved by older versions keep the address as it was typed.
+pub fn same_endpoint(pinned: &str, endpoint: &str) -> bool {
+    normalize_endpoint(pinned) == normalize_endpoint(endpoint)
+}
+
+/// Where a host's saved password goes: its server and the way there. Changed, the password
+/// stays behind until it is typed in again.
+pub(crate) fn destination(address: &str, port: u16, proxy: &Option<Proxy>, proxy_id: &Option<String>) -> String {
+    let way = match proxy {
+        Some(Proxy::Jump { host_id }) => format!("jump {host_id}"),
+        Some(p) => p.as_kind().map(|k| k.destination()).unwrap_or_default(),
+        None => String::new(),
+    };
+    format!("{}:{port} {way} {}", crate::model::normalize_address(address), proxy_id.as_deref().unwrap_or_default())
+}
+
+/// Where a host's own SOCKS5 or HTTP proxy password goes.
+pub(crate) fn proxy_destination(proxy: &Option<Proxy>) -> Option<String> {
+    proxy.as_ref().and_then(Proxy::as_kind).map(|k| k.destination())
 }
 
 fn not_found(what: &str) -> Error {
@@ -1799,6 +1924,93 @@ mod tests {
         let raw = std::fs::read(dir.join(PERSONAL_FILE)).unwrap();
         assert!(!String::from_utf8_lossy(&raw).contains("very-secret-pw"));
         assert!(!s.view().unwrap().hosts.iter().any(|h| !h.has_password));
+    }
+
+    #[test]
+    fn a_saved_password_stays_behind_when_the_host_is_pointed_elsewhere() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        let mut h = host("h1", Auth::Password);
+        h.new_password = Some("pw".into());
+        h.proxy = Some(Proxy::Socks5 { address: "10.9.9.9".into(), port: 1080, user: "me".into() });
+        h.new_proxy_password = Some("proxypw".into());
+        s.put(update(vec![h.clone()], vec![])).unwrap();
+        (h.new_password, h.new_proxy_password) = (None, None);
+
+        // The same server, its name written differently: both stay.
+        h.address = "127.0.0.1.".into();
+        let view = s.put(update(vec![h.clone()], vec![])).unwrap();
+        assert!(view.hosts[0].has_password && view.hosts[0].has_proxy_password);
+        // The proxy moved: its password stays behind, the host's too (its way changed).
+        h.proxy = Some(Proxy::Socks5 { address: "10.9.9.10".into(), port: 1080, user: "me".into() });
+        let view = s.put(update(vec![h.clone()], vec![])).unwrap();
+        assert!(!view.hosts[0].has_password && !view.hosts[0].has_proxy_password);
+
+        // Typed in again with the move, it is kept; deleted and put back elsewhere, it isn't.
+        h.port = 2222;
+        h.new_password = Some("pw2".into());
+        assert!(s.put(update(vec![h.clone()], vec![])).unwrap().hosts[0].has_password);
+        h.new_password = None;
+        s.put(update(vec![], vec![])).unwrap();
+        h.port = 22;
+        assert!(!s.put(update(vec![h], vec![])).unwrap().hosts[0].has_password);
+    }
+
+    #[test]
+    fn a_proxys_secrets_stay_behind_when_it_is_pointed_elsewhere() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        let kind = |address: &str| ProxyKind::Socks5 { address: address.into(), port: 1080, user: "me".into() };
+        let proxy = |address: &str, secret: Option<&str>| ProxyView {
+            id: "p".into(),
+            name: "office".into(),
+            kind: kind(address),
+            saved: vec![],
+            new_secrets: secret.map(|p| [("password".to_string(), p.to_string())].into()).unwrap_or_default(),
+        };
+        let with = |p: ProxyView| VaultUpdate { proxies: Some(vec![p]), ..update(vec![], vec![]) };
+        s.put(with(proxy("10.9.9.9", Some("pw")))).unwrap();
+        assert_eq!(s.put(with(proxy("10.9.9.9", None))).unwrap().proxies[0].saved, ["password"]);
+        assert!(s.put(with(proxy("10.6.6.6", None))).unwrap().proxies[0].saved.is_empty());
+    }
+
+    #[test]
+    fn a_host_pointed_elsewhere_meets_the_key_of_the_server_it_was_connected_to() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        let mut h = host("h1", Auth::Agent);
+        h.address = "Web.Example.COM.".into();
+        s.put(update(vec![h.clone()], vec![])).unwrap();
+        let pin = KnownHost { endpoint: "web.example.com:22".into(), key: "ssh-ed25519 AAAA".into(), fingerprint: "SHA256:web".into(), added_at: 1 };
+        s.record_connection("h1", vec![pin]).unwrap();
+        // The address as typed and as pinned are the same server.
+        assert_eq!(s.connect_request("h1", None, None).unwrap().known.unwrap().fingerprint, "SHA256:web");
+
+        // Pointed at another server: that server must show the key it was connected to.
+        h.address = "203.0.113.9".into();
+        s.put(update(vec![h], vec![])).unwrap();
+        let req = s.connect_request("h1", None, Some(ssh::ACCEPT_NEW.into())).unwrap();
+        assert_eq!(req.known.unwrap().fingerprint, "SHA256:web");
+        // The person replaces it: then it is a server never seen.
+        s.forget_host_key("h1").unwrap();
+        assert!(s.connect_request("h1", None, None).unwrap().known.is_none());
+    }
+
+    #[test]
+    fn a_new_key_is_not_an_agents_to_accept_where_an_agent_pointed_a_host() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        s.put(update(vec![host("h1", Auth::Agent)], vec![])).unwrap();
+        s.mark_agent_endpoints(PERSONAL, &["h1".into()]).unwrap();
+        let req = s.connect_request("h1", None, Some(format!("SHA256:x,{}", ssh::ACCEPT_NEW))).unwrap();
+        assert_eq!(req.trust_fingerprint.as_deref(), Some("SHA256:x"));
+        // Once connected (the person accepted the key), it is an ordinary host again.
+        s.record_connection("h1", vec![KnownHost { endpoint: "127.0.0.1:22".into(), key: "k".into(), fingerprint: "SHA256:x".into(), added_at: 1 }]).unwrap();
+        assert!(s.vault().unwrap().agent_endpoints.is_empty());
     }
 
     #[test]
@@ -1974,8 +2186,9 @@ impl Store {
             })
             .collect();
         let known = &files.known;
-        let here: HashMap<String, &str> = v.known_hosts.iter().rev().map(|k| (k.endpoint.to_ascii_lowercase(), k.fingerprint.as_str())).collect();
-        let pinned = |e: &crate::import::KnownEntry| here.get(&e.endpoint.to_ascii_lowercase()).map(|f| *f == e.fingerprint);
+        // Pins by endpoint as `endpoint` writes it: older pins keep the address as it was typed.
+        let here: HashMap<String, &str> = v.known_hosts.iter().rev().map(|k| (normalize_endpoint(&k.endpoint), k.fingerprint.as_str())).collect();
+        let pinned = |e: &crate::import::KnownEntry| here.get(&normalize_endpoint(&e.endpoint)).map(|f| *f == e.fingerprint);
         Ok(ImportPreview {
             config_path: files.config_path.display().to_string(),
             config_found: files.config_found,
@@ -2103,10 +2316,11 @@ impl Store {
         }
         if known_hosts {
             let v = self.vault_mut()?;
-            let mut here: std::collections::HashSet<String> = v.known_hosts.iter().map(|k| k.endpoint.to_ascii_lowercase()).collect();
+            let mut here: std::collections::HashSet<String> = v.known_hosts.iter().map(|k| normalize_endpoint(&k.endpoint)).collect();
             for e in files.known.entries {
-                if here.insert(e.endpoint.to_ascii_lowercase()) {
-                    v.known_hosts.push(e.to_known());
+                let k = e.to_known();
+                if here.insert(k.endpoint.clone()) {
+                    v.known_hosts.push(k);
                     result.known += 1;
                 }
             }
@@ -2416,8 +2630,8 @@ impl Store {
             }
             if include.known_hosts {
                 let ep = endpoint(&host);
-                if let Some(k) = v.known_hosts.iter().find(|k| k.endpoint == ep)
-                    && !b.known_hosts.iter().any(|x| x.endpoint == ep)
+                if let Some(k) = known_at(v, &ep)
+                    && !b.known_hosts.iter().any(|x| same_endpoint(&x.endpoint, &ep))
                 {
                     b.known_hosts.push(k.clone());
                 }
@@ -2463,8 +2677,10 @@ impl Store {
 
     /// Takes the chosen hosts of a Detour file into this person's vault, with what they log in
     /// with and the hosts they go through. A key or proxy already here is used, not added again;
-    /// a host they go through that is here already is gone through.
-    pub fn bundle_import(&mut self, b: &crate::bundle::Bundle, host_ids: &[String]) -> Result<BundleResult> {
+    /// a host they go through that is here already is gone through. The file's server keys are
+    /// pinned only with `known_hosts` (the person chose to), and ssh-agent forwarding never comes
+    /// with a host: it is this person's to turn on.
+    pub fn bundle_import(&mut self, b: &crate::bundle::Bundle, host_ids: &[String], known_hosts: bool) -> Result<BundleResult> {
         let mut result = BundleResult::default();
         // Host ids in the file -> here.
         let mut ids: HashMap<String, String> = HashMap::new();
@@ -2538,11 +2754,13 @@ impl Store {
                 host.proxy = ids.get(host_id).map(|id| Proxy::Jump { host_id: id.clone() });
             }
             host.last_connected = None;
+            host.forward_agent = false;
             let ep = endpoint(&host);
-            if let Some(k) = b.known_hosts.iter().find(|k| k.endpoint == ep)
-                && !v.known_hosts.iter().any(|x| x.endpoint.eq_ignore_ascii_case(&ep))
+            if known_hosts
+                && let Some(k) = b.known_hosts.iter().find(|k| same_endpoint(&k.endpoint, &ep))
+                && known_at(v, &ep).is_none()
             {
-                v.known_hosts.push(k.clone());
+                v.known_hosts.push(KnownHost { endpoint: ep, ..k.clone() });
                 result.known += 1;
             }
             v.hosts.push(host);
@@ -2705,7 +2923,7 @@ mod bundle_tests {
         let mut other = store();
         let preview = other.bundle_preview(&b).unwrap();
         assert_eq!(preview.hosts.iter().map(|h| (h.label.as_str(), h.via.as_deref(), h.exists)).collect::<Vec<_>>(), [("db", Some("web"), false), ("web", None, false)]);
-        let r = other.bundle_import(&b, &["db".into()]).unwrap();
+        let r = other.bundle_import(&b, &["db".into()], true).unwrap();
         assert_eq!((r.hosts, r.keys, r.proxies, r.known), (2, 1, 1, 1));
         let v = other.vault().unwrap();
         let web = v.hosts.iter().find(|h| h.label == "web").unwrap();
@@ -2726,8 +2944,22 @@ mod bundle_tests {
         // Again: the hosts are here now, and the key and proxy aren't added twice.
         let preview = other.bundle_preview(&b).unwrap();
         assert!(preview.hosts.iter().all(|h| h.exists));
-        let r = other.bundle_import(&b, &["web".into()]).unwrap();
+        let r = other.bundle_import(&b, &["web".into()], true).unwrap();
         assert_eq!((r.hosts, r.keys, r.proxies, r.known), (1, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_files_server_keys_and_agent_forwarding_come_only_when_chosen() {
+        let (mut a, _) = source();
+        a.vault_mut().unwrap().hosts.iter_mut().for_each(|h| h.forward_agent = true);
+        let b = a.bundle_of(PERSONAL, &["web".into()], Include::ALL).unwrap();
+        assert!(b.hosts[0].forward_agent && b.known_hosts.len() == 1);
+        let mut other = store();
+        let r = other.bundle_import(&b, &["web".into()], false).unwrap();
+        assert_eq!((r.hosts, r.known), (1, 0));
+        let v = other.vault().unwrap();
+        assert!(v.known_hosts.is_empty());
+        assert!(!v.hosts[0].forward_agent);
     }
 
     #[test]
@@ -2744,8 +2976,8 @@ mod bundle_tests {
         assert_eq!(web.proxy_id, None);
         // A host already here that a chosen one goes through is gone through, not copied.
         let mut other = store();
-        other.bundle_import(&b, &["web".into()]).unwrap();
-        let r = other.bundle_import(&b, &["db".into()]).unwrap();
+        other.bundle_import(&b, &["web".into()], true).unwrap();
+        let r = other.bundle_import(&b, &["db".into()], true).unwrap();
         assert_eq!(r.hosts, 1);
         let v = other.vault().unwrap();
         let web = v.hosts.iter().find(|h| h.label == "web").unwrap();

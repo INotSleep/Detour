@@ -6,7 +6,7 @@ use std::io::{IsTerminal, Write};
 use serde_json::{Value, json};
 
 use crate::cmds::{Ctx, table};
-use crate::conn::{Fail, Res, fail};
+use crate::conn::{Fail, Res, fail, visible, visible_lines};
 use crate::i18n::t;
 
 const TTLS: [&str; 4] = ["2h", "1d", "7d", "never"];
@@ -28,15 +28,16 @@ fn yes(a: &str) -> bool {
     matches!(a, "y" | "yes" | "д" | "да")
 }
 
+/// A host as the person reads it here; names come from teams and agents, so shown as text only.
 fn host_name(h: &Value) -> String {
-    match h["team"].as_str() {
+    visible(&match h["team"].as_str() {
         Some(team) => format!("{team}/{}", s(&h["label"])),
         None => s(&h["label"]),
-    }
+    })
 }
 
 fn scopes(v: &Value) -> String {
-    v.as_array().into_iter().flatten().map(s).collect::<Vec<_>>().join(", ")
+    visible(&v.as_array().into_iter().flatten().map(s).collect::<Vec<_>>().join(", "))
 }
 
 fn ttl_name(ttl: &str) -> &'static str {
@@ -56,14 +57,15 @@ pub async fn approve(ctx: &Ctx) -> Res<()> {
         return Ok(());
     }
     for p in list {
-        let agent = s(&p["agent"]);
+        // What an agent sent is shown as text: no control or direction character can rewrite it.
+        let agent = visible(&s(&p["agent"]));
         let answer = if p["type"] == "access" {
             let hosts: Vec<String> = p["hosts"].as_array().into_iter().flatten().map(host_name).collect();
             eprintln!("\n{agent} {}", t().asks_access);
             eprintln!("  {}: {}", t().label_hosts, hosts.join(", "));
             eprintln!("  {}: {}", t().label_scopes, scopes(&p["scopes"]));
             if let Some(reason) = p["reason"].as_str() {
-                eprintln!("  {}: {reason}", t().label_reason);
+                eprintln!("  {}: {}", t().label_reason, visible(reason));
             }
             let asked = s(&p["ttl"]);
             let options: Vec<String> = t().ttl_names.iter().enumerate().map(|(i, n)| format!("[{}] {n}", i + 1)).collect();
@@ -73,7 +75,7 @@ pub async fn approve(ctx: &Ctx) -> Res<()> {
             json!({ "id": p["id"], "allow": allow, "ttl": ttl })
         } else {
             eprintln!("\n{agent} {} {}:", t().wants_to_run, host_name(&p["host"]));
-            eprintln!("  {}", s(&p["command"]).replace('\n', "\n  "));
+            eprintln!("  {}", visible_lines(&s(&p["command"])).replace('\n', "\n  "));
             let a = ask(t().allow_command_question);
             json!({ "id": p["id"], "allow": yes(&a) || a == "a", "always": a == "a" })
         };
@@ -232,7 +234,7 @@ pub async fn edit(ctx: &Ctx, which: &str, o: RuleOpts) -> Res<()> {
         p["ttl"] = json!(ttl);
     }
     ctx.c.call("agents_set", p).await?;
-    eprintln!("{}: {}", t().rule_saved, s(&tk["agent"]));
+    eprintln!("{}: {}", t().rule_saved, visible(&s(&tk["agent"])));
     Ok(())
 }
 
@@ -289,7 +291,7 @@ pub async fn revoke(ctx: &Ctx, which: &str) -> Res<()> {
     }
     for tk in picked {
         ctx.c.call("agents_revoke", json!({ "id": tk["id"] })).await?;
-        eprintln!("{} {}", t().revoked, s(&tk["agent"]));
+        eprintln!("{} {}", t().revoked, visible(&s(&tk["agent"])));
     }
     Ok(())
 }

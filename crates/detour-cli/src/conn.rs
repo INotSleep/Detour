@@ -24,6 +24,32 @@ pub fn fail<T>(msg: impl Into<String>) -> Res<T> {
     Err(Fail(msg.into()))
 }
 
+/// Text from the core (stored data, what an agent sent) as a terminal shows it: control
+/// characters, DEL, C1 and direction marks become visible escapes, so they can't move the
+/// cursor, rewrite what was printed or reorder it.
+pub fn visible(text: &str) -> String {
+    shown(text, false)
+}
+
+/// The same, keeping line breaks (a command of several lines).
+pub fn visible_lines(text: &str) -> String {
+    shown(text, true)
+}
+
+fn shown(text: &str, lines: bool) -> String {
+    let bidi = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' if lines => out.push('\n'),
+            c if c.is_ascii_control() => out.extend(c.escape_default()),
+            c if c.is_control() || bidi(c) => out.extend(c.escape_unicode()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Asks for a secret on the terminal itself, never on a pipe: an agent can't answer.
 pub fn secret(prompt: &str) -> Res<String> {
     if !std::io::stdin().is_terminal() {
@@ -31,7 +57,7 @@ pub fn secret(prompt: &str) -> Res<String> {
     }
     // The prompt goes through Rust's own console output: rpassword writes it as raw bytes,
     // which a Windows console in its OEM code page shows as mojibake.
-    eprint!("{prompt}");
+    eprint!("{}", visible(prompt));
     let _ = std::io::stderr().flush();
     rpassword::read_password().map_err(|e| Fail(e.to_string()))
 }
@@ -113,4 +139,17 @@ async fn unlock_with_password(c: &Client) -> Res<()> {
         }
     }
     unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_terminal_shows_cannot_move_or_reorder_it() {
+        assert_eq!(visible("rm -rf /\r\u{1b}[2Kls"), r"rm -rf /\r\u{1b}[2Kls");
+        assert_eq!(visible("deploy\u{202E}txt.exe\u{7f}\u{9b}"), r"deploy\u{202e}txt.exe\u{7f}\u{9b}");
+        assert_eq!(visible_lines("a\nb\tc"), "a\nb\\tc");
+        assert_eq!(visible("Ünïcode ok"), "Ünïcode ok");
+    }
 }
