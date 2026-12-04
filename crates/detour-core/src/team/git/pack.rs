@@ -20,10 +20,27 @@ pub type Objects = HashMap<Oid, (Kind, Vec<u8>)>;
 /// No single object in a team vault comes anywhere near this.
 const MAX_OBJECT: usize = 64 << 20;
 
+/// All of a pack's objects together, inflated and with deltas applied. A team vault's whole
+/// history is a small fraction of this.
+const MAX_TOTAL: usize = 256 << 20;
+
+/// Objects in one pack.
+const MAX_OBJECTS: usize = 1 << 20;
+
 enum Raw {
     Whole(Kind, Vec<u8>),
     OfsDelta(usize, Vec<u8>),
     RefDelta(Oid, Vec<u8>),
+}
+
+/// Counts what a pack makes, against `MAX_TOTAL`.
+struct Budget(usize);
+
+impl Budget {
+    fn take(&mut self, n: usize) -> Result<()> {
+        self.0 = self.0.checked_sub(n).ok_or_else(|| bad("pack too large"))?;
+        Ok(())
+    }
 }
 
 pub fn read(pack: &[u8]) -> Result<Objects> {
@@ -35,11 +52,15 @@ pub fn read(pack: &[u8]) -> Result<Objects> {
         return Err(bad("pack version"));
     }
     let count = u32::from_be_bytes(pack[8..12].try_into().unwrap()) as usize;
+    if count > MAX_OBJECTS {
+        return Err(bad("pack too large"));
+    }
     let body = &pack[..pack.len() - 20];
     if Sha1::digest(body).as_slice() != &pack[pack.len() - 20..] {
         return Err(bad("pack checksum"));
     }
 
+    let mut budget = Budget(MAX_TOTAL);
     let mut pos = 12;
     let mut raws: Vec<(usize, Raw)> = Vec::with_capacity(count.min(1 << 16));
     for _ in 0..count {
@@ -58,6 +79,8 @@ pub fn read(pack: &[u8]) -> Result<Objects> {
         if size > MAX_OBJECT {
             return Err(bad("object too large"));
         }
+        // Counted before inflating: the size is the pack's word for it.
+        budget.take(size)?;
         let raw = match code {
             1..=4 => {
                 let (data, used) = inflate(&body[pos..], size)?;
@@ -72,9 +95,9 @@ pub fn read(pack: &[u8]) -> Result<Objects> {
                 while byte & 0x80 != 0 {
                     byte = *body.get(pos).ok_or_else(|| bad("pack truncated"))?;
                     pos += 1;
-                    off = ((off + 1) << 7) | (byte & 0x7f) as usize;
+                    off = off.checked_add(1).and_then(|o| o.checked_mul(128)).ok_or_else(|| bad("delta base"))? | (byte & 0x7f) as usize;
                 }
-                let base = start.checked_sub(off).ok_or_else(|| bad("delta base"))?;
+                let base = start.checked_sub(off).filter(|b| *b < start).ok_or_else(|| bad("delta base"))?;
                 let (data, used) = inflate(&body[pos..], size)?;
                 pos += used;
                 Raw::OfsDelta(base, data)
@@ -91,41 +114,50 @@ pub fn read(pack: &[u8]) -> Result<Objects> {
         raws.push((start, raw));
     }
 
-    // Resolve deltas; a base may itself be a delta, so repeat until nothing changes.
-    let mut by_offset: HashMap<usize, (Kind, Vec<u8>)> = HashMap::new();
+    // Resolve deltas from their bases outwards: each object, once known, resolves the deltas
+    // waiting for it, so every delta is applied once whatever order the pack has them in.
     let mut objects = Objects::new();
-    let mut pending: Vec<(usize, Raw)> = Vec::new();
+    let mut at_offset: HashMap<usize, Oid> = HashMap::new();
+    let mut by_offset: HashMap<usize, Vec<(usize, Vec<u8>)>> = HashMap::new();
+    let mut by_id: HashMap<Oid, Vec<(usize, Vec<u8>)>> = HashMap::new();
+    let mut ready: Vec<(usize, Oid)> = Vec::new();
+    let mut waiting = 0usize;
     for (off, raw) in raws {
         match raw {
             Raw::Whole(kind, data) => {
-                objects.insert(object::hash(kind, &data), (kind, data.clone()));
-                by_offset.insert(off, (kind, data));
+                let id = object::hash(kind, &data);
+                objects.insert(id, (kind, data));
+                at_offset.insert(off, id);
+                ready.push((off, id));
             }
-            other => pending.push((off, other)),
+            Raw::OfsDelta(base, delta) => {
+                by_offset.entry(base).or_default().push((off, delta));
+                waiting += 1;
+            }
+            Raw::RefDelta(base, delta) => {
+                by_id.entry(base).or_default().push((off, delta));
+                waiting += 1;
+            }
         }
     }
-    while !pending.is_empty() {
-        let before = pending.len();
-        let mut still = Vec::new();
-        for (off, raw) in pending {
-            let base = match &raw {
-                Raw::OfsDelta(b, _) => by_offset.get(b).cloned(),
-                Raw::RefDelta(id, _) => objects.get(id).cloned(),
-                Raw::Whole(..) => unreachable!(),
-            };
-            let Some((kind, base)) = base else {
-                still.push((off, raw));
-                continue;
-            };
-            let (Raw::OfsDelta(_, delta) | Raw::RefDelta(_, delta)) = &raw else { unreachable!() };
-            let data = apply_delta(&base, delta)?;
-            objects.insert(object::hash(kind, &data), (kind, data.clone()));
-            by_offset.insert(off, (kind, data));
+    while let Some((off, id)) = ready.pop() {
+        let deltas: Vec<(usize, Vec<u8>)> = by_offset.remove(&off).into_iter().flatten().chain(by_id.remove(&id).into_iter().flatten()).collect();
+        if deltas.is_empty() {
+            continue;
         }
-        if still.len() == before {
-            return Err(bad("delta against an object the pack does not contain"));
+        let kind = objects[&id].0;
+        for (delta_off, delta) in deltas {
+            let data = apply_delta(&objects[&id].1, &delta)?;
+            budget.take(data.len())?;
+            let new = object::hash(kind, &data);
+            objects.insert(new, (kind, data));
+            at_offset.insert(delta_off, new);
+            ready.push((delta_off, new));
+            waiting -= 1;
         }
-        pending = still;
+    }
+    if waiting > 0 {
+        return Err(bad("delta against an object the pack does not contain"));
     }
     Ok(objects)
 }
@@ -178,6 +210,8 @@ pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
         return Err(bad("object too large"));
     }
     let mut out = Vec::with_capacity(target);
+    // Nothing is written past the size the delta declared.
+    let room = |out: &Vec<u8>, n: usize| if out.len().checked_add(n).is_some_and(|end| end <= target) { Ok(()) } else { Err(bad("delta result size")) };
     while pos < delta.len() {
         let op = delta[pos];
         pos += 1;
@@ -200,9 +234,11 @@ pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
             if len == 0 {
                 len = 0x10000;
             }
-            out.extend_from_slice(base.get(off..off + len).ok_or_else(|| bad("delta copy"))?);
+            room(&out, len)?;
+            out.extend_from_slice(off.checked_add(len).and_then(|end| base.get(off..end)).ok_or_else(|| bad("delta copy"))?);
         } else if op != 0 {
             let n = op as usize;
+            room(&out, n)?;
             out.extend_from_slice(delta.get(pos..pos + n).ok_or_else(|| bad("delta insert"))?);
             pos += n;
         } else {
@@ -259,6 +295,126 @@ mod tests {
         let delta = vec![16, 9, 0x80 | 0x01 | 0x10, 2, 4, 3, b'x', b'y', b'z', 0x80 | 0x01 | 0x10, 14, 2];
         assert_eq!(apply_delta(&base, &delta).unwrap(), b"2345xyzef");
         assert!(apply_delta(b"short", &delta).is_err());
+    }
+
+    fn varint(mut n: usize, out: &mut Vec<u8>) {
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                return;
+            }
+            out.push(b | 0x80);
+        }
+    }
+
+    fn header(code: u8, mut size: usize, out: &mut Vec<u8>) {
+        let mut byte = (code << 4) | (size & 15) as u8;
+        size >>= 4;
+        while size > 0 {
+            out.push(byte | 0x80);
+            byte = (size & 0x7f) as u8;
+            size >>= 7;
+        }
+        out.push(byte);
+    }
+
+    fn zlib(d: &[u8]) -> Vec<u8> {
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+        z.write_all(d).unwrap();
+        z.finish().unwrap()
+    }
+
+    /// A pack of a blob, then `deltas` (each against the object before it), in `order`.
+    fn pack_with(base: &[u8], deltas: &[Vec<u8>]) -> Vec<u8> {
+        let mut p = b"PACK".to_vec();
+        p.extend_from_slice(&2u32.to_be_bytes());
+        p.extend_from_slice(&(1 + deltas.len() as u32).to_be_bytes());
+        header(3, base.len(), &mut p);
+        p.extend_from_slice(&zlib(base));
+        let mut prev = object::hash(Kind::Blob, base);
+        let mut data = base.to_vec();
+        for d in deltas {
+            header(7, d.len(), &mut p);
+            p.extend_from_slice(&prev.0);
+            p.extend_from_slice(&zlib(d));
+            if let Ok(next) = apply_delta(&data, d) {
+                prev = object::hash(Kind::Blob, &next);
+                data = next;
+            }
+        }
+        let sum = Sha1::digest(&p);
+        p.extend_from_slice(&sum);
+        p
+    }
+
+    #[test]
+    fn deltas_stop_at_their_declared_size() {
+        let base = vec![0u8; 0x10000];
+        let mut delta = Vec::new();
+        varint(base.len(), &mut delta);
+        varint(1, &mut delta);
+        delta.extend(std::iter::repeat_n(0x80u8, 4096));
+        assert!(apply_delta(&base, &delta).is_err());
+        assert!(read(&pack_with(&base, &[delta])).is_err());
+        // An offset that would wrap around is refused, not wrapped.
+        let mut far = Vec::new();
+        varint(4, &mut far);
+        varint(1, &mut far);
+        far.extend_from_slice(&[0x80 | 0x0f | 0x10, 0xff, 0xff, 0xff, 0xff, 1]);
+        assert!(apply_delta(b"abcd", &far).is_err());
+    }
+
+    #[test]
+    fn what_a_pack_makes_is_bounded() {
+        // Six deltas, each making a 64 MiB object out of the same 1 MiB base.
+        let size = 1 << 20;
+        let base = vec![1u8; size];
+        let mut delta = Vec::new();
+        varint(size, &mut delta);
+        varint(MAX_OBJECT, &mut delta);
+        for _ in 0..MAX_OBJECT / size {
+            let mut off = 0;
+            while off < size {
+                let len = (size - off).min(0xffff);
+                delta.extend_from_slice(&[0x80 | 0x0f | 0x30, off as u8, (off >> 8) as u8, (off >> 16) as u8, (off >> 24) as u8, len as u8, (len >> 8) as u8]);
+                off += len;
+            }
+        }
+        assert_eq!(apply_delta(&base, &delta).unwrap().len(), MAX_OBJECT);
+        let mut p = b"PACK".to_vec();
+        p.extend_from_slice(&2u32.to_be_bytes());
+        p.extend_from_slice(&7u32.to_be_bytes());
+        header(3, size, &mut p);
+        p.extend_from_slice(&zlib(&base));
+        for _ in 0..6 {
+            header(7, delta.len(), &mut p);
+            p.extend_from_slice(&object::hash(Kind::Blob, &base).0);
+            p.extend_from_slice(&zlib(&delta));
+        }
+        let sum = Sha1::digest(&p);
+        p.extend_from_slice(&sum);
+        let err = read(&p).unwrap_err();
+        assert!(err.to_string().contains("pack too large"), "{err}");
+    }
+
+    #[test]
+    fn delta_chains_resolve_in_one_pass() {
+        // A long chain, each delta adding a byte to the one before.
+        let mut deltas = Vec::new();
+        let mut len = 4;
+        for i in 0..2000u32 {
+            let mut d = Vec::new();
+            varint(len, &mut d);
+            varint(len + 1, &mut d);
+            d.extend_from_slice(&[0x80 | 0x01 | 0x10 | 0x20, 0, (len & 0xff) as u8, (len >> 8) as u8, 1, i as u8]);
+            deltas.push(d);
+            len += 1;
+        }
+        let objects = read(&pack_with(b"base", &deltas)).unwrap();
+        assert_eq!(objects.len(), 2001);
+        assert!(objects.values().any(|(_, d)| d.len() == 2004));
     }
 
     #[test]
