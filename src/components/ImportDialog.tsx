@@ -70,12 +70,12 @@ function SshImport({ onClose, picker }: { onClose: () => void; picker: React.Rea
     load
       .then((p) => {
         setPreview(p);
-        setChosen(new Set(p.hosts.filter((h) => !h.exists).map((h) => h.alias)));
+        setChosen(new Set(p.hosts.filter((h) => !h.exists && !h.invalid).map((h) => h.alias)));
       })
       .catch((e) => setError(errorText(e)));
   }, []);
 
-  const fresh = preview?.hosts.filter((h) => !h.exists) ?? [];
+  const fresh = preview?.hosts.filter((h) => !h.exists && !h.invalid) ?? [];
   const all = fresh.length > 0 && fresh.every((h) => chosen.has(h.alias));
   const toggle = (alias: string, on: boolean) =>
     setChosen((s) => {
@@ -162,10 +162,12 @@ function SshImport({ onClose, picker }: { onClose: () => void; picker: React.Rea
 
 function ImportRow({ h, checked, onChange }: { h: ImportHost; checked: boolean; onChange: (on: boolean) => void }) {
   const t = useT();
-  const note = h.exists ? t.hosts.import.exists : h.unsupported ? t.hosts.import.proxyCommand : h.keyMissing ? t.hosts.import.keyMissing : null;
+  // A host the vault can't hold (or one going through such a host) isn't imported, as one already here.
+  const out = h.exists || !!h.invalid;
+  const note = h.exists ? t.hosts.import.exists : h.invalid ? errorText({ kind: "invalidField", field: h.invalid }) : h.unsupported ? t.hosts.import.proxyCommand : h.keyMissing ? t.hosts.import.keyMissing : null;
   return (
-    <label className={`checkbox import-row ${h.exists ? "done" : ""}`}>
-      <input type="checkbox" checked={checked && !h.exists} disabled={h.exists} onChange={(e) => onChange(e.target.checked)} />
+    <label className={`checkbox import-row ${out ? "done" : ""}`}>
+      <input type="checkbox" checked={checked && !out} disabled={out} onChange={(e) => onChange(e.target.checked)} />
       <span className="checkbox-box"><Check size={12} strokeWidth={3} /></span>
       <span className="import-main">
         <span className="import-alias">{h.alias}</span>
@@ -179,7 +181,7 @@ function ImportRow({ h, checked, onChange }: { h: ImportHost; checked: boolean; 
           )}
         </span>
       </span>
-      {h.forwardAgent && !h.exists && <span className="chip warn">{t.hosts.form.forwardAgent}</span>}
+      {h.forwardAgent && !out && <span className="chip warn">{t.hosts.form.forwardAgent}</span>}
       {note && <span className={`chip ${h.exists ? "" : "warn"}`}>{note}</span>}
     </label>
   );
@@ -350,7 +352,7 @@ function ForeignImport({ source, picker, onClose }: { source: Foreign; picker: R
       const f = api.real ? await api.foreignPreview(clientFor(p), p) : { source: p ?? spec.name, hosts: DEMO_FOREIGN };
       setPath(p);
       setFound(f);
-      setChosen(new Set(f.hosts.filter((h) => !h.exists).map((h) => h.key)));
+      setChosen(new Set(f.hosts.filter((h) => !h.exists && !h.invalid).map((h) => h.key)));
     } catch (e) {
       if (isCoreError(e) && e.kind === "notFound" && !p) setMissing(true);
       else setError(errorText(e));
@@ -369,7 +371,7 @@ function ForeignImport({ source, picker, onClose }: { source: Foreign; picker: R
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hosts = found?.hosts ?? [];
-  const fresh = hosts.filter((h) => !h.exists);
+  const fresh = hosts.filter((h) => !h.exists && !h.invalid);
   const toggle = (key: string, on: boolean) =>
     setChosen((s) => {
       const next = new Set(s);
@@ -449,10 +451,11 @@ function ForeignImport({ source, picker, onClose }: { source: Foreign; picker: R
           </div>
           <div className="import-list">
             {hosts.map((h) => {
-              const note = h.exists ? ti.exists : h.keyMissing ? ti.keyMissing : null;
+              const out = h.exists || !!h.invalid;
+              const note = h.exists ? ti.exists : h.invalid ? errorText({ kind: "invalidField", field: h.invalid }) : h.keyMissing ? ti.keyMissing : null;
               return (
-                <label key={h.key} className={`checkbox import-row ${h.exists ? "done" : ""}`}>
-                  <input type="checkbox" checked={chosen.has(h.key) && !h.exists} disabled={h.exists} onChange={(e) => toggle(h.key, e.target.checked)} />
+                <label key={h.key} className={`checkbox import-row ${out ? "done" : ""}`}>
+                  <input type="checkbox" checked={chosen.has(h.key) && !out} disabled={out} onChange={(e) => toggle(h.key, e.target.checked)} />
                   <span className="checkbox-box"><Check size={12} strokeWidth={3} /></span>
                   <span className="import-main">
                     <span className="import-alias">
@@ -469,8 +472,8 @@ function ForeignImport({ source, picker, onClose }: { source: Foreign; picker: R
                       )}
                     </span>
                   </span>
-                  {h.tunnels.length > 0 && !h.exists && <span className="chip">{ti.tunnelCount(h.tunnels.length)}</span>}
-                  {h.hasPassword && !h.exists && <span className="chip">{ti.password}</span>}
+                  {h.tunnels.length > 0 && !out && <span className="chip">{ti.tunnelCount(h.tunnels.length)}</span>}
+                  {h.hasPassword && !out && <span className="chip">{ti.password}</span>}
                   {note && <span className={`chip ${h.exists ? "" : "warn"}`}>{note}</span>}
                 </label>
               );

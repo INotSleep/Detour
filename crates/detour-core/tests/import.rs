@@ -158,3 +158,23 @@ fn key_files_are_read_only_on_import() {
     assert!(s.view().unwrap().hosts.iter().all(|h| matches!(h.auth, Auth::Agent)));
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "nothing waits on a share, a pipe or a device");
 }
+
+#[test]
+fn hosts_a_vault_cant_hold_stay_out() {
+    let ssh = temp_dir("odd").join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let config = "Host ok\n  HostName 10.0.0.1\n  User me\n\
+                  Host flag\n  HostName -oProxyCommand=x\n\
+                  Host spaced\n  HostName 10.0.0.2\n  User \"a b\"\n\
+                  Host behind\n  HostName 10.0.0.3\n  ProxyJump flag\n\
+                  Host written\n  HostName 10.0.0.4\n  ProxyJump x;y@hop.example\n";
+    std::fs::write(ssh.join("config"), config).unwrap();
+    let mut s = Store::open(temp_dir("store"));
+    s.create("m").unwrap();
+    let p = s.ssh_import_preview_from(&ssh).unwrap();
+    let invalid: Vec<(&str, Option<&str>)> = p.hosts.iter().map(|h| (h.host.alias.as_str(), h.invalid.as_deref())).collect();
+    assert_eq!(invalid, [("ok", None), ("flag", Some("address")), ("spaced", Some("user")), ("behind", Some("address")), ("written", Some("user"))]);
+    let r = s.ssh_import_from(&ssh, &["ok".into(), "flag".into(), "spaced".into(), "behind".into(), "written".into()], false).unwrap();
+    assert_eq!(r.hosts, 1);
+    assert_eq!(s.view().unwrap().hosts.iter().map(|h| h.label.as_str()).collect::<Vec<_>>(), ["ok"]);
+}

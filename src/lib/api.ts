@@ -420,6 +420,8 @@ export interface ImportHost {
   forwardAgent: boolean;
   exists: boolean;
   keyMissing: boolean;
+  /** A field a host of the vault can't hold (its own or a host's it goes through): it isn't imported. */
+  invalid?: string;
 }
 
 /** What goes into a Detour file besides the hosts. */
@@ -470,6 +472,8 @@ export interface ForeignHost {
   tunnels: { kind: "local" | "remote" | "dynamic"; bindPort: number; target: string | null }[];
   exists: boolean;
   keyMissing: boolean;
+  /** A field a host of the vault can't hold (its own or a host's it goes through): it isn't imported. */
+  invalid?: string;
 }
 
 export interface ImportPreview {

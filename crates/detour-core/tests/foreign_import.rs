@@ -138,3 +138,17 @@ fn import_files_are_read_apart_from_the_store() {
     s.create("m").unwrap();
     assert_eq!(s.foreign_import_files(files, &["/box".into()]).unwrap().hosts, 1);
 }
+
+#[test]
+fn a_host_whose_way_there_a_vault_cant_hold_stays_out() {
+    let dir = temp_dir("moba-odd");
+    let ini = dir.join("MobaXterm.ini");
+    std::fs::write(&ini, "[Bookmarks_1]\r\nSubRep=Prod\r\nImgNum=41\r\ndb= #109#0%db.lan%22%pg%%-1%-1%%gw.lan%2222%o;ps%0%0%0%%%-1%0%0%0%%1080%%0%0%1#MobaFont%10#0# #-1\r\n").unwrap();
+    let mut s = Store::open(temp_dir("store"));
+    s.create("m").unwrap();
+    let p = s.foreign_preview(Client::Mobaxterm, Some(&ini)).unwrap();
+    assert_eq!(p.hosts[0].invalid.as_deref(), Some("user"));
+    let r = s.foreign_import(Client::Mobaxterm, Some(&ini), &["Prod/db".into()]).unwrap();
+    assert_eq!(r.hosts, 0);
+    assert!(s.view().unwrap().hosts.is_empty());
+}

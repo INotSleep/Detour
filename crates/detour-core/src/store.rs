@@ -2176,6 +2176,10 @@ pub struct ImportHost {
     pub exists: bool,
     /// Its `IdentityFile` isn't a file on this computer: it would log in with ssh-agent.
     pub key_missing: bool,
+    /// The field (or that of a host it goes through) that a host of this vault can't hold (see
+    /// `valid`): it isn't imported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalid: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -2247,6 +2251,77 @@ impl SshImportFiles {
     }
 }
 
+/// The field `valid` doesn't take in a host brought from another file, by `invalidField`'s names.
+fn field_problem(checked: Result<()>) -> Option<String> {
+    match checked {
+        Err(Error::InvalidField { field }) => Some(field),
+        _ => None,
+    }
+}
+
+/// Hosts that can't be imported as they are, by key: their own fields, a host written out in a
+/// route they go through, or a host of the list they go through that can't be (`own` gives the
+/// first two, `via` the hosts of the list a host goes through).
+fn import_problems<'a>(keys: impl Iterator<Item = &'a str> + Clone, own: impl Fn(&str) -> Option<String>, via: impl Fn(&str) -> Vec<String>) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = keys.clone().filter_map(|k| own(k).map(|f| (k.to_string(), f))).collect();
+    // A route is a few hosts long; each round reaches one more host along it.
+    for _ in 0..8 {
+        let more: Vec<(String, String)> = keys.clone().filter(|k| !out.contains_key(*k)).filter_map(|k| via(k).iter().find_map(|hop| out.get(hop).cloned()).map(|f| (k.to_string(), f))).collect();
+        if more.is_empty() {
+            break;
+        }
+        out.extend(more);
+    }
+    out
+}
+
+impl SshImportFiles {
+    /// What of `hosts` can't be imported (see `import_problems`).
+    fn problems(&self) -> HashMap<String, String> {
+        let by_alias: HashMap<&str, &crate::import::ConfigHost> = self.hosts.iter().map(|h| (h.alias.as_str(), h)).collect();
+        import_problems(
+            self.hosts.iter().map(|h| h.alias.as_str()),
+            |alias| {
+                let h = by_alias[alias];
+                field_problem(crate::valid::host_fields(IMPORT_GROUP, &h.alias, &h.address, &h.user, None)).or_else(|| {
+                    h.jumps.iter().filter(|hop| !by_alias.contains_key(hop.as_str())).find_map(|hop| {
+                        let (user, address, _) = crate::import::parse_hop(hop, &h.user);
+                        field_problem(crate::valid::host_fields(IMPORT_GROUP, hop, &address, &user, None))
+                    })
+                })
+            },
+            |alias| by_alias[alias].jumps.clone(),
+        )
+    }
+}
+
+impl ForeignFiles {
+    /// What of the hosts found can't be imported (see `import_problems`).
+    fn problems(&self) -> HashMap<String, String> {
+        let by_key: HashMap<&str, &crate::foreign::ForeignHost> = self.found.hosts.iter().map(|h| (h.key.as_str(), h)).collect();
+        import_problems(
+            self.found.hosts.iter().map(|h| h.key.as_str()),
+            |key| {
+                let h = by_key[key];
+                let group = if h.group.is_empty() { self.client.name() } else { h.group.as_str() };
+                field_problem(crate::valid::host_fields(group, &h.label, &h.address, &h.user, foreign_proxy(h).as_ref())).or_else(|| {
+                    let j = h.jump.as_ref().filter(|j| j.key.is_none())?;
+                    field_problem(crate::valid::host_fields(group, &j.address, &j.address, &j.user, None))
+                })
+            },
+            |key| by_key[key].jump.iter().filter_map(|j| j.key.clone()).collect(),
+        )
+    }
+}
+
+/// Another client's proxy of a host as a proxy of this vault's host.
+fn foreign_proxy(h: &crate::foreign::ForeignHost) -> Option<Proxy> {
+    h.proxy.as_ref().map(|p| match p.clone() {
+        crate::foreign::ForeignProxy::Socks5 { address, port, user } => Proxy::Socks5 { address, port, user },
+        crate::foreign::ForeignProxy::Http { address, port, user } => Proxy::Http { address, port, user },
+    })
+}
+
 impl Store {
     fn same_host(v: &VaultData, alias: &str, address: &str, port: u16, user: &str) -> Option<String> {
         v.hosts
@@ -2263,12 +2338,14 @@ impl Store {
     /// What files read for an import hold, against this vault.
     pub fn ssh_import_preview_of(&self, files: &SshImportFiles) -> Result<ImportPreview> {
         let v = &self.unlocked()?.vault;
+        let problems = files.problems();
         let hosts = files
             .hosts
             .iter()
             .map(|h| ImportHost {
                 exists: Self::same_host(v, &h.alias, &h.address, h.port, &h.user).is_some(),
                 key_missing: key_missing(h.key_file.as_deref()),
+                invalid: problems.get(&h.alias).cloned(),
                 host: h.clone(),
             })
             .collect();
@@ -2300,6 +2377,9 @@ impl Store {
     pub fn ssh_import_files(&mut self, files: SshImportFiles, aliases: &[String], known_hosts: bool) -> Result<ImportResult> {
         let config = &files.hosts;
         let by_alias: HashMap<&str, &crate::import::ConfigHost> = config.iter().map(|h| (h.alias.as_str(), h)).collect();
+        // Like a Detour file's (see `bundle_import`), what comes in is what this vault takes from
+        // the window: a host it can't hold, or one going through such a host, stays out.
+        let problems = files.problems();
         let mut result = ImportResult { hosts: 0, keys: 0, known: 0 };
         // Alias -> host id, for hosts imported now or already here.
         let mut ids: HashMap<String, String> = HashMap::new();
@@ -2312,6 +2392,9 @@ impl Store {
                 continue;
             }
             let Some(h) = by_alias.get(alias.as_str()).map(|h| (*h).clone()) else { continue };
+            if problems.contains_key(&alias) {
+                continue;
+            }
             if let Some(id) = Self::same_host(&self.unlocked()?.vault, &h.alias, &h.address, h.port, &h.user) {
                 ids.insert(alias, id);
                 continue;
@@ -2432,6 +2515,9 @@ pub struct ForeignView {
     pub exists: bool,
     /// Its key file isn't a file on this computer: it would log in with ssh-agent.
     pub key_missing: bool,
+    /// As for `ImportHost`: a field a host of this vault can't hold; it isn't imported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalid: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -2494,6 +2580,7 @@ impl Store {
     /// What files read for an import hold, against this vault.
     pub fn foreign_preview_of(&self, files: ForeignFiles) -> Result<ForeignPreview> {
         let v = &self.unlocked()?.vault;
+        let problems = files.problems();
         let hosts = files
             .found
             .hosts
@@ -2501,6 +2588,7 @@ impl Store {
             .map(|h| ForeignView {
                 exists: Self::same_host(v, &h.label, &h.address, h.port, &h.user).is_some(),
                 key_missing: key_missing(h.key_file.as_deref()),
+                invalid: problems.get(&h.key).cloned(),
                 host: h,
             })
             .collect();
@@ -2515,8 +2603,8 @@ impl Store {
 
     /// `foreign_import` with the files already read (with the keys of `chosen`).
     pub fn foreign_import_files(&mut self, files: ForeignFiles, chosen: &[String]) -> Result<ForeignResult> {
-        use crate::foreign::ForeignProxy;
         let client = files.client;
+        let problems = files.problems();
         let found = &files.found.hosts;
         let by_key: HashMap<&str, &crate::foreign::ForeignHost> = found.iter().map(|h| (h.key.as_str(), h)).collect();
         let mut result = ForeignResult { hosts: 0, keys: 0, tunnels: 0 };
@@ -2529,6 +2617,10 @@ impl Store {
                 continue;
             }
             let Some(h) = by_key.get(key.as_str()).map(|h| (*h).clone()) else { continue };
+            // As for `ssh_import_files`: a host this vault can't hold stays out.
+            if problems.contains_key(&key) {
+                continue;
+            }
             if let Some(id) = Self::same_host(&self.unlocked()?.vault, &h.label, &h.address, h.port, &h.user) {
                 ids.insert(key, id);
                 continue;
@@ -2558,10 +2650,7 @@ impl Store {
                 None if h.password.is_some() => Auth::Password,
                 None => Auth::Agent,
             };
-            let proxy = h.proxy.as_ref().map(|p| match p.clone() {
-                ForeignProxy::Socks5 { address, port, user } => Proxy::Socks5 { address, port, user },
-                ForeignProxy::Http { address, port, user } => Proxy::Http { address, port, user },
-            });
+            let proxy = foreign_proxy(&h);
             let id = crate::new_id();
             ids.insert(key, id.clone());
             created.insert(id.clone());
