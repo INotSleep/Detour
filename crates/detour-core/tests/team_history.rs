@@ -249,7 +249,7 @@ fn keys_snippets_and_tunnels_go_back_to_a_version_and_come_back_deleted() {
     let tunnel = |port: u16| Tunnel { id: "t1".into(), name: "db".into(), kind: TunnelKind::Local, bind_port: port, via_host_id: "h1".into(), target: Some("localhost:5432".into()) };
     let update = |keys: Vec<KeyView>, snippets: Vec<Snippet>, tunnels: Vec<Tunnel>| VaultUpdate { hosts: vec![host("h1", "web", "10.0.0.1")], keys, snippets, tunnels, proxies: None, groups: None };
     a.put(update(vec![], vec![snippet("df -h")], vec![tunnel(5432)])).unwrap();
-    let key = KeyEntry { id: "k1".into(), name: "deploy".into(), algorithm: KeyAlgorithm::Ed25519, bits: None, fingerprint: "SHA256:x".into(), public_key: "ssh-ed25519 AAAA".into(), private_key: "PRIVATE".into(), has_passphrase: false, passphrase: None, created_at: 1 };
+    let key = KeyEntry { id: "k1".into(), name: "deploy".into(), algorithm: KeyAlgorithm::Ed25519, bits: None, fingerprint: "SHA256:x".into(), public_key: "ssh-ed25519 AAAA".into(), private_key: "PRIVATE".into(), has_passphrase: false, passphrase: None, created_at: 1, certificate: None };
     let mut renamed = a.add_key(key).unwrap();
     tick();
     renamed.name = "deploy-old".into();
