@@ -67,8 +67,13 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<Fram
     if len == 0 || len > MAX_FRAME {
         return Err(invalid("frame size"));
     }
-    let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf).await?;
+    // Memory grows with what arrives, not with the size a frame announces: a client the core
+    // doesn't trust yet can't make it set aside 64 MB by sending four bytes.
+    let mut buf = Vec::with_capacity(len.min(64 << 10));
+    (&mut *r).take(len as u64).read_to_end(&mut buf).await?;
+    if buf.len() != len {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
     match buf[0] {
         KIND_JSON => Ok(Frame::Msg(serde_json::from_slice(&buf[1..]).map_err(|e| invalid(&e.to_string()))?)),
         KIND_DATA if buf.len() >= 9 => {
@@ -148,6 +153,14 @@ mod tests {
             Frame::Data { stream, bytes } => assert_eq!((stream, bytes.as_slice()), (3, b"hi".as_slice())),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_short_frame_is_an_error() {
+        let mut short: &[u8] = &[0, 0, 0, 10, KIND_JSON, b'{'];
+        assert_eq!(read_frame(&mut short).await.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        let mut huge: &[u8] = &[0xff, 0xff, 0xff, 0xff];
+        assert_eq!(read_frame(&mut huge).await.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]
