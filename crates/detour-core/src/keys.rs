@@ -369,13 +369,13 @@ mod tests {
     #[test]
     fn reads_what_ssh_keygen_makes() {
         let ca_fp = "SHA256:Q30ImY22Re6OI2+vYlASfnI0FQa8DU5CTTc6DvbPqts";
-        let ed = certificate_for(include_str!("../tests/certs/id_user.pub"), include_str!("../tests/certs/id_user-cert.pub")).unwrap();
+        let ed = certificate_for(include_str!("../tests/certs/id_user.pub").trim(), include_str!("../tests/certs/id_user-cert.pub")).unwrap();
         let v = cert_view(&Certificate::from_openssh(&ed).unwrap(), now_ms());
         assert_eq!((v.key_id.as_str(), v.principals.clone(), v.valid_after, v.valid_before, v.ca_fingerprint.as_str(), v.state), ("forever@ci", vec!["deploy".to_string(), "root".to_string()], 0, None, ca_fp, CertState::Valid));
-        let rsa = certificate_for(include_str!("../tests/certs/id_rsa_user.pub"), include_str!("../tests/certs/id_rsa_user-cert.pub")).unwrap();
+        let rsa = certificate_for(include_str!("../tests/certs/id_rsa_user.pub").trim(), include_str!("../tests/certs/id_rsa_user-cert.pub")).unwrap();
         let v = cert_view(&Certificate::from_openssh(&rsa).unwrap(), now_ms());
         assert_eq!((v.key_id.as_str(), v.ca_fingerprint.as_str()), ("rsa@ci", ca_fp));
-        assert!(matches!(certificate_for(include_str!("../tests/certs/id_user.pub"), include_str!("../tests/certs/id_rsa_user-cert.pub")), Err(Error::CertificateMismatch)));
+        assert!(matches!(certificate_for(include_str!("../tests/certs/id_user.pub").trim(), include_str!("../tests/certs/id_rsa_user-cert.pub")), Err(Error::CertificateMismatch)));
     }
 
     #[test]
