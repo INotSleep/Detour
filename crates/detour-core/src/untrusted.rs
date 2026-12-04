@@ -89,9 +89,19 @@ pub fn read_regular(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     if meta.len() > max {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file too large"));
     }
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    // Should it have been swapped for a link or a pipe since, opening it neither follows the
+    // link nor waits for a writer.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    let file = open.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file"));
+    }
     let mut out = Vec::with_capacity(meta.len() as usize);
     // It could grow between the check and the read.
-    std::fs::File::open(path)?.take(max + 1).read_to_end(&mut out)?;
+    file.take(max + 1).read_to_end(&mut out)?;
     if out.len() as u64 > max {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file too large"));
     }
