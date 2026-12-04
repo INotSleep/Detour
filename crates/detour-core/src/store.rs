@@ -506,13 +506,14 @@ impl Store {
 
     /* ---------- what this device keeps to open vaults fast ---------- */
 
-    fn cache_path(&self, id: &str) -> PathBuf {
-        self.dir.join("cache").join(format!("{id}.age"))
+    /// Where a vault's cache is kept; `None` for an id Detour wouldn't have made.
+    fn cache_path(&self, id: &str) -> Option<PathBuf> {
+        crate::is_id(id).then(|| self.dir.join("cache").join(format!("{id}.age")))
     }
 
     /// A vault's cache, sealed to this device's key; empty if there is none or it can't be read.
     fn load_cache(&self, id: &str) -> TeamCache {
-        let (Ok(s), Ok(sealed)) = (self.unlocked(), std::fs::read(self.cache_path(id))) else { return TeamCache::default() };
+        let (Ok(s), Some(Ok(sealed))) = (self.unlocked(), self.cache_path(id).map(std::fs::read)) else { return TeamCache::default() };
         age::decrypt(&s.identity, &sealed).ok().and_then(|plain| serde_json::from_slice(&plain).ok()).unwrap_or_default()
     }
 
@@ -525,7 +526,8 @@ impl Store {
         let Ok(s) = self.unlocked() else { return };
         let Ok(plain) = serde_json::to_vec(&t.cache()) else { return };
         if let Ok(sealed) = age::encrypt(&s.identity.to_public(), &plain)
-            && write_atomic(&self.cache_path(id), &sealed).is_ok()
+            && let Some(path) = self.cache_path(id)
+            && write_atomic(&path, &sealed).is_ok()
         {
             self.cached.insert(id.to_string(), read);
         }
@@ -539,7 +541,9 @@ impl Store {
 
     fn drop_cache(&mut self, id: &str) {
         self.cached.remove(id);
-        let _ = std::fs::remove_file(self.cache_path(id));
+        if let Some(path) = self.cache_path(id) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn open_teams(&mut self) {
@@ -696,7 +700,7 @@ impl Store {
         self.drop_cache(id);
         // A Git or drive team's local copy is only a cache of where it is kept.
         for r in gone.iter().filter(|r| r.mirrored()) {
-            let _ = std::fs::remove_dir_all(mirror_of(r).files().parent().unwrap_or(Path::new(&r.path)));
+            self.remove_copy(&copy_dir(r));
         }
         Ok(())
     }
@@ -1338,7 +1342,7 @@ impl Store {
         self.drop_cache(&r.id);
         self.write_vault()?;
         if r.mirrored() {
-            let _ = std::fs::remove_dir_all(mirror_of(&r).files().parent().unwrap_or(Path::new(&r.path)));
+            self.remove_copy(&copy_dir(&r));
         }
         Ok(())
     }
@@ -1449,6 +1453,18 @@ fn pending_of(r: &TeamRef) -> bool {
 impl Store {
     fn teams_dir(&self) -> PathBuf {
         self.dir.join("teams")
+    }
+
+    /// Deletes a local copy of a team or of the synced vault: only a folder Detour keeps them
+    /// in (`teams/<id>`, `teams/stage-…`, `sync`), never anything a path in the vault names.
+    fn remove_copy(&self, dir: &Path) {
+        let ours = (dir.parent() == Some(self.teams_dir().as_path()) && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| crate::is_id(n) || n.strip_prefix("stage-").is_some_and(crate::is_id)))
+            || dir == self.sync_dir();
+        if ours {
+            let _ = std::fs::remove_dir_all(dir);
+        } else {
+            crate::logfile::write("warn", "a team's local copy is outside the data folder: left in place");
+        }
     }
 
     /// A fresh directory for a repository being cloned or a team being created.
@@ -1571,12 +1587,17 @@ impl Store {
     /// Makes a staged copy of a repository or drive folder a joined team. `root` is the creator the user confirmed.
     pub fn add_remote_team(&mut self, staged: &Path, root: &str, place: Place) -> Result<TeamView> {
         let info = TeamVault::inspect(staged.join("files"))?;
+        // The id becomes a folder here; `inspect` takes only ids Detour makes, checked again
+        // where the folder is replaced.
+        if !crate::is_id(&info.id) {
+            return Err(Error::NotATeamVault);
+        }
         if self.teams.contains_key(&info.id) || self.unlocked()?.vault.teams.iter().any(|t| t.id == info.id) {
             return Err(Error::AlreadyMember);
         }
         let dir = self.teams_dir().join(&info.id);
         if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
+            self.remove_copy(&dir);
         }
         std::fs::rename(staged, &dir)?;
         let files = dir.join("files");
@@ -1670,6 +1691,27 @@ mod tests {
         let kept = dir.join("teams/t1/files").display().to_string();
         assert_eq!(rebased(&dir, &kept), None);
         assert_eq!(rebased(&dir, &format!("{old}/teams/t2/files")), None);
+    }
+
+    #[test]
+    fn only_copies_in_the_data_folder_are_deleted() {
+        let dir = temp_dir();
+        let s = Store::open(&dir);
+        let elsewhere = temp_dir();
+        let id = crate::new_id();
+        for d in [dir.join("teams").join(&id), dir.join("teams").join(format!("stage-{id}")), dir.join("sync"), dir.join("teams").join("other"), elsewhere.clone()] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        s.remove_copy(&elsewhere);
+        s.remove_copy(&dir.join("teams").join("other"));
+        s.remove_copy(&dir.join("teams").join(&id).join(".."));
+        s.remove_copy(&dir);
+        assert!(elsewhere.is_dir() && dir.join("teams").join("other").is_dir() && dir.join("teams").is_dir());
+        s.remove_copy(&dir.join("teams").join(&id));
+        s.remove_copy(&dir.join("teams").join(format!("stage-{id}")));
+        s.remove_copy(&dir.join("sync"));
+        assert!(!dir.join("teams").join(&id).exists() && !dir.join("teams").join(format!("stage-{id}")).exists() && !dir.join("sync").exists());
+        assert!(s.cache_path("../x").is_none() && s.cache_path(&id).is_some());
     }
 
     fn host(id: &str, auth: Auth) -> HostView {

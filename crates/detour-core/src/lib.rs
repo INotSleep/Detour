@@ -204,3 +204,9 @@ pub(crate) fn scrypt_identity(secret: &str) -> age::scrypt::Identity {
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
+
+/// Is `s` an id as `new_id` makes them (32 lowercase hex digits)? Ids read from elsewhere
+/// (a team's `vault.json`) name folders and files here, so nothing else is taken for one.
+pub fn is_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
