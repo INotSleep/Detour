@@ -27,6 +27,7 @@ pub mod sync;
 pub mod team;
 pub mod tokens;
 pub mod tunnel;
+pub mod untrusted;
 
 use serde::Serialize;
 
@@ -207,11 +208,28 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// typed on a phone, a vault unlocked under load). The cap is fixed instead: 2^22, as far as
 /// age advises.
 pub(crate) fn scrypt_identity(secret: &str) -> age::scrypt::Identity {
+    scrypt_identity_up_to(secret, 22)
+}
+
+/// The same for what someone else sealed (a Detour file sent to this person, a pairing offer
+/// in a shared folder): 2^22 asks for 4 GB of memory, which a file from elsewhere is not given.
+/// 2^20 (1 GB) is above what age picks on any device, so no file Detour made is turned away.
+pub(crate) fn shared_scrypt_identity(secret: &str) -> age::scrypt::Identity {
+    scrypt_identity_up_to(secret, 20)
+}
+
+fn scrypt_identity_up_to(secret: &str, max_log_n: u8) -> age::scrypt::Identity {
     let mut id = age::scrypt::Identity::new(age::secrecy::SecretString::from(secret.to_owned()));
-    id.set_max_work_factor(22);
+    id.set_max_work_factor(max_log_n);
     id
 }
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Is `s` an id as `new_id` makes them (32 lowercase hex digits)? Ids read from elsewhere
+/// (a team's `vault.json`) name folders and files here, so nothing else is taken for one.
+pub fn is_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

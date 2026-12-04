@@ -37,6 +37,10 @@ const MAX_NONCE: [u8; 12] = [0xff; 12];
 /// The most a record carries; the peer's are at most a TLS record (16384 + 256).
 const CHUNK: usize = 8192;
 const MAX_RECORD: usize = 16640;
+/// The first message's padding in all, at most (as Xray allows).
+const MAX_PADDING: u64 = 18 + 65535;
+/// The waits between its parts in all, at most: well inside the time a connection has to open.
+const MAX_WAITS_MS: u64 = 5_000;
 
 /// How a link's or config's `encryption` asks for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +107,8 @@ type Draw = [u32; 3];
 
 fn parse_padding(parts: &[&str]) -> Option<(Vec<Draw>, Vec<Draw>)> {
     let (mut lens, mut gaps) = (Vec::new(), Vec::new());
-    let mut most = 0u32;
+    // The numbers come from a link: their sums (what gets sent and waited) must not wrap.
+    let (mut most, mut waits) = (0u64, 0u64);
     for (i, p) in parts.iter().enumerate() {
         let y: Vec<u32> = p.split('-').map(|n| n.parse().ok()).collect::<Option<_>>()?;
         let y: [u32; 3] = y.get(..3)?.try_into().ok()?;
@@ -111,13 +116,15 @@ fn parse_padding(parts: &[&str]) -> Option<(Vec<Draw>, Vec<Draw>)> {
             return None;
         }
         if i % 2 == 0 {
-            most += y[1].max(y[2]);
+            most = most.saturating_add(y[1].max(y[2]).into());
             lens.push(y);
         } else {
+            waits = waits.saturating_add(y[1].max(y[2]).into());
             gaps.push(y);
         }
     }
-    (most <= 18 + 65535).then_some((lens, gaps))
+    // Xray's own limit on the padding; the waits it leaves open are kept short enough to connect.
+    (most <= MAX_PADDING && waits <= MAX_WAITS_MS).then_some((lens, gaps))
 }
 
 /// A number in `[from, to)` (`from` if they are equal), as Xray's `RandBetween`.
@@ -440,6 +447,17 @@ mod tests {
     use super::*;
 
     const X: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    #[test]
+    fn padding_is_kept_within_what_xray_allows() {
+        let enc = |padding: &str| parse(&format!("mlkem768x25519plus.native.1rtt.{padding}.{X}"));
+        // At the limits: 65553 bytes of padding in all, waits of 5 s in all.
+        assert!(enc("100-35-65553").is_ok());
+        assert!(enc("100-35-35.0-0-2500.100-0-65518.100-2500-0").is_ok());
+        for bad in ["100-35-65554", "100-35-4294967295", "100-35-4294967295.0-0-0.0-0-1", "100-35-35.0-0-0.100-4294967295-4294967295", "100-35-35.0-0-5001", "100-35-35.0-0-4294967295.0-0-0.0-0-4294967295"] {
+            assert!(enc(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn settings_are_read_as_xray_reads_them() {

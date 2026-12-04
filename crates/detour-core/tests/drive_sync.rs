@@ -169,3 +169,39 @@ fn copy_into(drive: &FakeDrive, dir: &std::path::Path, prefix: &str) {
         }
     }
 }
+
+/// A folder holding a `vault.json` with the given id, and other files.
+fn folder_with(id: &str, files: &[(&str, &str)]) -> DriveRemote {
+    let (drive, remote) = folder();
+    let root = detour_core::identity::Identity::generate().public().detour_id();
+    let f = drive.folder();
+    use detour_core::drive::Storage;
+    f.create(None, "vault.json", serde_json::json!({ "format": 2, "id": id, "root": root }).to_string().as_bytes()).unwrap();
+    for (name, data) in files {
+        f.create(None, name, data.as_bytes()).unwrap();
+    }
+    remote
+}
+
+#[tokio::test]
+async fn a_team_id_is_only_one_detour_makes() {
+    let elsewhere = temp_dir("elsewhere");
+    std::fs::write(elsewhere.join("kept.txt"), b"kept").unwrap();
+    let bob = store("bob-ids");
+    for id in [elsewhere.to_str().unwrap(), "../..", "ABCDEF0123456789ABCDEF0123456789", "x"] {
+        let r = sync::inspect_remote_team(&bob, &Place::Drive(folder_with(id, &[])), None).await;
+        assert!(matches!(r, Err(Error::NotATeamVault)), "{id}: {:?}", r.map(|(i, _)| i.id));
+    }
+    assert!(elsewhere.join("kept.txt").exists());
+}
+
+#[tokio::test]
+async fn names_from_a_drive_stay_inside_the_teams_copy() {
+    let bob = store("bob-names");
+    let data_dir = bob.lock().unwrap().sync_dir().parent().unwrap().to_path_buf();
+    let remote = folder_with(&detour_core::new_id(), &[("../../../../planted.txt", "x"), ("../planted.txt", "x")]);
+    let _ = sync::inspect_remote_team(&bob, &Place::Drive(remote), None).await;
+    for up in [data_dir.clone(), data_dir.parent().unwrap().to_path_buf(), data_dir.join("teams")] {
+        assert!(!up.join("planted.txt").exists(), "{}", up.display());
+    }
+}

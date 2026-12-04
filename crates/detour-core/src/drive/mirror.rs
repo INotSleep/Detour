@@ -44,45 +44,64 @@ pub fn on_progress(f: impl Fn(usize, usize) + Send + Sync + 'static) {
     *PROGRESS.lock().unwrap() = Some(std::sync::Arc::new(f));
 }
 
-/// Downloads the items, `DOWNLOADS` at a time, in their order. The first failure is returned.
-fn download_all(storage: &dyn Storage, items: &[(&String, &Item)]) -> Result<Vec<Vec<u8>>> {
-    if items.len() < 2 {
-        return items.iter().map(|(_, i)| storage.download(i)).collect();
-    }
+/// Folders and file in a path of a vault's folder (`ops/<device>/00000001.json`), as in Git.
+pub(crate) const MAX_DEPTH: usize = 4;
+/// Files a vault's folder may list.
+const MAX_FILES: usize = 1 << 20;
+/// The largest file a vault's folder holds; entries are a few kilobytes.
+const MAX_FILE: usize = 16 << 20;
+/// All that one pull downloads.
+const MAX_PULL: usize = 1 << 30;
+
+/// Downloads the items, `DOWNLOADS` at a time, handing each to `handle` as it arrives (one at
+/// a time), so that what is held at once is a few files, not all of them. The first failure
+/// stops the rest and is returned.
+fn download_all(storage: &dyn Storage, items: &[(&String, &Item)], handle: impl FnMut(usize, Vec<u8>) -> Result<()> + Send) -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = std::sync::atomic::AtomicUsize::new(0);
+    let bytes = std::sync::atomic::AtomicUsize::new(0);
     let report = PROGRESS.lock().unwrap().clone().filter(|_| items.len() >= REPORTED);
     if let Some(f) = &report {
         f(0, items.len());
     }
     let failed = std::sync::atomic::AtomicBool::new(false);
-    let slots: Vec<std::sync::Mutex<Option<Result<Vec<u8>>>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
-    std::thread::scope(|s| {
-        for _ in 0..DOWNLOADS.min(items.len()) {
-            s.spawn(|| {
-                use std::sync::atomic::Ordering::Relaxed;
-                while !failed.load(Relaxed) {
-                    let n = next.fetch_add(1, Relaxed);
-                    let Some((_, item)) = items.get(n) else { break };
-                    let r = storage.download(item);
-                    if r.is_err() {
-                        failed.store(true, Relaxed);
-                    }
-                    let d = done.fetch_add(1, Relaxed) + 1;
-                    if let Some(f) = &report {
-                        f(d, items.len());
-                    }
-                    *slots[n].lock().unwrap() = Some(r);
+    let first_error: std::sync::Mutex<Option<Error>> = std::sync::Mutex::new(None);
+    let handle = std::sync::Mutex::new(handle);
+    let work = || {
+        while !failed.load(Relaxed) {
+            let n = next.fetch_add(1, Relaxed);
+            let Some((_, item)) = items.get(n) else { break };
+            let r = storage.download(item).and_then(|data| {
+                if data.len() > MAX_FILE || bytes.fetch_add(data.len(), Relaxed) + data.len() > MAX_PULL {
+                    return Err(bad("the folder holds more than a vault does"));
                 }
+                (handle.lock().unwrap())(n, data)
             });
+            if let Err(e) = r {
+                failed.store(true, Relaxed);
+                first_error.lock().unwrap().get_or_insert(e);
+                break;
+            }
+            let d = done.fetch_add(1, Relaxed) + 1;
+            if let Some(f) = &report {
+                f(d, items.len());
+            }
         }
-    });
-    let mut got: Vec<Option<Result<Vec<u8>>>> = slots.into_iter().map(|m| m.into_inner().unwrap()).collect();
-    // Some were not fetched only when one failed: that failure is the answer.
-    if let Some(i) = got.iter().position(|r| matches!(r, Some(Err(_)))) {
-        return Err(got.swap_remove(i).unwrap().unwrap_err());
+    };
+    if items.len() < 2 {
+        work();
+    } else {
+        std::thread::scope(|s| {
+            for _ in 0..DOWNLOADS.min(items.len()) {
+                s.spawn(work);
+            }
+        });
     }
-    Ok(got.into_iter().map(|r| r.expect("each fetched").expect("no failure")).collect())
+    match first_error.into_inner().unwrap() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// One drive's API, on the vault's folder. Blocking: called off the async threads.
@@ -123,6 +142,9 @@ struct State {
 pub struct Synced {
     pub pulled: bool,
     pub pushed: bool,
+    /// Files in the drive left alone: their names are not ones a vault uses, or would be the
+    /// same file here as another one on a system that ignores case.
+    pub refused: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -148,6 +170,11 @@ pub fn conflict_name(path: &str, data_hash: &str) -> String {
         None => format!("{file}.drive-conflict-{short}"),
     };
     if dir.is_empty() { renamed } else { format!("{dir}/{renamed}") }
+}
+
+/// A file of the working copy, refused when it isn't a regular file or is larger than a vault's files are.
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    crate::untrusted::read_regular(path, MAX_FILE as u64).map_err(|e| if e.kind() == std::io::ErrorKind::InvalidData { bad("a file in the vault is not one Detour wrote") } else { e.into() })
 }
 
 /// Writes through a temp file, so a reader never sees half a file.
@@ -195,10 +222,12 @@ impl Mirror {
                 let e = e?;
                 let name = e.file_name().to_string_lossy().to_string();
                 let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-                if e.file_type()?.is_dir() {
+                let kind = e.file_type()?;
+                // Links are not part of a vault: following them could read anything here.
+                if kind.is_dir() {
                     walk(&e.path(), &rel, out)?;
-                } else if !name.ends_with(".tmp") {
-                    out.insert(rel, hash(&std::fs::read(e.path())?));
+                } else if kind.is_file() && !name.ends_with(".tmp") {
+                    out.insert(rel, hash(&read_file(&e.path())?));
                 }
             }
             Ok(())
@@ -222,17 +251,47 @@ impl Mirror {
         Ok(storage.list()?.files.is_empty())
     }
 
-    /// Brings the drive's changes into the working copy.
+    /// `path` of the drive's listing in the working copy, if it is a name a vault uses and stays inside it.
+    fn local_path(&self, path: &str) -> Option<PathBuf> {
+        if !crate::untrusted::storage_path(path, MAX_DEPTH) {
+            return None;
+        }
+        crate::untrusted::join_inside(&self.files(), path.split('/'))
+    }
+
+    /// Brings the drive's changes into the working copy. Files whose names a vault doesn't use
+    /// are left alone (in the drive too) and reported.
     pub fn pull(&self, storage: &dyn Storage) -> Result<Synced> {
         let mut st = self.state()?;
         let listing = storage.list()?;
+        if listing.files.len() > MAX_FILES {
+            return Err(bad("the folder holds more than a vault does"));
+        }
         let mut synced = Synced::default();
         let local = self.local()?;
+        // Names that would be the same file on a system that ignores case (Windows, macOS):
+        // what is here already keeps its name, the first of the drive's the next.
+        let mut taken: BTreeMap<String, &String> = local.keys().map(|p| (crate::untrusted::fold_key(p), p)).collect();
+        let mut usable: BTreeMap<&String, &Item> = BTreeMap::new();
+        for (path, item) in &listing.files {
+            let same = match self.local_path(path) {
+                None => false,
+                Some(_) => *taken.entry(crate::untrusted::fold_key(path)).or_insert(path) == path,
+            };
+            if same {
+                usable.insert(path, item);
+            } else {
+                synced.refused.push(path.clone());
+            }
+        }
+        if !synced.refused.is_empty() {
+            crate::logfile::write("warn", &format!("drive copy: {} files with names a vault doesn't use were left alone", synced.refused.len()));
+        }
         // What changed there, fetched several at a time: one request per file, and a team or a
         // vault opened on a new device is hundreds of them.
-        let wanted: Vec<(&String, &Item)> = listing.files.iter().filter(|(p, i)| st.remote.get(*p) != Some(*i)).collect();
-        let fetched = download_all(storage, &wanted)?;
-        for ((path, item), data) in wanted.into_iter().zip(fetched) {
+        let wanted: Vec<(&String, &Item)> = usable.into_iter().filter(|(p, i)| st.remote.get(*p) != Some(*i)).collect();
+        download_all(storage, &wanted, |n, data| {
+            let (path, item) = wanted[n];
             let h = hash(&data);
             match local.get(path) {
                 // The same here already.
@@ -241,31 +300,38 @@ impl Mirror {
                 // (on the next push), and ours stays what stands for the path here.
                 Some(ours) => {
                     let beside = conflict_name(path, &h);
+                    // A name with no room left for the conflict's mark is left alone like any
+                    // other the vault doesn't use.
+                    let Some(at) = self.local_path(&beside) else {
+                        synced.refused.push(path.clone());
+                        return Ok(());
+                    };
                     if local.get(&beside) != Some(&h) {
-                        write_file(&self.files().join(&beside), &data)?;
+                        write_file(&at, &data)?;
                         synced.pulled = true;
                     }
                     st.synced.insert(beside, h);
                     st.beside.insert(path.clone(), ours.clone());
                     st.synced.insert(path.clone(), ours.clone());
                     st.remote.insert(path.clone(), item.clone());
-                    continue;
+                    return Ok(());
                 }
                 None => {
-                    write_file(&self.files().join(path), &data)?;
+                    write_file(&self.local_path(path).ok_or_else(|| bad("file name"))?, &data)?;
                     synced.pulled = true;
                 }
             }
             st.synced.insert(path.clone(), h);
             st.remote.insert(path.clone(), item.clone());
-        }
+            Ok(())
+        })?;
         // Gone from the drive: forgotten here, so that push sends ours again.
         let gone: Vec<String> = st.remote.keys().filter(|p| !listing.files.contains_key(*p)).cloned().collect();
         for p in gone {
             st.remote.remove(&p);
             st.synced.remove(&p);
         }
-        st.folders = listing.folders;
+        st.folders = listing.folders.into_iter().filter(|(p, _)| p.split('/').count() < MAX_DEPTH && p.split('/').all(crate::untrusted::storage_name)).collect();
         self.save_state(&st)?;
         Ok(synced)
     }
@@ -339,7 +405,7 @@ impl Mirror {
     pub fn sync(&self, storage: &dyn Storage) -> Result<Synced> {
         let a = self.pull(storage)?;
         let b = self.push(storage)?;
-        Ok(Synced { pulled: a.pulled, pushed: b.pushed })
+        Ok(Synced { pulled: a.pulled, pushed: b.pushed, refused: a.refused })
     }
 
     /// Creates `path` in the drive, making its folders first. `None`: it exists already.
@@ -479,6 +545,68 @@ mod tests {
         b.sync(&drive.folder()).unwrap();
         let versions = |m: &Mirror| m.local().unwrap().keys().filter_map(|p| read(m, p)).filter(|s| s != "base").collect::<std::collections::BTreeSet<_>>();
         assert_eq!(versions(&a), versions(&b));
+    }
+
+    /// A folder listing whatever names it is given, each file holding its own name.
+    struct Listed(Vec<&'static str>, usize);
+
+    impl Storage for Listed {
+        fn list(&self) -> Result<Listing> {
+            let mut l = Listing::default();
+            for (i, name) in self.0.iter().enumerate() {
+                l.files.insert(name.to_string(), Item { id: i.to_string(), version: "1".into() });
+            }
+            Ok(l)
+        }
+        fn download(&self, item: &Item) -> Result<Vec<u8>> {
+            let name = self.0[item.id.parse::<usize>().unwrap()];
+            Ok(if self.1 > 0 { vec![0; self.1] } else { name.as_bytes().to_vec() })
+        }
+        fn create(&self, _: Option<&str>, _: &str, _: &[u8]) -> Result<Option<Item>> {
+            Ok(None)
+        }
+        fn replace(&self, _: &Item, _: &[u8]) -> Result<Option<Item>> {
+            Ok(None)
+        }
+        fn delete(&self, _: &Item) -> Result<()> {
+            Ok(())
+        }
+        fn folder(&self, _: Option<&str>, _: &str) -> Result<String> {
+            Ok("f".into())
+        }
+    }
+
+    #[test]
+    fn names_from_storage_stay_inside_the_folder() {
+        let m = mirror();
+        let outside = ["../escaped.txt", "../../escaped.txt", "/abs.txt", "ops/../../escaped.txt", r"ops\..\..\escaped.txt", r"C:\escaped.txt", "ops/a./x.json", "ops/CON/x.json", "a/b/c/d/e.json", "ops/a b/x.json", ""];
+        let mut listed = vec!["vault.json", "ops/a/00000001.json"];
+        listed.extend(outside);
+        let synced = m.pull(&Listed(listed, 0)).unwrap();
+        assert_eq!(names(&m), vec!["ops/a/00000001.json", "vault.json"]);
+        let mut refused = synced.refused.clone();
+        refused.sort();
+        let mut want: Vec<String> = outside.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        assert_eq!(refused, want);
+        let parent = m.files().parent().unwrap().parent().unwrap().to_path_buf();
+        assert!(!parent.join("escaped.txt").exists() && !m.files().parent().unwrap().join("escaped.txt").exists());
+    }
+
+    #[test]
+    fn names_differing_only_by_case_are_not_one_file() {
+        let m = mirror();
+        put(&m, "ops/dev1/00000001.json", "ours");
+        let synced = m.pull(&Listed(vec!["ops/DEV1/00000001.json", "ops/dev1/00000001.json", "ops/x/A.json", "ops/x/a.json"], 0)).unwrap();
+        assert_eq!(read(&m, "ops/dev1/00000001.json").as_deref(), Some("ours"));
+        assert_eq!(synced.refused, vec!["ops/DEV1/00000001.json", "ops/x/a.json"]);
+    }
+
+    #[test]
+    fn downloads_are_bounded() {
+        let m = mirror();
+        assert!(m.pull(&Listed(vec!["vault.json"], MAX_FILE + 1)).is_err());
+        assert!(names(&m).is_empty());
     }
 
     #[test]

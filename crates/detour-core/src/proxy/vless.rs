@@ -25,14 +25,15 @@ pub const VISION: &str = "xtls-rprx-vision";
 pub fn user_id(text: &str) -> Result<[u8; 16]> {
     let t = text.trim();
     if (32..=36).contains(&t.len()) {
-        let hex: String = t.chars().filter(|c| *c != '-').collect();
-        if hex.len() == 32 {
-            let bytes: Option<Vec<u8>> = (0..32).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect();
-            if let Some(b) = bytes {
-                return Ok(b.try_into().unwrap());
-            }
+        let hex: Vec<u8> = t.bytes().filter(|c| *c != b'-').collect();
+        if hex.len() != 32 || !hex.iter().all(u8::is_ascii_hexdigit) {
+            return Err(failed("auth"));
         }
-        return Err(failed("auth"));
+        let mut id = [0u8; 16];
+        for (b, pair) in id.iter_mut().zip(hex.chunks(2)) {
+            *b = hex_pair(pair).ok_or_else(|| failed("auth"))?;
+        }
+        return Ok(id);
     }
     if t.is_empty() || t.len() > 30 {
         return Err(failed("auth"));
@@ -44,6 +45,13 @@ pub fn user_id(text: &str) -> Result<[u8; 16]> {
     u[6] = (u[6] & 0x0f) | (5 << 4);
     u[8] = (u[8] & 0x3f) | 0x80;
     Ok(u)
+}
+
+/// A byte from two hex digits.
+pub(super) fn hex_pair(pair: &[u8]) -> Option<u8> {
+    let [a, b] = pair else { return None };
+    let digit = |c: u8| (c as char).to_digit(16);
+    Some((digit(*a)? * 16 + digit(*b)?) as u8)
 }
 
 /// The request header for a TCP connection to `target:port`.
@@ -381,6 +389,15 @@ mod tests {
         let v5 = user_id("example").unwrap();
         assert_eq!(v5[6] >> 4, 5);
         assert!(user_id("").is_err());
+    }
+
+    #[test]
+    fn user_ids_that_are_not_hex_are_refused() {
+        assert_eq!(user_id("B831381D-6324-4D53-AD4F-8CDA48B30811").unwrap(), user_id("b831381d-6324-4d53-ad4f-8cda48b30811").unwrap());
+        let non_ascii = format!("aé{}", "0".repeat(29));
+        for bad in [non_ascii.as_str(), "b831381d-6324-4d53-ad4f-8cda48b3081g", "+831381d-6324-4d53-ad4f-8cda48b30811", "ééééééééééééééééé"] {
+            assert!(user_id(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

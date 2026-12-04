@@ -59,19 +59,36 @@ fn key(text: &str) -> Result<[u8; 32]> {
     B64.decode(text.trim()).ok().and_then(|k| <[u8; 32]>::try_from(k).ok()).ok_or_else(|| failed("protocol"))
 }
 
+/// A network as configs write it: `10.0.0.0/8`, or an address alone for just that one.
+/// A prefix longer than the address is refused here: smoltcp asserts against one.
+pub(super) fn cidr(text: &str) -> Result<IpCidr> {
+    let t = text.trim();
+    let (ip, len) = match t.split_once('/') {
+        Some((ip, len)) => (ip.trim(), Some(len.trim())),
+        None => (t, None),
+    };
+    let ip: IpAddr = ip.parse().map_err(|_| failed("protocol"))?;
+    let most = if ip.is_ipv4() { 32 } else { 128 };
+    let len = match len {
+        Some(l) => l.parse::<u8>().ok().filter(|l| *l <= most).ok_or_else(|| failed("protocol"))?,
+        None => most,
+    };
+    Ok(IpCidr::new(ip.into(), len))
+}
+
+/// An address of this side in the tunnel: one smoltcp can take as its own (not multicast or broadcast).
+pub(super) fn address(text: &str) -> Result<IpCidr> {
+    let c = cidr(text)?;
+    if !c.address().is_unicast() && !c.address().is_unspecified() {
+        return Err(failed("protocol"));
+    }
+    Ok(c)
+}
+
 fn settings(p: &ProxyEntry) -> Result<Settings> {
     let ProxyKind::Wireguard { endpoint, public_key, addresses, dns, mtu, keepalive, .. } = &p.kind else { return Err(failed("protocol")) };
     let private = key(p.private_key.as_deref().ok_or_else(|| failed("auth"))?)?;
-    let addresses: Vec<IpCidr> = addresses
-        .iter()
-        .map(|a| {
-            let a = a.trim();
-            let (ip, len) = a.split_once('/').map(|(ip, l)| (ip, l.parse().ok())).unwrap_or((a, None));
-            let ip: IpAddr = ip.parse().map_err(|_| failed("protocol"))?;
-            let len = len.unwrap_or(if ip.is_ipv4() { 32 } else { 128 });
-            Ok(IpCidr::new(ip.into(), len))
-        })
-        .collect::<Result<_>>()?;
+    let addresses: Vec<IpCidr> = addresses.iter().map(|a| address(a)).collect::<Result<_>>()?;
     if addresses.is_empty() {
         return Err(failed("protocol"));
     }
@@ -704,6 +721,33 @@ impl Pump {
                     let _ = l.reply.send(Err(Error::Unreachable { endpoint: format!(":{}", l.port) }));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proxy(addresses: &[&str]) -> ProxyEntry {
+        let kind = ProxyKind::Wireguard {
+            endpoint: "127.0.0.1:9".into(),
+            public_key: "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=".into(),
+            addresses: addresses.iter().map(|a| a.to_string()).collect(),
+            dns: vec![],
+            mtu: None,
+            allowed_ips: vec![],
+            keepalive: None,
+        };
+        ProxyEntry { id: "wg".into(), name: "wg".into(), kind, password: None, private_key: Some("yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=".into()), preshared_key: None, uuid: None }
+    }
+
+    #[test]
+    fn saved_addresses_that_smoltcp_cant_take_are_refused() {
+        assert!(settings(&proxy(&["10.66.0.12/32", "fd00::12/128"])).is_ok());
+        assert_eq!(settings(&proxy(&["10.66.0.12"])).ok().map(|s| s.addresses), Some(vec![IpCidr::new(IpAddress::v4(10, 66, 0, 12), 32)]));
+        for bad in ["10.66.0.12/40", "fd00::12/200", "10.66.0.12/-1", "224.0.0.1", "255.255.255.255/32", "ff02::1"] {
+            assert!(matches!(settings(&proxy(&[bad])), Err(Error::Proxy { .. })), "{bad}");
         }
     }
 }

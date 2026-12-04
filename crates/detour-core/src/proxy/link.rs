@@ -48,7 +48,8 @@ fn escape(s: &str) -> String {
 /// A proxy read from a `vless://` link or a WireGuard config, without an id.
 pub fn parse(text: &str) -> Result<ProxyEntry> {
     let t = text.trim();
-    if t.len() > 6 && t[..7].eq_ignore_ascii_case("vless:/") {
+    // Pasted text is anything: compared without cutting it at a byte that may be inside a character.
+    if t.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("vless:/")) {
         return vless(t);
     }
     if t.contains("[Interface]") || t.contains("[interface]") {
@@ -58,7 +59,7 @@ pub fn parse(text: &str) -> Result<ProxyEntry> {
 }
 
 fn vless(link: &str) -> Result<ProxyEntry> {
-    let rest = &link["vless://".len()..];
+    let rest = link.get(..8).filter(|p| p.eq_ignore_ascii_case("vless://")).and_then(|_| link.get(8..)).ok_or_else(invalid)?;
     let (rest, name) = rest.split_once('#').map(|(r, n)| (r, unescape(n))).unwrap_or((rest, String::new()));
     let (main, query) = rest.split_once('?').unwrap_or((rest, ""));
     let main = main.trim_end_matches('/');
@@ -71,6 +72,9 @@ fn vless(link: &str) -> Result<ProxyEntry> {
         (a.to_string(), p)
     };
     let port: u16 = port.parse().map_err(|_| invalid())?;
+    if !super::plain_host(&address) {
+        return Err(invalid());
+    }
     let mut q: BTreeMap<String, String> = query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').map(|(k, v)| (k.to_string(), unescape(v))).unwrap_or((p.to_string(), String::new()))).collect();
     let mut take = |k: &str| q.remove(k).unwrap_or_default();
 
@@ -97,6 +101,10 @@ fn vless(link: &str) -> Result<ProxyEntry> {
     if transport == VlessTransport::Xhttp && alpn.len() == 1 && alpn[0] == "h3" {
         return Err(bad("HTTP/3"));
     }
+    let extra = take("extra");
+    if transport == VlessTransport::Xhttp {
+        super::xhttp::check_extra(&extra)?;
+    }
     let kind = ProxyKind::Vless {
         address,
         port,
@@ -112,16 +120,20 @@ fn vless(link: &str) -> Result<ProxyEntry> {
         path: take("path"),
         host: take("host"),
         mode: take("mode"),
-        extra: take("extra"),
+        extra,
         params: q,
     };
     let name = if name.is_empty() { at.to_string() } else { name };
     Ok(ProxyEntry { id: String::new(), name, kind, password: None, private_key: None, preshared_key: None, uuid: Some(unescape(uuid)) })
 }
 
-/// A `vless://` link of a proxy, with its user id.
+/// A `vless://` link of a proxy, with its user id. None for an address that would change
+/// what the link says (a saved proxy may come from someone else's record).
 pub fn vless_link(p: &ProxyEntry) -> Option<String> {
     let ProxyKind::Vless { address, port, security, sni, alpn, public_key, short_id, pinned_cert, transport, flow, encryption, path, host, mode, extra, params } = &p.kind else { return None };
+    if !super::plain_host(address) {
+        return None;
+    }
     let mut q: Vec<(String, String)> = vec![("encryption".into(), if encryption.is_empty() { "none".into() } else { encryption.clone() })];
     let mut put = |k: &str, v: &str| {
         if !v.is_empty() {
@@ -151,7 +163,7 @@ pub fn vless_link(p: &ProxyEntry) -> Option<String> {
         put(k, v);
     }
     let at = if address.contains(':') { format!("[{address}]") } else { address.clone() };
-    let query: Vec<String> = q.iter().map(|(k, v)| format!("{k}={}", escape(v))).collect();
+    let query: Vec<String> = q.iter().map(|(k, v)| format!("{}={}", escape(k), escape(v))).collect();
     Some(format!("vless://{}@{at}:{port}?{}#{}", escape(p.uuid.as_deref().unwrap_or_default()), query.join("&"), escape(&p.name)))
 }
 
@@ -193,14 +205,25 @@ fn wireguard(text: &str) -> Result<ProxyEntry> {
         return Err(bad("several peers"));
     }
     let (Some(private), Some(public), Some(endpoint)) = (private, public, endpoint) else { return Err(invalid()) };
+    for a in &addresses {
+        super::wireguard::address(a)?;
+    }
+    for a in &allowed {
+        super::wireguard::cidr(a)?;
+    }
     let name = endpoint.rsplit_once(':').map(|(h, _)| h.trim_matches(['[', ']']).to_string()).unwrap_or_else(|| endpoint.clone());
     let kind = ProxyKind::Wireguard { endpoint, public_key: public, addresses, dns, mtu, allowed_ips: allowed, keepalive };
     Ok(ProxyEntry { id: String::new(), name, kind, password: None, private_key: Some(private), preshared_key: psk, uuid: None })
 }
 
-/// A WireGuard config of a proxy, with its private key.
+/// A WireGuard config of a proxy, with its private key. None if a value holds a line break or
+/// another control character: the config would have lines the proxy doesn't.
 pub fn wireguard_conf(p: &ProxyEntry) -> Option<String> {
     let ProxyKind::Wireguard { endpoint, public_key, addresses, dns, mtu, allowed_ips, keepalive } = &p.kind else { return None };
+    let keys = [&p.private_key, &p.preshared_key].into_iter().flatten();
+    if [endpoint, public_key].into_iter().chain(addresses).chain(dns).chain(allowed_ips).chain(keys).any(|v| v.chars().any(char::is_control)) {
+        return None;
+    }
     let mut s = String::from("[Interface]\n");
     if let Some(k) = &p.private_key {
         s.push_str(&format!("PrivateKey = {k}\n"));
@@ -266,7 +289,18 @@ mod tests {
         assert_eq!(refused("vless://id@h:1?type=ws"), "unsupported:ws");
         assert_eq!(refused("vless://id@h:1?encryption=mlkem768x25519plus.native.0rtt.x"), "unsupported:VLESS encryption");
         assert_eq!(refused("vless://id@h:1?type=xhttp&alpn=h3"), "unsupported:HTTP/3");
+        assert_eq!(refused("vless://id@h:1?type=xhttp&extra=%7B%22xPaddingBytes%22%3A%22100-1000000%22%7D"), "unsupported:xPaddingBytes 100-1000000");
         assert_eq!(refused("vless://nothing"), "protocol");
+    }
+
+    #[test]
+    fn links_with_non_ascii_text_are_refused() {
+        for text in ["Привет мир", "vless:/é@h:1", "vless:/", "vless:/x", "vlessé://id@h:1"] {
+            assert!(matches!(parse(text), Err(Error::Proxy { .. })), "{text}");
+        }
+        // Text after the scheme may be anything a name holds.
+        let p = parse("VLESS://b831381d-6324-4d53-ad4f-8cda48b30811@h:1#Привет").unwrap();
+        assert_eq!(p.name, "Привет");
     }
 
     #[test]
@@ -292,5 +326,51 @@ mod tests {
         let again = parse(&wireguard_conf(&p).unwrap()).unwrap();
         assert_eq!((again.kind, again.private_key), (p.kind, p.private_key));
         assert!(matches!(parse("[Interface]\nPrivateKey=a\n[Peer]\nPublicKey=b\nEndpoint=c:1\n[Peer]\nPublicKey=d\n"), Err(Error::Proxy { reason }) if reason == "unsupported:several peers"));
+    }
+
+    #[test]
+    fn exported_text_says_only_what_the_proxy_has() {
+        // Saved proxies may come from someone else's record, not from parse.
+        let p = parse("vless://id@h.example:443?security=tls&fp=chrome#N").unwrap();
+        let with = |addr: &str, key: &str| {
+            let mut q = p.clone();
+            let ProxyKind::Vless { address, params, .. } = &mut q.kind else { panic!() };
+            *address = addr.into();
+            params.insert(key.into(), "x".into());
+            vless_link(&q)
+        };
+        let link = with("h.example", "a&security=none").unwrap();
+        assert!(matches!(&parse(&link).unwrap().kind, ProxyKind::Vless { security: VlessSecurity::Tls, .. }), "{link}");
+        for bad in ["h.example:1?security=none#", "h example", "h\r\nx", "a@b", ""] {
+            assert!(with(bad, "fp").is_none(), "{bad:?}");
+        }
+        for bad in ["vless://id@h x:1", "vless://id@:1", "vless://id@a/b:1", "vless://id@h\u{7f}:1"] {
+            assert!(matches!(parse(bad), Err(Error::Proxy { .. })), "{bad:?}");
+        }
+
+        let conf = "[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress = 10.66.0.12/32\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nEndpoint = vpn.acme.io:51820\n";
+        let p = parse(conf).unwrap();
+        assert!(wireguard_conf(&p).is_some());
+        for field in 0..4 {
+            let mut q = p.clone();
+            let ProxyKind::Wireguard { endpoint, allowed_ips, dns, .. } = &mut q.kind else { panic!() };
+            match field {
+                0 => endpoint.push_str("\nPostUp = true"),
+                1 => allowed_ips.push("10.0.0.0/8\r\nPostUp = true".into()),
+                2 => dns.push("1.1.1.1\nPostUp = true".into()),
+                _ => q.private_key = Some("k\nPostUp = true".into()),
+            }
+            assert!(wireguard_conf(&q).is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn wireguard_networks_must_fit_their_addresses() {
+        let conf = |address: &str, allowed: &str| parse(&format!("[Interface]\nPrivateKey = a\nAddress = {address}\n[Peer]\nPublicKey = b\nAllowedIPs = {allowed}\nEndpoint = c:1\n"));
+        assert!(conf("10.66.0.12/32, fd00::12/128", "0.0.0.0/0, ::/0").is_ok());
+        assert!(conf("10.66.0.12", "10.0.0.0/8").is_ok());
+        for (address, allowed) in [("10.66.0.12/40", "0.0.0.0/0"), ("fd00::12/129", "::/0"), ("10.66.0.12/300", "0.0.0.0/0"), ("10.66.0.12/x", "0.0.0.0/0"), ("224.0.0.1/32", "0.0.0.0/0"), ("255.255.255.255", "0.0.0.0/0"), ("ff02::1/128", "::/0"), ("10.66.0.12/32", "0.0.0.0/33"), ("10.66.0.12/32", "vpn.example")] {
+            assert!(matches!(conf(address, allowed), Err(Error::Proxy { .. })), "{address} {allowed}");
+        }
     }
 }

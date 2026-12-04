@@ -35,6 +35,9 @@ const VERSION: [u8; 3] = [26, 11, 9];
 const X25519MLKEM768: u16 = 0x11ec;
 const X25519: u16 = 0x001d;
 const MAX_RECORD: usize = 1 << 14;
+/// A handshake message from the server, at most: a REALITY server's are a few hundred bytes,
+/// while the length a message gives itself could have up to 16 MB held for it.
+const MAX_MESSAGE: usize = 1 << 16;
 
 /* ---------- the parts of TLS 1.3 needed ---------- */
 
@@ -287,15 +290,18 @@ async fn read_record(tcp: &mut TcpStream) -> io::Result<([u8; 5], Vec<u8>)> {
 }
 
 /// The next whole handshake message in `buf`, if there is one.
-fn take_message(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+fn take_message(buf: &mut Vec<u8>) -> io::Result<Option<Vec<u8>>> {
     if buf.len() < 4 {
-        return None;
+        return Ok(None);
     }
     let len = u32::from_be_bytes([0, buf[1], buf[2], buf[3]]) as usize;
-    if buf.len() < 4 + len {
-        return None;
+    if len > MAX_MESSAGE {
+        return Err(io::Error::other("reality: handshake message too long"));
     }
-    Some(buf.drain(..4 + len).collect())
+    if buf.len() < 4 + len {
+        return Ok(None);
+    }
+    Ok(Some(buf.drain(..4 + len).collect()))
 }
 
 /// A minimal DER reader: tag, contents, and what follows.
@@ -351,13 +357,13 @@ fn decode_key(text: &str) -> Result<[u8; 32]> {
 }
 
 fn short_id(text: &str) -> Result<[u8; 8]> {
-    let t = text.trim();
+    let t = text.trim().as_bytes();
     if t.len() > 16 || t.len() % 2 == 1 {
         return Err(failed("auth"));
     }
     let mut id = [0u8; 8];
-    for (i, b) in id.iter_mut().enumerate().take(t.len() / 2) {
-        *b = u8::from_str_radix(&t[2 * i..2 * i + 2], 16).map_err(|_| failed("auth"))?;
+    for (b, pair) in id.iter_mut().zip(t.chunks(2)) {
+        *b = super::vless::hex_pair(pair).ok_or_else(|| failed("auth"))?;
     }
     Ok(id)
 }
@@ -371,6 +377,10 @@ pub async fn connect(mut tcp: TcpStream, p: &ProxyEntry, sni: &str) -> Result<Re
     let ProxyKind::Vless { public_key, short_id: sid_text, .. } = &p.kind else { return Err(failed("protocol")) };
     let server_key = decode_key(public_key)?;
     let short = short_id(sid_text)?;
+    // A name longer than DNS allows wouldn't fit the hello's lengths.
+    if sni.len() > 255 {
+        return Err(failed("protocol"));
+    }
 
     let x_secret: [u8; 32] = rand::random();
     let x_public = MontgomeryPoint::mul_base_clamped(x_secret).0;
@@ -399,7 +409,7 @@ pub async fn connect(mut tcp: TcpStream, p: &ProxyEntry, sni: &str) -> Result<Re
     // ServerHello, in the clear.
     let mut hs = Vec::new();
     let server_hello = loop {
-        if let Some(m) = take_message(&mut hs) {
+        if let Some(m) = take_message(&mut hs).map_err(protocol)? {
             break m;
         }
         let (header, body) = read_record(&mut tcp).await.map_err(|_| failed("unreachable"))?;
@@ -440,7 +450,7 @@ pub async fn connect(mut tcp: TcpStream, p: &ProxyEntry, sni: &str) -> Result<Re
     // EncryptedExtensions, Certificate, CertificateVerify, Finished.
     let mut cert_key: Option<[u8; 32]> = None;
     loop {
-        let Some(m) = take_message(&mut hs) else {
+        let Some(m) = take_message(&mut hs).map_err(protocol)? else {
             let (header, body) = read_record(&mut tcp).await.map_err(|_| failed("unreachable"))?;
             match header[0] {
                 20 => continue,
@@ -611,7 +621,7 @@ impl RealityStream {
                         23 => self.plain.extend(data),
                         22 => {
                             self.hs.extend(data);
-                            while let Some(m) = take_message(&mut self.hs) {
+                            while let Some(m) = take_message(&mut self.hs)? {
                                 // A key update: theirs from now on, and ours if asked.
                                 if m[0] == 24 {
                                     self.rx.update();
@@ -720,10 +730,26 @@ mod tests {
     }
 
     #[test]
+    fn handshake_messages_are_held_up_to_a_limit() {
+        let mut buf = vec![2, 0, 0, 3, 1, 2];
+        assert_eq!(take_message(&mut buf).unwrap(), None);
+        buf.push(3);
+        assert_eq!(take_message(&mut buf).unwrap(), Some(vec![2, 0, 0, 3, 1, 2, 3]));
+        assert!(buf.is_empty());
+        // A message that says it is 16 MB is refused before it is waited for.
+        let mut buf = vec![11, 0xff, 0xff, 0xff, 0];
+        assert!(take_message(&mut buf).is_err());
+    }
+
+    #[test]
     fn short_ids_and_keys() {
         assert_eq!(short_id("6ba851").unwrap(), [0x6b, 0xa8, 0x51, 0, 0, 0, 0, 0]);
         assert_eq!(short_id("").unwrap(), [0; 8]);
         assert!(short_id("abc").is_err());
+        assert_eq!(short_id("6BA85179E30D4FC2").unwrap(), [0x6b, 0xa8, 0x51, 0x79, 0xe3, 0x0d, 0x4f, 0xc2]);
+        for bad in ["aéb", "éé", "+1", "0x", "6ba85179e30d4fc2aa"] {
+            assert!(short_id(bad).is_err(), "{bad}");
+        }
         assert_eq!(decode_key("Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw").unwrap().len(), 32);
     }
 }

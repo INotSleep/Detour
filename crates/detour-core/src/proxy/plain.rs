@@ -5,7 +5,7 @@ use base64::Engine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::{failed, reach};
+use super::{failed, plain_host, reach};
 use crate::Result;
 
 /// SOCKS5 (RFC 1928), with user and password (RFC 1929) when `user` is not empty.
@@ -73,6 +73,11 @@ pub async fn socks5(address: &str, port: u16, user: &str, password: Option<&str>
 
 /// An HTTP proxy's `CONNECT`, with Basic authentication when `user` is not empty.
 pub async fn http_connect(address: &str, port: u16, user: &str, password: Option<&str>, target: &str, target_port: u16) -> Result<TcpStream> {
+    // The target goes into the request line and a header as it is.
+    if !plain_host(target) {
+        return Err(failed("protocol"));
+    }
+    let target = target.trim_start_matches('[').trim_end_matches(']');
     let mut s = reach(address, port).await?;
     let io = |_| failed("protocol");
     let authority = if target.contains(':') { format!("[{target}]:{target_port}") } else { format!("{target}:{target_port}") };
@@ -97,5 +102,40 @@ pub async fn http_connect(address: &str, port: u16, user: &str, password: Option
         200..=299 => Ok(s),
         407 => Err(failed("auth")),
         _ => Err(failed("refused")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn http_targets_must_be_plain_host_names() {
+        // A proxy that lets every request through and counts the requests it got.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counter = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && c.read(&mut b).await.unwrap_or(0) == 1 {
+                    head.push(b[0]);
+                }
+                let _ = c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await;
+            }
+        });
+        for good in ["db.internal", "10.0.0.5", "[2001:db8::1]", "2001:db8::1"] {
+            assert!(http_connect("127.0.0.1", port, "", None, good, 22).await.is_ok(), "{good}");
+        }
+        for bad in ["db.internal\r\nX-Forwarded-For: 1", "db internal", "db.internal\n", "a/b", "user@db", "", "db\u{0}", "db\u{85}", "db\u{a0}"] {
+            assert!(matches!(http_connect("127.0.0.1", port, "", None, bad, 22).await, Err(crate::Error::Proxy { reason }) if reason == "protocol"), "{bad:?}");
+        }
+        assert_eq!(seen.load(Ordering::SeqCst), 4);
     }
 }

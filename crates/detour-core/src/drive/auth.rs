@@ -46,7 +46,7 @@ fn client_id(p: Provider) -> Result<String> {
 }
 
 fn ms_login() -> String {
-    std::env::var("DETOUR_MS_LOGIN").unwrap_or_else(|_| "https://login.microsoftonline.com/common/oauth2/v2.0".into())
+    crate::drive::endpoint("DETOUR_MS_LOGIN", "https://login.microsoftonline.com/common/oauth2/v2.0")
 }
 
 const ONEDRIVE_SCOPE: &str = "Files.ReadWrite.All User.Read offline_access";
@@ -55,8 +55,8 @@ const GDRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
 fn token_url(p: Provider) -> String {
     match p {
         Provider::OneDrive => format!("{}/token", ms_login()),
-        Provider::GoogleDrive => std::env::var("DETOUR_GOOGLE_TOKEN").unwrap_or_else(|_| "https://oauth2.googleapis.com/token".into()),
-        Provider::Dropbox => std::env::var("DETOUR_DROPBOX_TOKEN").unwrap_or_else(|_| "https://api.dropboxapi.com/oauth2/token".into()),
+        Provider::GoogleDrive => crate::drive::endpoint("DETOUR_GOOGLE_TOKEN", "https://oauth2.googleapis.com/token"),
+        Provider::Dropbox => crate::drive::endpoint("DETOUR_DROPBOX_TOKEN", "https://api.dropboxapi.com/oauth2/token"),
     }
 }
 
@@ -187,13 +187,13 @@ pub async fn start(p: Provider, back: Option<String>) -> Result<Start> {
                 Provider::OneDrive => format!("{}/authorize?client_id={}&response_type=code&response_mode=query&scope={}&prompt=select_account", ms_login(), enc(&client), enc(ONEDRIVE_SCOPE)),
                 Provider::GoogleDrive => format!(
                     "{}?client_id={}&response_type=code&scope={}&access_type=offline&prompt=select_account%20consent",
-                    std::env::var("DETOUR_GOOGLE_AUTH").unwrap_or_else(|_| "https://accounts.google.com/o/oauth2/v2/auth".into()),
+                    crate::drive::endpoint("DETOUR_GOOGLE_AUTH", "https://accounts.google.com/o/oauth2/v2/auth"),
                     enc(&client),
                     enc(GDRIVE_SCOPE)
                 ),
                 _ => format!(
                     "{}?client_id={}&response_type=code&token_access_type=offline&force_reapprove=true",
-                    std::env::var("DETOUR_DROPBOX_AUTH").unwrap_or_else(|_| "https://www.dropbox.com/oauth2/authorize".into()),
+                    crate::drive::endpoint("DETOUR_DROPBOX_AUTH", "https://www.dropbox.com/oauth2/authorize"),
                     enc(&client)
                 ),
             };
@@ -272,6 +272,11 @@ async fn bind(p: Provider, port: u16) -> Result<tokio::net::TcpListener> {
     Err(Error::Drive { provider: p.id().into(), message: "can't listen for the sign-in".into() })
 }
 
+/// When a token given now runs out, by the drive's `expires_in` (seconds), kept to a sane range.
+fn expiry(expires_in: Option<i64>) -> i64 {
+    now_ms().saturating_add(expires_in.unwrap_or(3600).clamp(0, 365 * 24 * 3600) * 1000)
+}
+
 /// Swaps a browser sign-in's code for tokens.
 fn exchange(p: Provider, client: &str, code: &str, verifier: &str, redirect: Option<&str>) -> Result<Tokens> {
     let mut form = vec![("client_id", client.to_string()), ("grant_type", "authorization_code".into()), ("code", code.to_string()), ("code_verifier", verifier.to_string())];
@@ -299,15 +304,18 @@ async fn wait_for_code(l: tokio::net::TcpListener, state: &str, back: Option<&st
     loop {
         let Ok((mut s, _)) = l.accept().await else { return Ok(None) };
         let mut buf = vec![0u8; 8192];
-        let n = s.read(&mut buf).await.unwrap_or(0);
+        // A connection that says nothing doesn't hold up the browser's.
+        let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await.ok().and_then(|r| r.ok()).unwrap_or(0);
         let req = String::from_utf8_lossy(&buf[..n]).to_string();
         let target = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/").to_string();
         let query: HashMap<String, String> = target.split_once('?').map(|(_, q)| q).unwrap_or("").split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), decode(v))).collect();
-        if !query.contains_key("code") && !query.contains_key("error") {
+        // Only the answer to this sign-in counts: anything else on the port (another page, a
+        // request without this sign-in's state) is turned away and the wait goes on.
+        if (!query.contains_key("code") && !query.contains_key("error")) || query.get("state").map(String::as_str) != Some(state) {
             let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
             continue;
         }
-        let ok = query.get("state").map(String::as_str) == Some(state) && query.contains_key("code");
+        let ok = query.contains_key("code");
         let page = if ok { "Detour: signed in. You can close this tab. / Вход выполнен, вкладку можно закрыть." } else { "Detour: the sign-in did not go through. / Вход не выполнен." };
         let body = format!("<!doctype html><meta charset=utf-8><title>Detour</title><body style=\"font:16px system-ui;padding:40px\">{page}</body>");
         let head = match back {
@@ -393,7 +401,7 @@ async fn keep(store: &Mutex<Store>, p: Provider, t: Tokens) -> Result<String> {
         Provider::Dropbox => super::dropbox::account(&tok),
     })
     .await?;
-    let login = DriveLogin { provider: p, account: account.clone(), access_token: token, expires_at: now_ms() + t.expires_in.unwrap_or(3600) * 1000, refresh_token: t.refresh_token };
+    let login = DriveLogin { provider: p, account: account.clone(), access_token: token, expires_at: expiry(t.expires_in), refresh_token: t.refresh_token };
     locked(store)?.set_drive_login(login)?;
     Ok(account)
 }
@@ -426,7 +434,7 @@ pub async fn token(store: &Mutex<Store>, p: Provider, account: Option<&str>) -> 
     }
     match blocking(move || post_form(p, &token_url(p), &form)).await {
         Ok(Tokens { access_token: Some(access), refresh_token, expires_in, .. }) => {
-            let renewed = DriveLogin { access_token: access.clone(), expires_at: now_ms() + expires_in.unwrap_or(3600) * 1000, refresh_token: refresh_token.or(Some(refresh)), ..login };
+            let renewed = DriveLogin { access_token: access.clone(), expires_at: expiry(expires_in), refresh_token: refresh_token.or(Some(refresh)), ..login };
             locked(store)?.set_drive_login(renewed)?;
             Ok(access)
         }
@@ -452,6 +460,39 @@ mod tests {
     fn pkce_challenge_is_rfc7636() {
         // RFC 7636, appendix B.
         assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
+
+    #[test]
+    fn expiry_stays_in_range() {
+        let now = now_ms();
+        assert!(expiry(Some(i64::MAX)) <= now_ms() + 365 * 24 * 3600 * 1000);
+        assert!(expiry(Some(i64::MIN)) >= now);
+        assert!(expiry(None) >= now + 3600 * 1000);
+    }
+
+    #[tokio::test]
+    async fn answers_without_this_sign_ins_state_are_turned_away() {
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let wait = tokio::spawn(async move { wait_for_code(l, "right", None).await });
+        let ask = |path: &'static str| async move {
+            let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            c.write_all(format!("GET {path} HTTP/1.1
+
+
+
+").as_bytes()).await.unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).await.unwrap();
+            out
+        };
+        let a = ask("/?code=x&state=wrong").await;
+        assert!(a.starts_with("HTTP/1.1 404"), "{a:?}");
+        assert!(ask("/?error=access_denied").await.starts_with("HTTP/1.1 404"));
+        assert!(ask("/favicon.ico").await.starts_with("HTTP/1.1 404"));
+        assert!(!wait.is_finished());
+        assert!(ask("/?code=the-code&state=right").await.starts_with("HTTP/1.1 200"));
+        assert_eq!(wait.await.unwrap().unwrap().as_deref(), Some("the-code"));
     }
 
     #[test]

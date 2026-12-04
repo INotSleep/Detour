@@ -99,3 +99,42 @@ fn mobaxterm_bookmarks_go_through_their_gateway() {
     assert_eq!((gw.port, gw.user.as_str(), db.group.as_str()), (2222, "ops", "Prod"));
     assert_eq!(db.proxy, Some(Proxy::Jump { host_id: gw.id.clone() }));
 }
+
+#[test]
+fn key_files_named_by_a_list_are_read_only_on_import() {
+    let dir = temp_dir("keys");
+    std::fs::write(dir.join("notakey.ppk"), "text").unwrap();
+    std::fs::write(dir.join("web.ppk"), PPK).unwrap();
+    // In a .reg file a backslash in a value is written twice.
+    let path = |name: &str| dir.join(name).display().to_string().replace('\\', r"\\");
+    let share = if cfg!(windows) { r"\\\\192.0.2.1\\keys\\id.ppk".to_string() } else { "/dev/zero".to_string() };
+    let session = |name: &str, key: &str| format!("[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\{name}]\r\n\"HostName\"=\"{name}.lan\"\r\n\"PublicKeyFile\"=\"{key}\"\r\n");
+    let reg = [session("plain", &path("notakey.ppk")), session("web", &path("web.ppk")), session("share", &share)].concat();
+    let file = dir.join("putty.reg");
+    std::fs::write(&file, reg).unwrap();
+
+    let mut s = Store::open(temp_dir("store"));
+    s.create("m").unwrap();
+    let started = std::time::Instant::now();
+    let p = s.foreign_preview(Client::Putty, Some(&file)).unwrap();
+    let missing: Vec<(&str, bool)> = p.hosts.iter().map(|h| (h.host.label.as_str(), h.key_missing)).collect();
+    assert_eq!(missing, [("plain", false), ("web", false), ("share", true)]);
+    let r = s.foreign_import(Client::Putty, Some(&file), &["plain".into(), "web".into(), "share".into()]).unwrap();
+    assert_eq!((r.hosts, r.keys), (3, 1));
+    let v = s.view().unwrap();
+    let auth = |label: &str| v.hosts.iter().find(|h| h.label == label).unwrap().auth.clone();
+    assert!(matches!(auth("web"), Auth::Key { .. }) && matches!(auth("plain"), Auth::Agent) && matches!(auth("share"), Auth::Agent));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn import_files_are_read_apart_from_the_store() {
+    let dir = temp_dir("apart");
+    let ini = dir.join("MobaXterm.ini");
+    std::fs::write(&ini, "[Bookmarks]\r\nbox= #109#0%10.0.0.9%22%root%\r\n").unwrap();
+    // Read with nothing unlocked; brought in afterwards.
+    let files = detour_core::store::ForeignFiles::read(Client::Mobaxterm, Some(&ini), &["/box".into()]).unwrap();
+    let mut s = Store::open(temp_dir("store"));
+    s.create("m").unwrap();
+    assert_eq!(s.foreign_import_files(files, &["/box".into()]).unwrap().hosts, 1);
+}

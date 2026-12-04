@@ -301,6 +301,11 @@ fn is_debris_dir(name: &str) -> bool {
     matches!(name, ".stversions" | ".dropbox.cache" | ".git" | ".stfolder")
 }
 
+/// The largest `vault.json` read.
+const MAX_META: u64 = 1 << 20;
+/// The largest entry read; entries are a few kilobytes. Links and other non-files are not read.
+const MAX_ENTRY: u64 = 16 << 20;
+
 /// A team vault in a plain directory (Syncthing, Dropbox, SMB, a Git checkout...).
 #[derive(Debug, Clone)]
 pub struct Folder {
@@ -325,8 +330,10 @@ impl Folder {
         if !p.exists() {
             return Ok(None);
         }
-        let meta: VaultMeta = serde_json::from_slice(&std::fs::read(p)?).map_err(|_| corrupt("vault.json"))?;
-        if meta.format != FORMAT {
+        let bytes = crate::untrusted::read_regular(&p, MAX_META).map_err(|_| corrupt("vault.json"))?;
+        let meta: VaultMeta = serde_json::from_slice(&bytes).map_err(|_| corrupt("vault.json"))?;
+        // The id names this vault's folders and files on every device: only one Detour made.
+        if meta.format != FORMAT || !crate::is_id(&meta.id) {
             return Err(Error::NotATeamVault);
         }
         Ok(Some(meta))
@@ -351,7 +358,7 @@ impl Folder {
             }
         }
         let ops = self.root.join("ops");
-        if !ops.is_dir() {
+        if !std::fs::symlink_metadata(&ops).is_ok_and(|m| m.is_dir()) {
             return Ok(scan);
         }
         for dev in std::fs::read_dir(ops)? {
@@ -366,9 +373,14 @@ impl Folder {
                 let f = f?;
                 let fname = f.file_name().to_string_lossy().to_string();
                 let seq = fname.strip_suffix(".json").and_then(|s| s.parse::<u64>().ok());
-                match seq {
-                    Some(seq) if fname == format!("{seq:08}.json") && f.file_type()?.is_file() => files.push((seq, std::fs::read(f.path())?)),
-                    _ => self.extra(&mut scan, &f.path(), is_debris(&fname), Some(name.clone()))?,
+                // An entry is a regular file of a sensible size; anything else is reported as a stray file.
+                let entry = match seq {
+                    Some(seq) if fname == format!("{seq:08}.json") && f.file_type()?.is_file() => crate::untrusted::read_regular(&f.path(), MAX_ENTRY).ok().map(|b| (seq, b)),
+                    _ => None,
+                };
+                match entry {
+                    Some(e) => files.push(e),
+                    None => self.extra(&mut scan, &f.path(), is_debris(&fname), Some(name.clone()))?,
                 }
             }
             files.sort_by_key(|(s, _)| *s);
@@ -380,7 +392,7 @@ impl Folder {
     fn extra(&self, scan: &mut Scan, path: &Path, debris: bool, device: Option<String>) -> Result<()> {
         let rel = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
         // Only a file inside a device directory can be a competing version of an entry.
-        let bytes = if device.is_some() && path.is_file() { std::fs::read(path).ok() } else { None };
+        let bytes = if device.is_some() { crate::untrusted::read_regular(path, MAX_ENTRY).ok() } else { None };
         scan.extras.push(Extra { path: rel, debris, device, bytes });
         Ok(())
     }

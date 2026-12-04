@@ -509,13 +509,14 @@ impl Store {
 
     /* ---------- what this device keeps to open vaults fast ---------- */
 
-    fn cache_path(&self, id: &str) -> PathBuf {
-        self.dir.join("cache").join(format!("{id}.age"))
+    /// Where a vault's cache is kept; `None` for an id Detour wouldn't have made.
+    fn cache_path(&self, id: &str) -> Option<PathBuf> {
+        crate::is_id(id).then(|| self.dir.join("cache").join(format!("{id}.age")))
     }
 
     /// A vault's cache, sealed to this device's key; empty if there is none or it can't be read.
     fn load_cache(&self, id: &str) -> TeamCache {
-        let (Ok(s), Ok(sealed)) = (self.unlocked(), std::fs::read(self.cache_path(id))) else { return TeamCache::default() };
+        let (Ok(s), Some(Ok(sealed))) = (self.unlocked(), self.cache_path(id).map(std::fs::read)) else { return TeamCache::default() };
         age::decrypt(&s.identity, &sealed).ok().and_then(|plain| serde_json::from_slice(&plain).ok()).unwrap_or_default()
     }
 
@@ -528,7 +529,8 @@ impl Store {
         let Ok(s) = self.unlocked() else { return };
         let Ok(plain) = serde_json::to_vec(&t.cache()) else { return };
         if let Ok(sealed) = age::encrypt(&s.identity.to_public(), &plain)
-            && write_atomic(&self.cache_path(id), &sealed).is_ok()
+            && let Some(path) = self.cache_path(id)
+            && write_atomic(&path, &sealed).is_ok()
         {
             self.cached.insert(id.to_string(), read);
         }
@@ -542,7 +544,9 @@ impl Store {
 
     fn drop_cache(&mut self, id: &str) {
         self.cached.remove(id);
-        let _ = std::fs::remove_file(self.cache_path(id));
+        if let Some(path) = self.cache_path(id) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn open_teams(&mut self) {
@@ -701,7 +705,7 @@ impl Store {
         self.drop_cache(id);
         // A Git or drive team's local copy is only a cache of where it is kept.
         for r in gone.iter().filter(|r| r.mirrored()) {
-            let _ = std::fs::remove_dir_all(mirror_of(r).files().parent().unwrap_or(Path::new(&r.path)));
+            self.remove_copy(&copy_dir(r));
         }
         Ok(())
     }
@@ -1384,7 +1388,7 @@ impl Store {
         self.drop_cache(&r.id);
         self.write_vault()?;
         if r.mirrored() {
-            let _ = std::fs::remove_dir_all(mirror_of(&r).files().parent().unwrap_or(Path::new(&r.path)));
+            self.remove_copy(&copy_dir(&r));
         }
         Ok(())
     }
@@ -1495,6 +1499,18 @@ fn pending_of(r: &TeamRef) -> bool {
 impl Store {
     fn teams_dir(&self) -> PathBuf {
         self.dir.join("teams")
+    }
+
+    /// Deletes a local copy of a team or of the synced vault: only a folder Detour keeps them
+    /// in (`teams/<id>`, `teams/stage-…`, `sync`), never anything a path in the vault names.
+    fn remove_copy(&self, dir: &Path) {
+        let ours = (dir.parent() == Some(self.teams_dir().as_path()) && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| crate::is_id(n) || n.strip_prefix("stage-").is_some_and(crate::is_id)))
+            || dir == self.sync_dir();
+        if ours {
+            let _ = std::fs::remove_dir_all(dir);
+        } else {
+            crate::logfile::write("warn", "a team's local copy is outside the data folder: left in place");
+        }
     }
 
     /// A fresh directory for a repository being cloned or a team being created.
@@ -1621,12 +1637,17 @@ impl Store {
     /// Makes a staged copy of a repository or drive folder a joined team. `root` is the creator the user confirmed.
     pub fn add_remote_team(&mut self, staged: &Path, root: &str, place: Place) -> Result<TeamView> {
         let info = TeamVault::inspect(staged.join("files"))?;
+        // The id becomes a folder here; `inspect` takes only ids Detour makes, checked again
+        // where the folder is replaced.
+        if !crate::is_id(&info.id) {
+            return Err(Error::NotATeamVault);
+        }
         if self.teams.contains_key(&info.id) || self.unlocked()?.vault.teams.iter().any(|t| t.id == info.id) {
             return Err(Error::AlreadyMember);
         }
         let dir = self.teams_dir().join(&info.id);
         if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
+            self.remove_copy(&dir);
         }
         std::fs::rename(staged, &dir)?;
         let files = dir.join("files");
@@ -1720,6 +1741,27 @@ mod tests {
         let kept = dir.join("teams/t1/files").display().to_string();
         assert_eq!(rebased(&dir, &kept), None);
         assert_eq!(rebased(&dir, &format!("{old}/teams/t2/files")), None);
+    }
+
+    #[test]
+    fn only_copies_in_the_data_folder_are_deleted() {
+        let dir = temp_dir();
+        let s = Store::open(&dir);
+        let elsewhere = temp_dir();
+        let id = crate::new_id();
+        for d in [dir.join("teams").join(&id), dir.join("teams").join(format!("stage-{id}")), dir.join("sync"), dir.join("teams").join("other"), elsewhere.clone()] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        s.remove_copy(&elsewhere);
+        s.remove_copy(&dir.join("teams").join("other"));
+        s.remove_copy(&dir.join("teams").join(&id).join(".."));
+        s.remove_copy(&dir);
+        assert!(elsewhere.is_dir() && dir.join("teams").join("other").is_dir() && dir.join("teams").is_dir());
+        s.remove_copy(&dir.join("teams").join(&id));
+        s.remove_copy(&dir.join("teams").join(format!("stage-{id}")));
+        s.remove_copy(&dir.join("sync"));
+        assert!(!dir.join("teams").join(&id).exists() && !dir.join("teams").join(format!("stage-{id}")).exists() && !dir.join("sync").exists());
+        assert!(s.cache_path("../x").is_none() && s.cache_path(&id).is_some());
     }
 
     fn host(id: &str, auth: Auth) -> HostView {
@@ -1833,7 +1875,7 @@ pub struct ImportHost {
     pub host: crate::import::ConfigHost,
     /// The same host (address, port and user, or name) is in the vault already.
     pub exists: bool,
-    /// Its `IdentityFile` can't be read: it would log in with ssh-agent.
+    /// Its `IdentityFile` isn't a file on this computer: it would log in with ssh-agent.
     pub key_missing: bool,
 }
 
@@ -1847,6 +1889,65 @@ pub struct ImportResult {
 
 const IMPORT_GROUP: &str = "SSH config";
 
+/// A key file a config or another client names, as a key of this vault: OpenSSH or PuTTY,
+/// without a passphrase or (OpenSSH) kept locked with it. Read only at import, and only when
+/// it is a regular file on this computer; None otherwise or when it isn't a key.
+fn key_from_file(file: &str, name: String) -> Option<crate::model::KeyEntry> {
+    let bytes = crate::import::read_local(Path::new(file), crate::import::SMALL_FILE_MAX)?;
+    keys::import_locked(&name, &crate::foreign::decode_text(&bytes)).ok()
+}
+
+/// Whether a key file named for a host is missing: not a regular file on this computer. The file
+/// itself is not opened until the host is imported.
+fn key_missing(file: Option<&str>) -> bool {
+    file.is_some_and(|f| crate::import::local_file(Path::new(f)).is_none())
+}
+
+/// What an import from `~/.ssh` reads from the disk: `config`, `known_hosts`, and the key files
+/// of the hosts being imported. It is read with `read` before the store is locked, so a file from
+/// elsewhere never holds up the store, whatever it turns out to be.
+pub struct SshImportFiles {
+    config_path: PathBuf,
+    config_found: bool,
+    hosts: Vec<crate::import::ConfigHost>,
+    known: crate::import::KnownHostsFile,
+    /// Keys by the file they are in: of the hosts chosen and the hosts they go through.
+    keys: HashMap<String, crate::model::KeyEntry>,
+}
+
+impl SshImportFiles {
+    /// What `ssh` holds, with the keys of `aliases` (none for a preview).
+    pub fn read(ssh: &Path, aliases: &[String]) -> Self {
+        let home = ssh.parent().unwrap_or(ssh);
+        let config_path = ssh.join("config");
+        let hosts = crate::import::read_config(&config_path, home);
+        let mut keys = HashMap::new();
+        let mut queue: Vec<&str> = aliases.iter().map(String::as_str).collect();
+        let mut done: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        while let Some(alias) = queue.pop() {
+            if !done.insert(alias) {
+                continue;
+            }
+            let Some(h) = hosts.iter().find(|h| h.alias == alias) else { continue };
+            queue.extend(h.jumps.iter().map(String::as_str));
+            if let Some(file) = &h.key_file
+                && !keys.contains_key(file)
+            {
+                let name = Path::new(file).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "imported-key".into());
+                if let Some(entry) = key_from_file(file, name) {
+                    keys.insert(file.clone(), entry);
+                }
+            }
+        }
+        SshImportFiles { config_found: config_path.is_file(), config_path, hosts, known: crate::import::read_known_hosts(&ssh.join("known_hosts")), keys }
+    }
+
+    /// The same from `~/.ssh`.
+    pub fn read_home(aliases: &[String]) -> Result<Self> {
+        Ok(Self::read(&crate::import::ssh_dir().ok_or_else(|| not_found("home folder"))?, aliases))
+    }
+}
+
 impl Store {
     fn same_host(v: &VaultData, alias: &str, address: &str, port: u16, user: &str) -> Option<String> {
         v.hosts
@@ -1857,22 +1958,27 @@ impl Store {
 
     /// What `config` and `known_hosts` in `ssh` (normally `~/.ssh`) hold, against this vault.
     pub fn ssh_import_preview_from(&self, ssh: &Path) -> Result<ImportPreview> {
+        self.ssh_import_preview_of(&SshImportFiles::read(ssh, &[]))
+    }
+
+    /// What files read for an import hold, against this vault.
+    pub fn ssh_import_preview_of(&self, files: &SshImportFiles) -> Result<ImportPreview> {
         let v = &self.unlocked()?.vault;
-        let home = ssh.parent().unwrap_or(ssh);
-        let config = ssh.join("config");
-        let hosts = crate::import::read_config(&config, home)
-            .into_iter()
+        let hosts = files
+            .hosts
+            .iter()
             .map(|h| ImportHost {
                 exists: Self::same_host(v, &h.alias, &h.address, h.port, &h.user).is_some(),
-                key_missing: h.key_file.as_ref().is_some_and(|f| !Path::new(f).is_file()),
-                host: h,
+                key_missing: key_missing(h.key_file.as_deref()),
+                host: h.clone(),
             })
             .collect();
-        let known = crate::import::read_known_hosts(&ssh.join("known_hosts"));
-        let pinned = |e: &crate::import::KnownEntry| v.known_hosts.iter().find(|k| k.endpoint.eq_ignore_ascii_case(&e.endpoint)).map(|k| k.fingerprint == e.fingerprint);
+        let known = &files.known;
+        let here: HashMap<String, &str> = v.known_hosts.iter().rev().map(|k| (k.endpoint.to_ascii_lowercase(), k.fingerprint.as_str())).collect();
+        let pinned = |e: &crate::import::KnownEntry| here.get(&e.endpoint.to_ascii_lowercase()).map(|f| *f == e.fingerprint);
         Ok(ImportPreview {
-            config_path: config.display().to_string(),
-            config_found: config.is_file(),
+            config_path: files.config_path.display().to_string(),
+            config_found: files.config_found,
             hosts,
             known_new: known.entries.iter().filter(|e| pinned(e).is_none()).count(),
             known_different: known.entries.iter().filter(|e| pinned(e) == Some(false)).count(),
@@ -1881,62 +1987,63 @@ impl Store {
     }
 
     pub fn ssh_import_preview(&self) -> Result<ImportPreview> {
-        self.ssh_import_preview_from(&crate::import::ssh_dir().ok_or_else(|| not_found("home folder"))?)
+        self.ssh_import_preview_of(&SshImportFiles::read_home(&[])?)
     }
 
     /// Imports the chosen hosts (with their keys and the hosts they go through)
     /// and, if asked, server keys not pinned yet. Hosts already here are skipped.
     pub fn ssh_import_from(&mut self, ssh: &Path, aliases: &[String], known_hosts: bool) -> Result<ImportResult> {
-        let home = ssh.parent().unwrap_or(ssh).to_path_buf();
-        let config = crate::import::read_config(&ssh.join("config"), &home);
+        self.ssh_import_files(SshImportFiles::read(ssh, aliases), aliases, known_hosts)
+    }
+
+    /// `ssh_import_from` with the files already read (with the keys of `aliases`).
+    pub fn ssh_import_files(&mut self, files: SshImportFiles, aliases: &[String], known_hosts: bool) -> Result<ImportResult> {
+        let config = &files.hosts;
+        let by_alias: HashMap<&str, &crate::import::ConfigHost> = config.iter().map(|h| (h.alias.as_str(), h)).collect();
         let mut result = ImportResult { hosts: 0, keys: 0, known: 0 };
         // Alias -> host id, for hosts imported now or already here.
         let mut ids: HashMap<String, String> = HashMap::new();
         // Hosts this import created, which may still get a route.
-        let mut created: Vec<String> = Vec::new();
+        let mut created: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut queue: Vec<String> = aliases.to_vec();
-        let mut done: Vec<String> = Vec::new();
+        let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
         while let Some(alias) = queue.pop() {
-            if done.contains(&alias) {
+            if !done.insert(alias.clone()) {
                 continue;
             }
-            done.push(alias.clone());
-            let Some(h) = config.iter().find(|h| h.alias == alias).cloned() else { continue };
+            let Some(h) = by_alias.get(alias.as_str()).map(|h| (*h).clone()) else { continue };
             if let Some(id) = Self::same_host(&self.unlocked()?.vault, &h.alias, &h.address, h.port, &h.user) {
                 ids.insert(alias, id);
                 continue;
             }
             // Hosts a chosen one goes through come along.
             for hop in &h.jumps {
-                if config.iter().any(|c| &c.alias == hop) && !done.contains(hop) {
+                if by_alias.contains_key(hop.as_str()) && !done.contains(hop) {
                     queue.push(hop.clone());
                 }
             }
-            let auth = match h.key_file.as_deref().and_then(|f| std::fs::read_to_string(f).ok().map(|text| (f.to_string(), text))) {
-                Some((file, text)) => {
-                    let name = Path::new(&file).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "imported-key".into());
-                    match keys::import_locked(&name, &text) {
-                        Ok(entry) => {
-                            let v = self.vault_mut()?;
-                            let id = match v.keys.iter().find(|k| k.fingerprint == entry.fingerprint) {
-                                Some(k) => k.id.clone(),
-                                None => {
-                                    let id = entry.id.clone();
-                                    v.keys.push(entry);
-                                    result.keys += 1;
-                                    id
-                                }
-                            };
-                            Auth::Key { key_id: id }
+            let auth = match h.key_file.as_ref().and_then(|f| files.keys.get(f)) {
+                Some(entry) => {
+                    let v = self.vault_mut()?;
+                    let id = match v.keys.iter().find(|k| k.fingerprint == entry.fingerprint) {
+                        Some(k) => k.id.clone(),
+                        None => {
+                            let mut entry = entry.clone();
+                            // A key file two hosts share is one key, but each new key its own id.
+                            entry.id = crate::new_id();
+                            let id = entry.id.clone();
+                            v.keys.push(entry);
+                            result.keys += 1;
+                            id
                         }
-                        Err(_) => Auth::Agent,
-                    }
+                    };
+                    Auth::Key { key_id: id }
                 }
                 None => Auth::Agent,
             };
             let id = crate::new_id();
             ids.insert(alias.clone(), id.clone());
-            created.push(id.clone());
+            created.insert(id.clone());
             self.vault_mut()?.hosts.push(Host {
                 id,
                 group: IMPORT_GROUP.into(),
@@ -1995,10 +2102,10 @@ impl Store {
             }
         }
         if known_hosts {
-            let known = crate::import::read_known_hosts(&ssh.join("known_hosts"));
             let v = self.vault_mut()?;
-            for e in known.entries {
-                if !v.known_hosts.iter().any(|k| k.endpoint.eq_ignore_ascii_case(&e.endpoint)) {
+            let mut here: std::collections::HashSet<String> = v.known_hosts.iter().map(|k| k.endpoint.to_ascii_lowercase()).collect();
+            for e in files.known.entries {
+                if here.insert(e.endpoint.to_ascii_lowercase()) {
                     v.known_hosts.push(e.to_known());
                     result.known += 1;
                 }
@@ -2009,8 +2116,7 @@ impl Store {
     }
 
     pub fn ssh_import(&mut self, aliases: &[String], known_hosts: bool) -> Result<ImportResult> {
-        let ssh = crate::import::ssh_dir().ok_or_else(|| not_found("home folder"))?;
-        self.ssh_import_from(&ssh, aliases, known_hosts)
+        self.ssh_import_files(SshImportFiles::read_home(aliases)?, aliases, known_hosts)
     }
 }
 
@@ -2023,7 +2129,7 @@ pub struct ForeignView {
     pub host: crate::foreign::ForeignHost,
     /// The same host (address, port and user, or name) is in the vault already.
     pub exists: bool,
-    /// Its key file can't be read, or needs a passphrase: it would log in with ssh-agent.
+    /// Its key file isn't a file on this computer: it would log in with ssh-agent.
     pub key_missing: bool,
 }
 
@@ -2042,47 +2148,86 @@ pub struct ForeignResult {
     pub tunnels: usize,
 }
 
-/// A key file another client points at, as a key of this vault: OpenSSH or PuTTY, without a
-/// passphrase or (OpenSSH) kept locked with it. None when it can't be read.
-fn key_from_file(file: &str) -> Option<crate::model::KeyEntry> {
-    let text = std::fs::read(file).ok().map(|b| crate::foreign::decode_text(&b))?;
-    let name = Path::new(file).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "imported-key".into());
-    keys::import_locked(&name, &text).ok()
+/// What an import from another client reads from the disk: its hosts, and the key files of the
+/// hosts being imported. Read with `read` before the store is locked (see `SshImportFiles`).
+pub struct ForeignFiles {
+    client: crate::foreign::Client,
+    found: crate::foreign::Found,
+    /// Keys by the file they are in: of the hosts chosen and the hosts they go through.
+    keys: HashMap<String, crate::model::KeyEntry>,
+}
+
+impl ForeignFiles {
+    /// What `client` keeps (at `path`, or where it keeps it), with the keys of `chosen` (none for a preview).
+    pub fn read(client: crate::foreign::Client, path: Option<&Path>, chosen: &[String]) -> Result<Self> {
+        let found = crate::foreign::read(client, path)?;
+        let mut keys = HashMap::new();
+        let by_key: HashMap<&str, &crate::foreign::ForeignHost> = found.hosts.iter().map(|h| (h.key.as_str(), h)).collect();
+        let mut queue: Vec<&str> = chosen.iter().map(String::as_str).collect();
+        let mut done: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        while let Some(key) = queue.pop() {
+            if !done.insert(key) {
+                continue;
+            }
+            let Some(h) = by_key.get(key) else { continue };
+            queue.extend(h.jump.as_ref().and_then(|j| j.key.as_deref()));
+            if let Some(file) = &h.key_file
+                && !keys.contains_key(file)
+            {
+                let name = Path::new(file).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "imported-key".into());
+                if let Some(entry) = key_from_file(file, name) {
+                    keys.insert(file.clone(), entry);
+                }
+            }
+        }
+        Ok(ForeignFiles { client, found, keys })
+    }
 }
 
 impl Store {
     /// What another client keeps (at `path`, or where it keeps it), against this vault.
     pub fn foreign_preview(&self, client: crate::foreign::Client, path: Option<&Path>) -> Result<ForeignPreview> {
+        self.foreign_preview_of(ForeignFiles::read(client, path, &[])?)
+    }
+
+    /// What files read for an import hold, against this vault.
+    pub fn foreign_preview_of(&self, files: ForeignFiles) -> Result<ForeignPreview> {
         let v = &self.unlocked()?.vault;
-        let found = crate::foreign::read(client, path)?;
-        let hosts = found
+        let hosts = files
+            .found
             .hosts
             .into_iter()
             .map(|h| ForeignView {
                 exists: Self::same_host(v, &h.label, &h.address, h.port, &h.user).is_some(),
-                key_missing: h.key_file.as_deref().is_some_and(|f| key_from_file(f).is_none()),
+                key_missing: key_missing(h.key_file.as_deref()),
                 host: h,
             })
             .collect();
-        Ok(ForeignPreview { source: found.source, hosts })
+        Ok(ForeignPreview { source: files.found.source, hosts })
     }
 
     /// Brings in the chosen hosts of another client, with their keys, the hosts they go
     /// through and their port forwards. Hosts already here are skipped.
     pub fn foreign_import(&mut self, client: crate::foreign::Client, path: Option<&Path>, chosen: &[String]) -> Result<ForeignResult> {
+        self.foreign_import_files(ForeignFiles::read(client, path, chosen)?, chosen)
+    }
+
+    /// `foreign_import` with the files already read (with the keys of `chosen`).
+    pub fn foreign_import_files(&mut self, files: ForeignFiles, chosen: &[String]) -> Result<ForeignResult> {
         use crate::foreign::ForeignProxy;
-        let found = crate::foreign::read(client, path)?.hosts;
+        let client = files.client;
+        let found = &files.found.hosts;
+        let by_key: HashMap<&str, &crate::foreign::ForeignHost> = found.iter().map(|h| (h.key.as_str(), h)).collect();
         let mut result = ForeignResult { hosts: 0, keys: 0, tunnels: 0 };
         let mut ids: HashMap<String, String> = HashMap::new();
-        let mut created: Vec<String> = Vec::new();
+        let mut created: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut queue: Vec<String> = chosen.to_vec();
-        let mut done: Vec<String> = Vec::new();
+        let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
         while let Some(key) = queue.pop() {
-            if done.contains(&key) {
+            if !done.insert(key.clone()) {
                 continue;
             }
-            done.push(key.clone());
-            let Some(h) = found.iter().find(|h| h.key == key).cloned() else { continue };
+            let Some(h) = by_key.get(key.as_str()).map(|h| (*h).clone()) else { continue };
             if let Some(id) = Self::same_host(&self.unlocked()?.vault, &h.label, &h.address, h.port, &h.user) {
                 ids.insert(key, id);
                 continue;
@@ -2093,12 +2238,14 @@ impl Store {
             {
                 queue.push(hop);
             }
-            let auth = match h.key_file.as_deref().and_then(key_from_file) {
+            let auth = match h.key_file.as_ref().and_then(|f| files.keys.get(f)) {
                 Some(entry) => {
                     let v = self.vault_mut()?;
                     let id = match v.keys.iter().find(|k| k.fingerprint == entry.fingerprint) {
                         Some(k) => k.id.clone(),
                         None => {
+                            let mut entry = entry.clone();
+                            entry.id = crate::new_id();
                             let id = entry.id.clone();
                             v.keys.push(entry);
                             result.keys += 1;
@@ -2116,7 +2263,7 @@ impl Store {
             });
             let id = crate::new_id();
             ids.insert(key, id.clone());
-            created.push(id.clone());
+            created.insert(id.clone());
             let group = if h.group.is_empty() { client.name().to_string() } else { h.group.clone() };
             self.vault_mut()?.hosts.push(Host {
                 id,

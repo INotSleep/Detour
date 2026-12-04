@@ -361,9 +361,34 @@ struct GitState {
 const DEFAULT_BRANCH: &str = "refs/heads/main";
 /// Path components a team vault uses; anything else in a repository is refused.
 const MAX_DEPTH: usize = 4;
+/// Tree entries looked at in one pull. A tree can be named by many others, so this bounds the
+/// walk itself, not only the files it finds.
+const MAX_ENTRIES: usize = 1 << 20;
+
+/// The largest file a vault's working copy holds; entries are a few kilobytes.
+pub(crate) const MAX_FILE: u64 = 16 << 20;
 
 fn safe_component(c: &str) -> bool {
-    !c.is_empty() && c != "." && c != ".." && c.len() <= 120 && c.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+    crate::untrusted::storage_name(c)
+}
+
+/// Refuses paths that would be the same file on a file system that ignores case or trailing
+/// dots (Windows, macOS): one of them would overwrite the other there.
+fn same_file_elsewhere<'a>(paths: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    let mut seen = HashMap::new();
+    for p in paths {
+        if let Some(other) = seen.insert(crate::untrusted::fold_key(p), p)
+            && other != p
+        {
+            return Err(bad("file names in the repository differ only by case"));
+        }
+    }
+    Ok(())
+}
+
+/// A file of the working copy, refused when it isn't a regular file or is larger than a vault's files are.
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    crate::untrusted::read_regular(path, MAX_FILE).map_err(|e| if e.kind() == std::io::ErrorKind::InvalidData { bad("a file in the vault is not one Detour wrote") } else { e.into() })
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -426,10 +451,12 @@ impl Mirror {
                 let e = e?;
                 let name = e.file_name().to_string_lossy().to_string();
                 let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-                if e.file_type()?.is_dir() {
+                let kind = e.file_type()?;
+                // Links are not part of a vault: following them could read anything here.
+                if kind.is_dir() {
                     walk(root, &e.path(), &rel, out)?;
-                } else if !name.ends_with(".tmp") {
-                    out.insert(rel, object::hash(Kind::Blob, &std::fs::read(e.path())?));
+                } else if kind.is_file() && !name.ends_with(".tmp") {
+                    out.insert(rel, object::hash(Kind::Blob, &read_file(&e.path())?));
                 }
             }
             Ok(())
@@ -478,13 +505,15 @@ impl Mirror {
                 }
                 let mut out = BTreeMap::new();
                 let known = trees_of(&st.files);
-                flatten(object::commit_tree(data)?, "", 0, &f.objects, &known, &st.files, &mut out)?;
+                let mut budget = MAX_ENTRIES;
+                flatten(object::commit_tree(data)?, "", 0, &f.objects, &known, &st.files, &mut out, &mut budget)?;
                 out
             }
         };
 
         // Write what is new; never replace or delete a file we have.
         let local = self.local_files()?;
+        same_file_elsewhere(files.keys().chain(local.keys()))?;
         let by_id: HashMap<Oid, &String> = local.iter().map(|(p, id)| (*id, p)).collect();
         for (path, id) in &files {
             if local.get(path) == Some(id) {
@@ -495,7 +524,7 @@ impl Mirror {
                 Some(_) => return Err(bad("expected a file")),
                 None => {
                     let from = by_id.get(id).ok_or_else(|| bad("incomplete fetch"))?;
-                    std::fs::read(self.files().join(from))?
+                    read_file(&self.files().join(from))?
                 }
             };
             let target = if local.contains_key(path) { conflict_name(path, id) } else { path.clone() };
@@ -523,7 +552,7 @@ impl Mirror {
             let mut objects = Vec::new();
             for (path, id) in &local {
                 if !previous_blobs.contains(id) {
-                    objects.push((Kind::Blob, std::fs::read(self.files().join(path))?));
+                    objects.push((Kind::Blob, read_file(&self.files().join(path))?));
                 }
             }
             let (root, trees) = build_trees(&local);
@@ -629,7 +658,8 @@ fn trees_of(files: &BTreeMap<String, Oid>) -> HashMap<Oid, String> {
 }
 
 /// Lists the files of tree `id` under `prefix`, taking trees the server left out from what we already had.
-fn flatten(id: Oid, prefix: &str, depth: usize, objects: &pack::Objects, known: &HashMap<Oid, String>, known_files: &BTreeMap<String, Oid>, out: &mut BTreeMap<String, Oid>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn flatten(id: Oid, prefix: &str, depth: usize, objects: &pack::Objects, known: &HashMap<Oid, String>, known_files: &BTreeMap<String, Oid>, out: &mut BTreeMap<String, Oid>, budget: &mut usize) -> Result<()> {
     if depth >= MAX_DEPTH {
         return Err(bad("unexpected folders in the repository"));
     }
@@ -639,6 +669,7 @@ fn flatten(id: Oid, prefix: &str, depth: usize, objects: &pack::Objects, known: 
         None => {
             let old = known.get(&id).ok_or_else(|| bad("incomplete fetch"))?;
             for (p, blob) in known_files {
+                *budget = budget.checked_sub(1).ok_or_else(|| bad("too many files in the repository"))?;
                 let rest = if old.is_empty() { Some(p.as_str()) } else { p.strip_prefix(&format!("{old}/")) };
                 if let Some(rest) = rest {
                     let path = if prefix.is_empty() { rest.to_string() } else { format!("{prefix}/{rest}") };
@@ -649,12 +680,13 @@ fn flatten(id: Oid, prefix: &str, depth: usize, objects: &pack::Objects, known: 
         }
     };
     for e in entries {
+        *budget = budget.checked_sub(1).ok_or_else(|| bad("too many files in the repository"))?;
         if !safe_component(&e.name) {
             return Err(bad("unsafe file name in the repository"));
         }
         let path = if prefix.is_empty() { e.name.clone() } else { format!("{prefix}/{}", e.name) };
         if e.dir {
-            flatten(e.id, &path, depth + 1, objects, known, known_files, out)?;
+            flatten(e.id, &path, depth + 1, objects, known, known_files, out, budget)?;
         } else {
             out.insert(path, e.id);
         }
