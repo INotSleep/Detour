@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import dev.detour.android.core.L10n
+import dev.detour.android.core.t
 import kotlinx.coroutines.launch
 
 // Pieces the Teams, Sync and Settings screens share: pushed pages and the rows iOS forms have.
@@ -164,6 +165,26 @@ fun ErrorCell(text: String, last: Boolean = true) {
 /** An error under the sections. */
 fun LazyListScope.errorItem(text: String?) {
     if (text != null) item { Text(text, color = colors.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)) }
+}
+
+/** A repository's server seen for the first time: its key, to trust before going on. */
+@Composable
+fun NewServerKeyDialog(fingerprint: String, dismiss: () -> Unit, trust: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(t("New server key"), fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
+        text = { Text(fingerprint, color = colors.label, fontSize = 13.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) },
+        confirmButton = { androidx.compose.material3.TextButton({ dismiss(); trust() }) { Text(t("Trust and connect"), color = colors.accent) } },
+        dismissButton = { androidx.compose.material3.TextButton(dismiss) { Text(t("Cancel")) } },
+        containerColor = colors.cell,
+        titleContentColor = colors.label,
+    )
+}
+
+/** A server key to trust, as a row of a section. */
+@Composable
+fun ServerKeyCell(fingerprint: String) {
+    Cell { Text(fingerprint, color = colors.secondary, fontSize = 13.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, maxLines = 2) }
 }
 
 /** iOS's menu picker in a form: the title, the chosen value, a menu of the others. */

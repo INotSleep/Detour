@@ -216,6 +216,9 @@ fun coreErrorText(e: Throwable, folder: Boolean = false): String {
         "folderNotEmpty" -> if (folder) t("This folder is not empty") else t("This repository is not empty")
         "notATeamVault" -> if (folder) t("This folder has a different team") else t("This repository has no team vault")
         "io", "unreachable" -> t("No connection")
+        "hostKeyUnknown" -> t("New server key")
+        "hostKeyChanged" -> t("The server's key has changed")
+        "authFailed" -> t("The server didn't accept the login")
         else -> Drives.errorText(f)
     }
 }

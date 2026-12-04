@@ -96,10 +96,11 @@ fun SyncPage(back: String, onBack: () -> Unit) {
     var checking by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    suspend fun syncNow() {
+    /** `trust`: the repository's new server key, which the person agreed to. */
+    suspend fun syncNow(trust: String? = null) {
         syncing = true
         error = null
-        AppModel.syncNow()
+        AppModel.syncNow(trust)
         syncing = false
     }
 
@@ -154,6 +155,10 @@ fun SyncPage(back: String, onBack: () -> Unit) {
                 when {
                     e?.kind == "driveSignIn" && e.provider != null ->
                         DriveSignInAgainRows(DriveSignInNeed(e.provider, e.account), last = true) { scope.launch { AppModel.driveSignedIn() } }
+                    e?.kind == "hostKeyUnknown" && e.fingerprint != null -> {
+                        ServerKeyCell(e.fingerprint)
+                        ButtonCell(t("Trust and connect"), busy = syncing, last = true) { scope.launch { syncNow(e.fingerprint) } }
+                    }
                     e?.kind == "hostKeyChanged" -> ButtonCell(t("Replace server key"), last = true) { replaceKey = true }
                     e?.kind == "syncDeletes" -> ButtonCell(t("Delete here too"), busy = syncing, destructive = true, last = true) { allowDeletions() }
                     e?.kind == "git" && ("token rejected" in m || "github sign-in needed" in m || "github app has no access" in m) ->
@@ -196,7 +201,7 @@ fun SyncPage(back: String, onBack: () -> Unit) {
         Confirm(t("Turn off sync on this device?"), null, t("Turn off"), { confirmOff = false }) { turnOff() }
     }
     if (replaceKey) {
-        Confirm(t("Replace the server key?"), null, t("Replace key"), { replaceKey = false }) { replaceServerKey() }
+        Confirm(t("Replace the server key?"), AppModel.syncError?.actual, t("Replace key"), { replaceKey = false }) { replaceServerKey() }
     }
 }
 
@@ -284,6 +289,8 @@ fun syncErrorText(e: ErrorDetail): String = when (e.kind) {
     }
     "driveNoAccess" -> t("The %@ account has no access to the folder", e.provider?.title ?: "")
     "hostKeyChanged" -> t("The server's key has changed")
+    "hostKeyUnknown" -> t("New server key")
+    "authFailed" -> t("The server didn't accept the login")
     "syncDamaged" -> t("Paused: the storage lost or altered changes")
     "syncDeletes" -> t("Deleted on another device: %@", (e.count ?: 0).toString())
     "unreachable", "io" -> t("No connection")

@@ -70,6 +70,9 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
     var confirmPlace by remember { mutableStateOf(false) }
     /** The vault is someone's other than this phone's: its own hosts and keys go there only if the person says so. */
     var askMerge by remember { mutableStateOf(false) }
+    /** The repository's server is new: its key, to trust before going on. */
+    var newServerKey by remember { mutableStateOf<String?>(null) }
+    var trusted by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val ready = storage.ready && (mode == SyncJoinMode.Create || code.isNotBlank())
@@ -103,9 +106,11 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
 
     LaunchedEffect(AppModel.pendingJoin) { apply(AppModel.pendingJoin) }
     LaunchedEffect(storage.kind) { error = null; found = false }
+    LaunchedEffect(storage.url) { trusted = null }
 
-    fun submit(placeConfirmed: Boolean = false, merge: Boolean = false) {
+    fun submit(placeConfirmed: Boolean = false, merge: Boolean = false, trust: String? = null) {
         if (!ready || busy) return
+        if (trust != null) trusted = trust
         // A link chose where this phone's vault goes: the person sees where first.
         if (mode == SyncJoinMode.Connect && fromLink && !placeConfirmed) {
             confirmPlace = true
@@ -120,15 +125,17 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
                 when (mode) {
                     SyncJoinMode.Connect ->
                         if (drive) Core.call("sync_join_drive", mapOf("drive" to storage.driveJson, "code" to c, "merge" to merge))
-                        else Core.call("sync_join_git", storage.git + ("code" to c) + ("merge" to merge))
+                        else Core.call("sync_join_git", storage.git + ("code" to c) + ("merge" to merge) + ("trustFingerprint" to trusted))
                     SyncJoinMode.Create ->
                         if (drive) Core.call("sync_enable_drive", mapOf("drive" to storage.driveJson))
-                        else Core.call("sync_enable_git", storage.git)
+                        else Core.call("sync_enable_git", storage.git + ("trustFingerprint" to trusted))
                 }
                 AppModel.reload()
                 if (mode == SyncJoinMode.Create) recovery = true else close()
             } catch (f: CoreFailure) {
-                if (f.kind == "syncHasRecords") {
+                if (f.kind == "hostKeyUnknown" && f["fingerprint"] != null) {
+                    newServerKey = f["fingerprint"]
+                } else if (f.kind == "syncHasRecords") {
                     askMerge = true
                 } else if (f.kind == "syncExists") {
                     // The person's vault is there already: this phone joins it.
@@ -213,6 +220,7 @@ fun SyncJoinSheet(start: SyncJoinMode = SyncJoinMode.Connect, close: () -> Unit)
     if (askMerge) {
         Ask(t("Add this device's hosts and keys to the synced vault?"), t("Add and connect"), { askMerge = false }) { submit(placeConfirmed = true, merge = true) }
     }
+    newServerKey?.let { fp -> NewServerKeyDialog(fp, { newServerKey = null }) { submit(placeConfirmed = true, trust = fp) } }
 }
 
 /** A question with an action and Cancel; the action isn't marked destructive. */

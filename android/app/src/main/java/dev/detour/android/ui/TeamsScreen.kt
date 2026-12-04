@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import dev.detour.android.AppModel
 import dev.detour.android.MainTab
 import dev.detour.android.core.Core
+import dev.detour.android.core.CoreFailure
 import dev.detour.android.core.DriveSignInNeed
 import dev.detour.android.core.ErrorDetail
 import dev.detour.android.core.PendingTeam
@@ -198,15 +199,17 @@ private fun TeamDetailPage(team: TeamEntry.TeamView, active: Boolean, reload: su
     var history by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
+    var replaceKey by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val tv = current ?: team
 
-    suspend fun sync() {
+    // A call that syncs the team and gives it back.
+    suspend fun syncWith(call: suspend () -> Any?) {
         syncing = true
         error = null
         try {
-            current = TeamEntry.TeamView.from(Core.call("team_sync", mapOf("id" to tv.id)).obj())
+            current = TeamEntry.TeamView.from(call().obj())
         } catch (e: Exception) {
             error = coreErrorText(e)
         }
@@ -214,6 +217,11 @@ private fun TeamDetailPage(team: TeamEntry.TeamView, active: Boolean, reload: su
         AppModel.reload()
         reload()
     }
+
+    /** `trust`: the repository's new server key, which the person agreed to. */
+    suspend fun sync(trust: String? = null) = syncWith { Core.call("team_sync", mapOf("id" to tv.id, "trustFingerprint" to trust)) }
+
+    suspend fun replaceServerKey(fingerprint: String) = syncWith { Core.call("team_replace_server_key", mapOf("id" to tv.id, "fingerprint" to fingerprint)) }
 
     fun remove() = scope.launch {
         try {
@@ -240,10 +248,17 @@ private fun TeamDetailPage(team: TeamEntry.TeamView, active: Boolean, reload: su
                         }
                     }
                     val e = r.error
-                    if (e?.kind == "driveSignIn" && e.provider != null) {
-                        DriveSignInAgainRows(DriveSignInNeed(e.provider, e.account), last = true) { scope.launch { sync() } }
-                    } else {
-                        ButtonCell(t("Sync now"), busy = syncing, last = true) { scope.launch { sync() } }
+                    val newKey = e?.fingerprint?.takeIf { e.kind == "hostKeyUnknown" }
+                    val changedKey = e?.actual?.takeIf { e.kind == "hostKeyChanged" }
+                    when {
+                        e?.kind == "driveSignIn" && e.provider != null ->
+                            DriveSignInAgainRows(DriveSignInNeed(e.provider, e.account), last = true) { scope.launch { sync() } }
+                        newKey != null -> {
+                            ServerKeyCell(newKey)
+                            ButtonCell(t("Trust and connect"), busy = syncing, last = true) { scope.launch { sync(trust = newKey) } }
+                        }
+                        changedKey != null -> ButtonCell(t("Replace server key"), busy = syncing, last = true) { replaceKey = changedKey }
+                        else -> ButtonCell(t("Sync now"), busy = syncing, last = true) { scope.launch { sync() } }
                     }
                 }
             }
@@ -277,6 +292,9 @@ private fun TeamDetailPage(team: TeamEntry.TeamView, active: Boolean, reload: su
         BackHandler(active && history) { history = false }
         Pushed(tv.id.takeIf { history }) { id -> TeamHistoryPage(id, tv.name) { history = false } }
     }
+    replaceKey?.let { fp ->
+        Confirm(t("Replace the server key?"), fp, t("Replace key"), { replaceKey = null }) { scope.launch { replaceServerKey(fp) } }
+    }
     if (confirmRemove) {
         Confirm(
             t("Remove \"%@\" from all your devices?", tv.name),
@@ -299,16 +317,20 @@ fun JoinTeamSheet(close: () -> Unit) {
     var me by remember { mutableStateOf<MyId?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    /** The repository's server is new: its key, to trust before going on. */
+    var newServerKey by remember { mutableStateOf<String?>(null) }
+    var trusted by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         me = runCatching { Core.call("my_id").obj() }.getOrNull()?.let { MyId(it.str("detourId") ?: "", it.str("fingerprint") ?: "") }
     }
     LaunchedEffect(storage.kind) { found = null; error = null }
-    LaunchedEffect(storage.url, storage.drive.folder) { found = null }
+    LaunchedEffect(storage.url, storage.drive.folder) { found = null; trusted = null }
 
-    fun submit() {
+    fun submit(trust: String? = null) {
         if (!storage.ready || busy) return
+        if (trust != null) trusted = trust
         busy = true
         error = null
         val drive = storage.kind == StorageModel.Kind.Drive
@@ -321,10 +343,13 @@ fun JoinTeamSheet(close: () -> Unit) {
                     AppModel.reload()
                     close()
                 } else {
-                    val r = (if (drive) Core.call("team_inspect_drive", mapOf("drive" to storage.driveJson)) else Core.call("team_inspect_git", storage.git)).obj()
+                    val r = (if (drive) Core.call("team_inspect_drive", mapOf("drive" to storage.driveJson)) else Core.call("team_inspect_git", storage.git + ("trustFingerprint" to trusted))).obj()
                     val info = r["info"].obj()
                     found = Found(info.str("root") ?: "", info.str("rootFingerprint") ?: "", r.str("clone") ?: "")
                 }
+            } catch (f: CoreFailure) {
+                if (f.kind == "hostKeyUnknown" && f["fingerprint"] != null) newServerKey = f["fingerprint"]
+                else error = coreErrorText(f, folder = drive)
             } catch (e: Exception) {
                 error = coreErrorText(e, folder = drive)
             }
@@ -363,4 +388,5 @@ fun JoinTeamSheet(close: () -> Unit) {
             item { Spacer(Modifier.padding(bottom = 40.dp)) }
         }
     }
+    newServerKey?.let { fp -> NewServerKeyDialog(fp, { newServerKey = null }) { submit(trust = fp) } }
 }

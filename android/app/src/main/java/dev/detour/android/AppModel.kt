@@ -332,9 +332,9 @@ object AppModel {
         }
     }
 
-    /** Pulls what changed on other devices. */
-    suspend fun syncNow() {
-        if (sync?.enabled == true) runCatching { Core.call("sync_now") }
+    /** Pulls what changed on other devices; `trust` is the repository's new server key, agreed to. */
+    suspend fun syncNow(trust: String? = null) {
+        if (sync?.enabled == true) runCatching { Core.call("sync_now", mapOf("trustFingerprint" to trust)) }
         reload()
     }
 
