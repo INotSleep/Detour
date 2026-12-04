@@ -129,3 +129,32 @@ fn no_config_is_an_empty_preview() {
     let p = s.ssh_import_preview_from(&ssh).unwrap();
     assert!(!p.config_found && p.hosts.is_empty() && p.known_new == 0);
 }
+
+#[test]
+fn key_files_are_read_only_on_import() {
+    let ssh = temp_dir("keys").join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    // Not a key: the preview only sees that the file is there.
+    std::fs::write(ssh.join("notakey"), "text").unwrap();
+    let mut config = String::from("Host plain\n  IdentityFile ~/.ssh/notakey\nHost gone\n  IdentityFile ~/.ssh/nothing\n");
+    #[cfg(windows)]
+    config.push_str("Host share\n  IdentityFile \\\\192.0.2.1\\keys\\id\nHost device\n  IdentityFile C:\\keys\\NUL\n");
+    #[cfg(unix)]
+    {
+        let fifo = ssh.join("fifo");
+        let c = std::ffi::CString::new(fifo.display().to_string()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        config.push_str("Host share\n  IdentityFile ~/.ssh/fifo\nHost device\n  IdentityFile /dev/zero\n");
+    }
+    std::fs::write(ssh.join("config"), config).unwrap();
+    let mut s = Store::open(temp_dir("store"));
+    s.create("m").unwrap();
+    let started = std::time::Instant::now();
+    let p = s.ssh_import_preview_from(&ssh).unwrap();
+    let missing: Vec<(&str, bool)> = p.hosts.iter().map(|h| (h.host.alias.as_str(), h.key_missing)).collect();
+    assert_eq!(missing, [("plain", false), ("gone", true), ("share", true), ("device", true)]);
+    let r = s.ssh_import_from(&ssh, &["plain".into(), "share".into(), "device".into()], false).unwrap();
+    assert_eq!((r.hosts, r.keys), (3, 0));
+    assert!(s.view().unwrap().hosts.iter().all(|h| matches!(h.auth, Auth::Agent)));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "nothing waits on a share, a pipe or a device");
+}
