@@ -33,3 +33,12 @@ The app finds the folder by itself: the language appears in **Settings → Langu
 - No long dashes (— or –): the app's font draws them too narrow. Use a colon, parentheses or a plain hyphen.
 - Leave as they are: Detour, SSH, SFTP, product names, commands and their options, file names, key names (Ctrl, Shift).
 - Texts in `${...}`, `%@`, `{}` are filled in by the app: keep them, in the order your language needs.
+
+## Seeing it on the phones
+
+Debug builds of the phone apps can photograph every screen with sample data (hosts, keys with certificates in each state, a team with members and history), in any language, light or dark, so a translation or a UI change can be looked over in one go.
+
+- **iOS** (on a Mac, with Xcode): `ios/scripts/build-core.sh release`, `cd ios && xcodegen`, then `DETOUR_SHOT_SCREENS=all DETOUR_SHOT_LANG=<code> DETOUR_SHOT_APPEARANCE=light ios/scripts/screenshots.sh`. The images land in `ios/build/screenshots/`. Without a Mac, run the iOS workflow by hand: `gh workflow run ios.yml --ref <branch> -f screenshots=true -f screens=all -f language=<code> -f appearance=dark`; the images are its artifact `Detour-ios-screenshots`.
+- **Android** (with an emulator running): `android/scripts/build-core.sh release x86_64`, `cd android && ./gradlew assembleDebug`, then `DETOUR_SHOT_SCREENS=all DETOUR_SHOT_LANG=<code> DETOUR_SHOT_APPEARANCE=light android/scripts/screenshots.sh <emulator serial>`. The images land in `android/build/screenshots/`.
+
+Leaving `DETOUR_SHOT_SCREENS` empty takes the store's five screens; a list of names takes those (the names are in each script). Light or dark is `dark` when not given.
