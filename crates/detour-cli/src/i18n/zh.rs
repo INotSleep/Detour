@@ -53,6 +53,7 @@ pub const LANG: T = T {
     imported: "已导入",
     nothing_to_import: "没有可导入的内容",
     import_forward_agent: "转发 ssh-agent（~/.ssh/config 中的 ForwardAgent）",
+    import_left_out: "未导入：地址、用户或名称会被 ssh 误读",
     saved_to: "已保存到",
     file_password: "文件密码： ",
     count_hosts: "主机",

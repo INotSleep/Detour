@@ -55,6 +55,7 @@ pub struct T {
     pub nothing_to_import: &'static str,
     /// Hosts of ~/.ssh/config that come with ssh-agent forwarding on.
     pub import_forward_agent: &'static str,
+    pub import_left_out: &'static str,
     pub saved_to: &'static str,
     pub file_password: &'static str,
     pub count_hosts: &'static str,

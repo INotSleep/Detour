@@ -53,6 +53,7 @@ pub const LANG: T = T {
     imported: "Imported",
     nothing_to_import: "Nothing to import",
     import_forward_agent: "ssh-agent forwarded (ForwardAgent in ~/.ssh/config)",
+    import_left_out: "Not imported: an address, user or name ssh would misread",
     saved_to: "Saved to",
     file_password: "Password of the file: ",
     count_hosts: "hosts",

@@ -844,8 +844,9 @@ pub async fn host_rm(ctx: &Ctx, name: &str) -> Res<()> {
 
 pub async fn host_import(ctx: &Ctx, aliases: Vec<String>, known_hosts: bool) -> Res<()> {
     let preview = ctx.c.call("ssh_import_preview", json!({})).await?;
-    let fresh: Vec<String> = preview["hosts"].as_array().into_iter().flatten().filter(|h| h["exists"] == false).map(|h| s(&h["alias"])).collect();
+    let fresh: Vec<String> = preview["hosts"].as_array().into_iter().flatten().filter(|h| h["exists"] == false && h["invalid"].is_null()).map(|h| s(&h["alias"])).collect();
     let pick: Vec<String> = if aliases.is_empty() { fresh } else { aliases };
+    left_out(preview["hosts"].as_array().into_iter().flatten().filter(|h| pick.contains(&s(&h["alias"]))), "alias");
     if pick.is_empty() && !known_hosts {
         eprintln!("{}", t().nothing_to_import);
         return Ok(());
@@ -864,6 +865,14 @@ pub async fn host_import(ctx: &Ctx, aliases: Vec<String>, known_hosts: bool) -> 
     Ok(())
 }
 
+/// Says which of the hosts asked for an import leaves out: ones a vault can't hold (see `valid`).
+fn left_out<'a>(hosts: impl Iterator<Item = &'a Value>, name: &str) {
+    let out: Vec<String> = hosts.filter(|h| !h["invalid"].is_null()).map(|h| crate::conn::visible(&s(&h[name]))).collect();
+    if !out.is_empty() {
+        eprintln!("{}: {}", t().import_left_out, out.join(", "));
+    }
+}
+
 /// Hosts of another SSH client (`hosts import --from putty`): all new ones, or those named.
 pub async fn host_import_foreign(ctx: &Ctx, from: &str, file: Option<std::path::PathBuf>, names: Vec<String>) -> Res<()> {
     let path = file.map(|f| std::path::absolute(&f).unwrap_or(f).display().to_string());
@@ -876,13 +885,14 @@ pub async fn host_import_foreign(ctx: &Ctx, from: &str, file: Option<std::path::
     let found = ctx.c.call("foreign_preview", json!({ "client": client, "path": path })).await?;
     let hosts: Vec<&Value> = found["hosts"].as_array().into_iter().flatten().collect();
     let pick: Vec<String> = if names.is_empty() {
-        hosts.iter().filter(|h| h["exists"] == false).map(|h| s(&h["key"])).collect()
+        hosts.iter().filter(|h| h["exists"] == false && h["invalid"].is_null()).map(|h| s(&h["key"])).collect()
     } else {
         names
             .iter()
             .map(|n| hosts.iter().find(|h| s(&h["label"]) == *n || s(&h["key"]) == *n).map(|h| s(&h["key"])).ok_or_else(|| Fail(format!("{}: {n}", t().unknown_host))))
             .collect::<Res<_>>()?
     };
+    left_out(hosts.iter().copied().filter(|h| pick.contains(&s(&h["key"]))), "label");
     if pick.is_empty() {
         eprintln!("{}", t().nothing_to_import);
         return Ok(());
