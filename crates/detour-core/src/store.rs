@@ -745,6 +745,7 @@ impl Store {
     }
 
     pub fn team_put(&mut self, id: &str, update: VaultUpdate) -> Result<TeamView> {
+        check_team_update(&self.team(id)?.data(), &update)?;
         // Agent forwarding is this person's choice, kept here; the team never sees it.
         let forward: Vec<(String, bool)> = update.hosts.iter().map(|h| (format!("{id}/{}", h.id), h.forward_agent)).collect();
         self.team_mut(id)?.put(update)?;
@@ -1053,6 +1054,9 @@ impl Store {
         }
         seen.push(host_id.to_string());
         let (host, key, prefs) = self.login_in(vault, host_id)?;
+        if vault != PERSONAL {
+            check_team_login(&host)?;
+        }
         let v = &self.unlocked()?.vault;
         let pin_key = format!("{vault}/{host_id}");
         // Its address's pinned key; else, for a host pointed elsewhere since it was connected,
@@ -1784,23 +1788,54 @@ fn repo_keys(v: &VaultData) -> Vec<String> {
 /// What an edit adds or changes in hosts, proxies and groups must be valid (see `valid`).
 /// What it leaves as it was stays even if it isn't, so a vault saved before the rules still saves.
 fn check_update(v: &VaultData, update: &VaultUpdate) -> Result<()> {
-    for h in &update.hosts {
-        let same = v.hosts.iter().any(|o| o.id == h.id && o.group == h.group && o.label == h.label && o.address == h.address && o.user == h.user && o.proxy == h.proxy);
-        if !same {
-            crate::valid::host(h)?;
-        }
+    check_changes(
+        update,
+        |h| v.hosts.iter().any(|o| o.id == h.id && o.group == h.group && o.label == h.label && o.address == h.address && o.user == h.user && o.proxy == h.proxy),
+        |p| v.proxies.iter().any(|o| o.id == p.id && o.name == p.name && o.kind == p.kind),
+        |g| v.groups.iter().any(|o| o.id == g.id && o.name == g.name),
+    )
+}
+
+/// The same for a team: what this person's edit adds or changes is held to the rules, so this
+/// client writes nothing into a team that another member's ssh config or command would misread.
+fn check_team_update(t: &VaultView, update: &VaultUpdate) -> Result<()> {
+    check_changes(
+        update,
+        |h| t.hosts.iter().any(|o| o.id == h.id && o.group == h.group && o.label == h.label && o.address == h.address && o.user == h.user && o.proxy == h.proxy),
+        |p| t.proxies.iter().any(|o| o.id == p.id && o.name == p.name && o.kind == p.kind),
+        |g| t.groups.iter().any(|o| o.id == g.id && o.name == g.name),
+    )
+}
+
+fn check_changes(update: &VaultUpdate, same_host: impl Fn(&HostView) -> bool, same_proxy: impl Fn(&ProxyView) -> bool, same_group: impl Fn(&Group) -> bool) -> Result<()> {
+    for h in update.hosts.iter().filter(|h| !same_host(h)) {
+        crate::valid::host(h)?;
     }
-    for p in update.proxies.iter().flatten() {
-        if !v.proxies.iter().any(|o| o.id == p.id && o.name == p.name && o.kind == p.kind) {
-            crate::valid::proxy(p)?;
-        }
+    for p in update.proxies.iter().flatten().filter(|p| !same_proxy(p)) {
+        crate::valid::proxy(p)?;
     }
-    for g in update.groups.iter().flatten() {
-        if !v.groups.iter().any(|o| o.id == g.id && o.name == g.name) && !crate::valid::name(&g.name) {
+    for g in update.groups.iter().flatten().filter(|g| !same_group(g)) {
+        if !crate::valid::name(&g.name) {
             return Err(Error::InvalidField { field: "group".into() });
         }
     }
     Ok(())
+}
+
+/// A team host's address and user name, and those of its own proxy, as a connection to it
+/// takes them: another member wrote them, and what `valid` doesn't allow is not used. A label
+/// or group name doesn't stop a connection.
+fn check_team_login(host: &Host) -> Result<()> {
+    let field = |ok: bool, name: &str| if ok { Ok(()) } else { Err(Error::InvalidField { field: name.into() }) };
+    field(crate::valid::address(host.address.trim()), "address")?;
+    field(crate::valid::user(host.user.trim()), "user")?;
+    match &host.proxy {
+        Some(Proxy::Socks5 { address, user, .. } | Proxy::Http { address, user, .. }) => {
+            field(crate::valid::address(address.trim()), "proxyAddress")?;
+            field(crate::valid::user(user.trim()), "proxyUser")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `address:port` as server keys are pinned by (see `normalize_address`).
@@ -1921,6 +1956,32 @@ mod tests {
 
     fn update(hosts: Vec<HostView>, keys: Vec<KeyView>) -> VaultUpdate {
         VaultUpdate { hosts, keys, snippets: vec![], tunnels: vec![], proxies: None, groups: None }
+    }
+
+    #[test]
+    fn team_values_ssh_would_misread_are_not_written_or_connected_to() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        let team = s.create_team(&dir.join("team").display().to_string(), "Acme", "Me", &Store::new_recovery_key()).unwrap().id;
+        let mut bad = host("h1", Auth::Agent);
+        bad.address = "-oProxyCommand=x".into();
+        assert!(matches!(s.team_put(&team, update(vec![bad.clone()], vec![])), Err(Error::InvalidField { ref field }) if field == "address"));
+        assert!(s.team_view(&team).unwrap().data.hosts.is_empty());
+
+        // One another member's client wrote stays in the team, and an edit of something else
+        // still saves; it is just not connected to.
+        s.team_mut(&team).unwrap().put(update(vec![bad], vec![])).unwrap();
+        let mut hosts = s.team_view(&team).unwrap().data.hosts;
+        hosts.push(host("h2", Auth::Agent));
+        s.team_put(&team, update(hosts, vec![])).unwrap();
+        assert!(matches!(s.connect_request_in(&team, "h1", None, None), Err(Error::InvalidField { ref field }) if field == "address"));
+        assert!(s.connect_request_in(&team, "h2", None, None).is_ok());
+        // Nor gone through on the way to another.
+        let mut hosts = s.team_view(&team).unwrap().data.hosts;
+        hosts.iter_mut().find(|h| h.id == "h2").unwrap().proxy = Some(Proxy::Jump { host_id: "h1".into() });
+        s.team_put(&team, update(hosts, vec![])).unwrap();
+        assert!(matches!(s.connect_request_in(&team, "h2", None, None), Err(Error::InvalidField { .. })));
     }
 
     #[test]
