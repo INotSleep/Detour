@@ -21,7 +21,7 @@ serde_json.workspace = true
 rpassword = "7.5.4"
 crossterm = "0.29.0"
 sys-locale = "0.3.2"
-rmcp = { version = "3.8.0", features = ["server", "transport-io", "macros"] }
+rmcp = { version = "3.12.1", features = ["server", "transport-io", "macros"] }
 schemars = "1"
 vt100 = "0.18"
 base64 = "0.22"
