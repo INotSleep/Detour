@@ -99,7 +99,7 @@ private struct TeamRow: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(team.name).font(.body.weight(.medium))
             if team.joined {
-                Text("\(team.members.count) members · \(team.data.hosts.count) hosts").font(.footnote).foregroundStyle(.secondary)
+                Text("\(team.people) members · \(team.data.hosts.count) hosts").font(.footnote).foregroundStyle(.secondary)
             } else {
                 Text("Waiting for an admin to add your Detour ID").font(.footnote).foregroundStyle(.orange)
             }
@@ -148,10 +148,11 @@ struct TeamDetailView: View {
                 Section { Text("Waiting for an admin to add your Detour ID").foregroundStyle(.orange) }
             }
             Section("Members") {
-                ForEach(t.members, id: \.id) { m in
+                // The recovery key last, named in this person's language.
+                ForEach(t.members.filter { !$0.isRecovery } + t.members.filter(\.isRecovery), id: \.id) { m in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(m.isYou ? String(localized: "\(m.name) (you)") : m.name)
+                            Text(m.isRecovery ? String(localized: "Recovery key") : m.isYou ? String(localized: "\(m.name) (you)") : m.name)
                             Text(m.fingerprint).font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer()

@@ -93,6 +93,9 @@ struct TeamEntry: Decodable {
         let layout: Layout?
         /// Who has which access to the records this person can see.
         let access: [Access]?
+
+        /// Its members, without the recovery key.
+        var people: Int { members.filter { !$0.isRecovery }.count }
     }
 
     struct Access: Decodable {
@@ -108,6 +111,10 @@ struct TeamEntry: Decodable {
         let role: String
         let fingerprint: String
         let isYou: Bool
+        /// The team's recovery key, kept as a member (an owner) of its own.
+        let recovery: Bool?
+
+        var isRecovery: Bool { recovery == true }
     }
 
     /// Where the team is kept, how syncing it goes, and why reaching it failed.

@@ -190,6 +190,15 @@ enum HistoryText {
             }
         }
         if coll == "tunnel", field == "viaHostId", let id = v as? String { return hosts[id] ?? "?" }
+        // A host's login by the words its editor uses, not the stored type.
+        if field == "auth", let o = v as? [String: Any] {
+            switch o["type"] as? String {
+            case "password": return String(localized: "Password")
+            case "key": return String(localized: "Key")
+            case "agent": return "ssh-agent"
+            default: break
+            }
+        }
         if coll == "key", field == "algorithm", let a = v as? String {
             switch a {
             case "ed25519": return "Ed25519"
