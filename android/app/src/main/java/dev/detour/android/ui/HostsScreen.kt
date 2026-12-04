@@ -134,6 +134,18 @@ fun HostsScreen() {
     val canArrange = vault != null && (mine || vault.canManage)
     // The bar's button is drawn by the pinned title bar: it reads the current state, not the one it was made with.
     val arrangeNow by androidx.compose.runtime.rememberUpdatedState(canArrange)
+    // Screenshots (debug builds): a host's editor or versions, once its vault is shown.
+    if (dev.detour.android.Shots.screen != null) LaunchedEffect(vault?.id) {
+        val v = vault ?: return@LaunchedEffect
+        fun named(label: String) = v.hosts.firstOrNull { it.label == label }
+        when (dev.detour.android.Shots.screen) {
+            "host-new" -> if (!v.team) editing = ""
+            "host-edit" -> named("web-1")?.let { editing = it.id }
+            "host-cert" -> named("db-primary")?.let { editing = it.id }
+            "host-route" -> named("web-2")?.let { editing = it.id }
+            "team-record" -> if (v.team) named("api-1")?.let { historyOf = it }
+        }
+    }
     val q = query.trim().lowercase()
     val hosts = vault?.hosts?.let { all -> if (q.isEmpty()) all else all.filter { "${it.label} ${it.address} ${it.login} ${it.group}".lowercase().contains(q) } } ?: emptyList()
     val groups: List<ListedGroup> = when {

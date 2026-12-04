@@ -114,6 +114,8 @@ fun MainScreen() {
     val slide = remember { Animatable(0f) }
     var dir by remember { mutableStateOf(1f) }
 
+    if (dev.detour.android.Shots.screen != null) LaunchedEffect(Unit) { dev.detour.android.Shots.drive() }
+
     LaunchedEffect(AppModel.tab) {
         val new = AppModel.tab
         if (new == shown) {

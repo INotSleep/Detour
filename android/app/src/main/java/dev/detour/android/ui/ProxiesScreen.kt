@@ -74,7 +74,7 @@ fun ProxiesScreen() {
     var groups by remember { mutableStateOf<List<ProxyGroup>?>(null) }
     val checks = remember { mutableStateMapOf<String, String>() }
     val checking = remember { mutableStateMapOf<String, Boolean>() }
-    var adding by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(dev.detour.android.Shots.at("proxy-add")) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()

@@ -46,7 +46,16 @@ private enum class SettingsPage { AppTheme, TerminalTheme, Keyboard, Sync }
 /** Settings: the app's and the terminal's look, the keyboard, sync, the fingerprint and locking. */
 @Composable
 fun SettingsScreen() {
-    var page by remember { mutableStateOf<SettingsPage?>(null) }
+    var page by remember {
+        mutableStateOf(
+            when (dev.detour.android.Shots.screen) {
+                "settings-theme" -> SettingsPage.AppTheme
+                "settings-keyboard" -> SettingsPage.Keyboard
+                "sync", "sync-setup", "sync-connect" -> SettingsPage.Sync
+                else -> null
+            }
+        )
+    }
     var biometry by remember { mutableStateOf(Biometry.isSaved) }
     var askPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }

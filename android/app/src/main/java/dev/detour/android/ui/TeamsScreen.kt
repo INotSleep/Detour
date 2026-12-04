@@ -120,6 +120,10 @@ fun TeamsScreen() {
     }
 
     LaunchedEffect(active, AppModel.teamsVersion) { if (active) load() }
+    // Screenshots (debug builds): the team, once listed.
+    if (dev.detour.android.Shots.at("team", "team-history", "team-rollback")) LaunchedEffect(teams) {
+        teams.firstNotNullOfOrNull { it.view }?.let { opened = it.id }
+    }
 
     Box(Modifier.fillMaxSize()) {
         PullToRefreshBox(refreshing, { scope.launch { refreshing = true; AppModel.syncNow(); load(); refreshing = false } }, Modifier.fillMaxSize()) {
@@ -198,7 +202,7 @@ private fun roleName(role: String) = when (role) {
 @Composable
 private fun TeamDetailPage(team: TeamEntry.TeamView, active: Boolean, reload: suspend () -> Unit, close: () -> Unit) {
     var current by remember { mutableStateOf<TeamEntry.TeamView?>(null) }
-    var history by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(dev.detour.android.Shots.at("team-history", "team-rollback")) }
     var syncing by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }

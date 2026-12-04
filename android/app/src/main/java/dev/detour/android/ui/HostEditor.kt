@@ -65,6 +65,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
 
     val portNumber = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
     val ready = loaded && address.isNotBlank() && user.isNotBlank() && portNumber != null && (auth != "key" || keyId.isNotEmpty())
@@ -154,7 +155,14 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
             left = { BarButton(t("Cancel"), onClick = close) },
             right = { if (busy) CircularProgressIndicator(color = colors.accent) else BarButton(t("Save"), bold = true, enabled = ready) { save() } },
         )
-        LazyColumn(Modifier.fillMaxSize().imePadding()) {
+        // Screenshots (debug builds): the certificate's rows, below the keys.
+        if (dev.detour.android.Shots.at("host-edit", "host-cert")) LaunchedEffect(loaded) {
+            if (!loaded) return@LaunchedEffect
+            // Once the sheet is up: scrolled while it rises, the list starts over at the top.
+            kotlinx.coroutines.delay(1500)
+            list.animateScrollToItem(list.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
+        }
+        LazyColumn(Modifier.fillMaxSize().imePadding(), state = list) {
             section {
                 FieldCell(address, { address = it }, t("Address"), plain = true, modifier = Modifier.focusRequester(focus))
                 FieldCell(user, { user = it }, t("User"), plain = true)
@@ -199,7 +207,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
                 FieldCell(group, { group = it }, t("Group"), last = true, ime = androidx.compose.ui.text.input.ImeAction.Done, onDone = { save() })
             }
             section(key = "route") {
-                PickCell(t("Proxy"), route, routes, last = true) { route = it }
+                PickCell(t("Proxy"), route, routes, last = true, openAtFirst = dev.detour.android.Shots.at("host-route")) { route = it }
             }
             error?.let { e -> item { Text(e, color = colors.red, fontSize = 13.sp, modifier = Modifier.padding(32.dp, 8.dp)) } }
         }

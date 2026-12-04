@@ -106,6 +106,21 @@ fun KeysScreen() {
     // Again after every reload of the hosts: a sync may have brought keys, or hosts that use them.
     LaunchedEffect(AppModel.sections) { load() }
 
+    // Screenshots (debug builds): a key, or a sheet, once the keys are there.
+    if (dev.detour.android.Shots.screen != null) LaunchedEffect(vault != null) {
+        val v = vault ?: return@LaunchedEffect
+        fun named(name: String) = v.keys.firstOrNull { it.name == name }?.id
+        when (dev.detour.android.Shots.screen) {
+            "key" -> open = named("ci-deploy")
+            "key-soon" -> open = named("oncall")
+            "key-future" -> open = named("release")
+            "key-expired" -> open = named("contractor")
+            "key-addcert" -> open = named("deploy")
+            "key-import" -> importing = true
+            "key-new" -> making = true
+        }
+    }
+
     val key = open?.let { id -> vault?.keys?.firstOrNull { it.id == id } }
 
     Box(Modifier.fillMaxSize()) {
@@ -186,7 +201,7 @@ fun KeysScreen() {
 private fun KeyDetail(key: SshKey, users: List<String>, back: String, close: () -> Unit, changed: suspend () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRemoveCertificate by remember { mutableStateOf(false) }
-    var addingCertificate by remember { mutableStateOf(false) }
+    var addingCertificate by remember { mutableStateOf(dev.detour.android.Shots.at("key-addcert")) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()

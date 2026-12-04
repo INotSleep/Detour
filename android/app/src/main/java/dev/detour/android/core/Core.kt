@@ -65,13 +65,19 @@ fun Map<String, Any?>.bool(key: String): Boolean? = this[key] as? Boolean
  * terminal output, a session's end) reaches whoever listens here, on the main thread.
  */
 object Core {
-    private lateinit var core: DetourCore
+    private var dataDir: String? = null
+    /** Made at the first call: screenshots (debug builds) choose a folder of their own before it. */
+    private val core: DetourCore by lazy { DetourCore(dataDir!!, listener) }
     private val listener = Listener()
     private val next = AtomicLong(1)
 
     fun start(context: Context) {
-        if (::core.isInitialized) return
-        core = DetourCore(File(context.filesDir, "Detour").path, listener)
+        if (dataDir == null) dataDir = File(context.filesDir, "Detour").path
+    }
+
+    /** The core's folder in place of the app's own, set before the first call. */
+    fun useFolder(path: String) {
+        dataDir = path
     }
 
     /** Calls the core; the result is its JSON as maps and lists. Null values are left out. */
