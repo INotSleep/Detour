@@ -54,6 +54,8 @@ const de: typeof en = {
     discard: "Verwerfen",
     lastConnected: "Zuletzt verbunden",
     copySsh: "ssh kopieren",
+    certificate: "Zertifikat",
+    certNotForUser: (user: string) => `Gilt nicht für Benutzer ${user}`,
   },
   details: {
     via: "Über",

@@ -245,9 +245,29 @@ export interface SshKey {
   passphraseSaved: boolean;
   /** Unix ms */
   createdAt: number;
+  /** The key's OpenSSH user certificate, when it has one. */
+  certificate?: KeyCertificate;
   /** Team only: your access. */
   access?: Level;
 }
+
+/** What an OpenSSH user certificate (`ssh-keygen -s`) says. */
+export interface KeyCertificate {
+  /** The `-cert.pub` line. */
+  line: string;
+  keyId: string;
+  /** The users it lets the key log in as; empty for any. */
+  principals: string[];
+  /** Unix ms; 0 for always. */
+  validAfter: number;
+  /** Unix ms; null for forever. */
+  validBefore?: number | null;
+  /** SHA-256 fingerprint of the CA's key. */
+  caFingerprint: string;
+  state: CertState;
+}
+
+export type CertState = "valid" | "expiresSoon" | "notYetValid" | "expired";
 
 export interface Snippet {
   id: string;

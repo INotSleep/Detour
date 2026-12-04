@@ -108,8 +108,9 @@ pub fn with_jumps(hosts: &[HostView], all: &[HostView]) -> Vec<HostView> {
 }
 
 /// The hosts as `~/.ssh/config` entries. A key file is where `key_paths` says (by key id),
-/// otherwise `~/.ssh/<key name>`. Passwords can't go into an ssh config.
-pub fn ssh_config(hosts: &[HostView], all: &[HostView], keys: &[KeyView], proxies: &[ProxyView], key_paths: &HashMap<String, String>) -> String {
+/// otherwise `~/.ssh/<key name>`; a key's certificate where `cert_paths` says, otherwise next to
+/// it (`<key file>-cert.pub`). Passwords can't go into an ssh config.
+pub fn ssh_config(hosts: &[HostView], all: &[HostView], keys: &[KeyView], proxies: &[ProxyView], key_paths: &HashMap<String, String>, cert_paths: &HashMap<String, String>) -> String {
     let mut list = with_jumps(hosts, all);
     // Hosts without a group first, then group by group, so a group's comment heads only its hosts.
     list.sort_by(|a, b| match (a.group.is_empty(), b.group.is_empty()) {
@@ -157,6 +158,10 @@ pub fn ssh_config(hosts: &[HostView], all: &[HostView], keys: &[KeyView], proxie
         {
             let path = key_paths.get(&k.id).cloned().unwrap_or_else(|| format!("~/.ssh/{}", key_file_name(&k.name)));
             lines.push(format!("  IdentityFile {}", arg(&path)));
+            if k.certificate.is_some() {
+                let cert = cert_paths.get(&k.id).cloned().unwrap_or_else(|| format!("{path}-cert.pub"));
+                lines.push(format!("  CertificateFile {}", arg(&cert)));
+            }
             lines.push("  IdentitiesOnly yes".into());
         }
         let saved = h.proxy_id.as_ref().and_then(|id| proxies.iter().find(|p| &p.id == id));
@@ -255,12 +260,29 @@ mod tests {
         d.port = 2222;
         let w = host("www", "web", "", Auth::Password, Some(Proxy::Http { address: "proxy".into(), port: 3128, user: "me".into() }));
         let all = vec![b.clone(), d.clone(), w.clone()];
-        let text = ssh_config(&[d.clone(), w], &all, &[key], &[], &HashMap::new());
+        let text = ssh_config(&[d.clone(), w], &all, &[key], &[], &HashMap::new(), &HashMap::new());
         assert_eq!(
             text,
             "Host web\n  HostName 10.0.0.3\n  User u\n  ProxyCommand nc -X connect -x proxy:3128 -P me %h %p\n\n# Data\nHost db-internal\n  HostName 10.0.0.2\n  User u\n  Port 2222\n  IdentityFile ~/.ssh/Work-key\n  IdentitiesOnly yes\n  ProxyJump bastion\n  ForwardAgent yes\n\n# Edge\nHost bastion\n  HostName 10.0.0.1\n  User u\n"
         );
         assert_eq!(ssh_command(&d, &all).unwrap(), "ssh -A -J u@10.0.0.1 -p 2222 -- u@10.0.0.2");
+    }
+
+    #[test]
+    fn a_keys_certificate_goes_next_to_it() {
+        let cert = serde_json::json!({ "line": "ssh-ed25519-cert-v01@openssh.com AAAA", "keyId": "ci", "validAfter": 0, "caFingerprint": "SHA256:x", "state": "valid" });
+        let key: KeyView = serde_json::from_value(serde_json::json!({ "id": "k", "name": "deploy", "algorithm": "ed25519", "fingerprint": "", "publicKey": "", "hasPassphrase": false, "createdAt": 0, "certificate": cert })).unwrap();
+        let a = host("a", "a", "", Auth::Key { key_id: "k".into() }, None);
+        let (a, key) = (std::slice::from_ref(&a), std::slice::from_ref(&key));
+        let text = ssh_config(a, a, key, &[], &HashMap::new(), &HashMap::new());
+        assert!(text.contains("  IdentityFile ~/.ssh/deploy
+  CertificateFile ~/.ssh/deploy-cert.pub
+  IdentitiesOnly yes"), "{text}");
+        let saved = |p: &str| HashMap::from([("k".to_string(), p.to_string())]);
+        let text = ssh_config(a, a, key, &[], &saved("/keys/deploy-2"), &saved("/keys/deploy-2-cert.pub-2"));
+        assert!(text.contains("  IdentityFile /keys/deploy-2
+  CertificateFile /keys/deploy-2-cert.pub-2
+"), "{text}");
     }
 
     #[test]
@@ -272,7 +294,7 @@ mod tests {
         a.proxy_id = Some("office".into());
         let mut b = host("bb", "b", "", Auth::Agent, None);
         b.proxy_id = Some("vpn".into());
-        let text = ssh_config(&[a.clone(), b.clone()], &[a, b], &[], &[socks, wg], &HashMap::new());
+        let text = ssh_config(&[a.clone(), b.clone()], &[a, b], &[], &[socks, wg], &HashMap::new(), &HashMap::new());
         assert!(text.contains("Host a\n  HostName 10.0.0.1\n  User u\n  ProxyCommand nc -X 5 -x 10.9.9.9:1080 %h %p"), "{text}");
         assert!(text.contains("Host b\n  HostName 10.0.0.2\n  User u\n  # Detour reaches it through WireGuard proxy \"vpn\""), "{text}");
     }
@@ -287,11 +309,11 @@ mod tests {
         let mut d = host("dddd", "via", "", Auth::Agent, Some(Proxy::Jump { host_id: "ccc".into() }));
         d.user = "deploy".into();
         let all = vec![a.clone(), b.clone(), c.clone(), d.clone()];
-        let text = ssh_config(&[a.clone(), b.clone(), c.clone(), d.clone()], &all, &[], &[], &HashMap::new());
+        let text = ssh_config(&[a.clone(), b.clone(), c.clone(), d.clone()], &all, &[], &[], &HashMap::new(), &HashMap::new());
         // Every line is a comment or one of the keywords written here: nothing else got in.
         for line in text.lines() {
             let line = line.trim();
-            assert!(line.is_empty() || line.starts_with('#') || ["Host ", "HostName ", "User ", "Port ", "ProxyJump ", "ProxyCommand ", "IdentityFile ", "IdentitiesOnly ", "ForwardAgent "].iter().any(|k| line.starts_with(k)), "{line:?}");
+            assert!(line.is_empty() || line.starts_with('#') || ["Host ", "HostName ", "User ", "Port ", "ProxyJump ", "ProxyCommand ", "IdentityFile ", "CertificateFile ", "IdentitiesOnly ", "ForwardAgent "].iter().any(|k| line.starts_with(k)), "{line:?}");
         }
         assert!(!text.contains("Match") || text.lines().all(|l| !l.trim_start().starts_with("Match")), "{text}");
         assert!(!text.contains("touch x"), "{text}");
@@ -303,7 +325,7 @@ mod tests {
 
         let mut e = host("e", "e", "", Auth::Agent, Some(Proxy::Http { address: "fe80::1%eth0".into(), port: 3128, user: r"CORP\me".into() }));
         e.user = r"CORP\me".into();
-        let text = ssh_config(&[e.clone()], &[e.clone()], &[], &[], &HashMap::new());
+        let text = ssh_config(&[e.clone()], &[e.clone()], &[], &[], &HashMap::new(), &HashMap::new());
         assert!(text.contains(r"ProxyCommand nc -X connect -x fe80::1%%eth0:3128 -P 'CORP\me' %h %p"), "{text}");
         assert_eq!(ssh_command(&e, &[e.clone()]).unwrap(), r"ssh -- 'CORP\me@10.0.0.1'");
     }

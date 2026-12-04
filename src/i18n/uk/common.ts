@@ -52,6 +52,8 @@ const uk: typeof en = {
     notFound: (what: string) => `Не знайдено: ${what}`,
     passphraseRequired: "Ключ захищено паролем",
     wrongPassphrase: "Неправильний пароль ключа",
+    invalidCertificate: "Це не користувацький сертифікат OpenSSH",
+    certificateMismatch: "Цей сертифікат від іншого ключа",
     wrongPassword: "Неправильний пароль",
     keyRejected: "Сервер не прийняв ключ",
     hostKeyUnknown: "Невідомий ключ хоста",

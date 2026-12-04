@@ -68,7 +68,7 @@ fn git_remote(url: String, auth: Auth, token: Option<String>, github: Option<boo
 /// Methods that only read: everything else may change what clients show.
 pub(crate) const READ_ONLY: &[&str] = &[
     "hello", "core_info", "vault_status", "vault_get", "ssh_import_preview", "sync_status", "teams_pending", "sync_recovery_key", "sync_add_device",
-    "host_password", "key_export", "my_id", "id_inspect", "recovery_key_new", "teams_list", "team_inspect", "team_inspect_git", "team_log", "team_history", "team_deleted", "team_rollback_plan",
+    "host_password", "host_certificate", "key_export", "my_id", "id_inspect", "recovery_key_new", "teams_list", "team_inspect", "team_inspect_git", "team_log", "team_history", "team_deleted", "team_rollback_plan",
     "github_user", "github_start", "github_repo_access", "drive_accounts", "drive_sign_in", "drive_sign_in_resume", "drive_browse", "drive_link", "team_inspect_drive", "session_input", "session_resize", "session_check", "session_attach", "session_detach", "sessions_list", "session_runs",
     "files_open", "files_list", "files_resolve", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
     "settings_set", "activity", "log_write", "log_tail", "quit", "group_prefs", "trust_request", "trust_answer", "trust_with_password", "hosts_export",
@@ -544,6 +544,10 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             let a = args!(method, p, { vault_id: String, host_id: String, own: bool });
             ok(s!().host_password_in(&a.vault_id, &a.host_id, a.own))
         }
+        "host_certificate" => {
+            let a = args!(method, p, { vault_id: String, host_id: String });
+            ok(s!().host_certificate_in(&a.vault_id, &a.host_id))
+        }
         "host_forget_key" => {
             let a = args!(method, p, { vault_id: String, host_id: String });
             ok(s!().forget_host_key_in(&a.vault_id, &a.host_id))
@@ -554,8 +558,14 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             ok(pushed(core, &a.vault_id, r))
         }
         "key_import" => {
-            let a = args!(method, p, { vault_id: String, name: String, text: String, passphrase: Option<String>, remember: bool });
-            let r = s!().import_key_in(&a.vault_id, &a.name, &a.text, a.passphrase.as_deref(), a.remember);
+            let a = args!(method, p, { vault_id: String, name: String, text: String, passphrase: Option<String>, remember: bool, certificate: Option<String> });
+            let r = s!().import_key_in(&a.vault_id, &a.name, &a.text, a.passphrase.as_deref(), a.remember, a.certificate.as_deref());
+            ok(pushed(core, &a.vault_id, r))
+        }
+        // `None` removes it.
+        "key_set_certificate" => {
+            let a = args!(method, p, { vault_id: String, key_id: String, certificate: Option<String> });
+            let r = s!().set_key_certificate_in(&a.vault_id, &a.key_id, a.certificate.as_deref());
             ok(pushed(core, &a.vault_id, r))
         }
         "key_export" => {
@@ -834,16 +844,24 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
                 None => hosts.clone(),
             };
             let mut paths = std::collections::HashMap::new();
+            let mut cert_paths = std::collections::HashMap::new();
             if let Some(dir) = &a.key_dir {
                 for k in detour_core::export::keys_of(&detour_core::export::with_jumps(&picked, &hosts), &keys) {
                     let vault = if a.vault_id != PERSONAL && s.team_view(&a.vault_id).is_ok_and(|t| t.data.keys.iter().any(|x| x.id == k.id)) { a.vault_id.as_str() } else { PERSONAL };
                     let text = s.export_key_in(vault, &k.id, None).map_err(err)?;
                     let path = detour_core::keys::save_file(std::path::Path::new(dir), &detour_core::export::key_file_name(&k.name), &text).map_err(err)?;
+                    // Its certificate next to it, where ssh looks for it.
+                    if let Some(cert) = &k.certificate {
+                        let name = format!("{}-cert.pub", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                        let cert_path = detour_core::keys::save_file(std::path::Path::new(dir), &name, &format!("{}
+", cert.line)).map_err(err)?;
+                        cert_paths.insert(k.id.clone(), cert_path.display().to_string());
+                    }
                     paths.insert(k.id.clone(), path.display().to_string());
                 }
             }
-            let config = detour_core::export::ssh_config(&picked, &hosts, &keys, &proxies, &paths);
-            Ok(json!({ "config": config, "keyFiles": paths.values().collect::<Vec<_>>() }))
+            let config = detour_core::export::ssh_config(&picked, &hosts, &keys, &proxies, &paths, &cert_paths);
+            Ok(json!({ "config": config, "keyFiles": paths.values().chain(cert_paths.values()).collect::<Vec<_>>() }))
         }
 
         /* ---------- tunnels ---------- */

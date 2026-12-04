@@ -294,6 +294,7 @@ const uk: typeof en = {
       algorithm: "Тип",
       fingerprint: "Відбиток",
       privateKey: "Приватний ключ",
+      certificate: "Сертифікат",
     },
   },
 };

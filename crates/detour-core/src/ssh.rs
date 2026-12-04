@@ -11,6 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use russh::client;
+use russh::keys::agent::AgentIdentity;
 use russh::keys::ssh_key::HashAlg;
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
@@ -295,7 +296,9 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
         Ok(key) => {
             if let (Some(fwd), Some(key)) = (&forwarded, key) {
                 let name = req.key.as_ref().map(|k| k.name.clone()).unwrap_or_default();
-                fwd.lock().unwrap().own = Some((key, name));
+                let mut fwd = fwd.lock().unwrap();
+                fwd.own = Some((key, name));
+                fwd.own_cert = req.key.as_ref().and_then(keys::certificate);
             }
         }
         Err(e) => {
@@ -546,6 +549,14 @@ async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest
             };
             let key = Arc::new(key);
             let hash = session.best_supported_rsa_hash().await.map_err(connect_error)?.flatten();
+            // A key's certificate first, while it is valid: a server that trusts its CA may not
+            // take the key alone. Then the key, as without one.
+            if let Some(cert) = keys::certificate(entry).filter(|c| keys::cert_usable(c, now_ms())) {
+                let res = session.authenticate_certificate_with(&host.user, cert, hash, &mut KeySigner(key.clone())).await.map_err(connect_error)?;
+                if res.success() {
+                    return Ok(Some(key));
+                }
+            }
             let res = session.authenticate_publickey(&host.user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await.map_err(connect_error)?;
             if !res.success() {
                 return Err(Error::AuthFailed { secret: None });
@@ -559,6 +570,10 @@ async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest
 
 async fn authenticate_with_agent(session: &mut client::Handle<Client>, user: &str) -> Result<()> {
     let mut agent = agent::system().await?;
+    authenticate_with(session, user, &mut agent).await
+}
+
+async fn authenticate_with(session: &mut client::Handle<Client>, user: &str, agent: &mut agent::SystemAgent) -> Result<()> {
     // With no ssh-agent service on Windows, Pageant is asked; when it isn't running either,
     // the answer is an empty stream.
     let identities = agent.request_identities().await.map_err(|e| match e {
@@ -566,15 +581,171 @@ async fn authenticate_with_agent(session: &mut client::Handle<Client>, user: &st
         e => connect_error(e),
     })?;
     let hash = session.best_supported_rsa_hash().await.map_err(connect_error)?.flatten();
-    for id in identities {
-        let key = match id {
-            russh::keys::agent::AgentIdentity::PublicKey { key, .. } => key,
-            russh::keys::agent::AgentIdentity::Certificate { .. } => continue,
-        };
-        let res = session.authenticate_publickey_with(user, key, hash, &mut agent).await.map_err(connect_error)?;
+    // Certificates the agent holds first, those valid now: a server that trusts their CA may not
+    // take their keys alone. Then the keys, as before.
+    let now = now_ms();
+    let (certs, plain): (Vec<_>, Vec<_>) = identities.into_iter().partition(|id| matches!(id, AgentIdentity::Certificate { .. }));
+    for id in certs {
+        let AgentIdentity::Certificate { certificate, .. } = id else { continue };
+        if !keys::cert_usable(&certificate, now) {
+            continue;
+        }
+        let res = session.authenticate_certificate_with(user, certificate, hash, agent).await.map_err(connect_error)?;
+        if res.success() {
+            return Ok(());
+        }
+    }
+    for id in plain {
+        let AgentIdentity::PublicKey { key, .. } = id else { continue };
+        let res = session.authenticate_publickey_with(user, key, hash, agent).await.map_err(connect_error)?;
         if res.success() {
             return Ok(());
         }
     }
     Err(Error::AuthFailed { secret: None })
+}
+
+/// Signs a login with a key of the vault, for logins that send something else than the key
+/// itself (its certificate).
+struct KeySigner(Arc<PrivateKey>);
+
+impl russh::Signer for KeySigner {
+    type Error = russh::AgentAuthError;
+
+    async fn auth_sign(&mut self, _: &AgentIdentity, hash_alg: Option<HashAlg>, mut to_sign: Vec<u8>) -> std::result::Result<Vec<u8>, Self::Error> {
+        use russh::keys::ssh_encoding::Encode;
+        let sig = agent::sign(&self.0, hash_alg, &to_sign).ok_or(russh::keys::Error::KeyIsCorrupt)?;
+        sig.encode_vec().map_err(russh::keys::Error::from)?.encode(&mut to_sign).map_err(russh::keys::Error::from)?;
+        Ok(to_sign)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::keys::Certificate;
+    use russh::keys::agent::client::AgentClient;
+    use russh::keys::ssh_key::certificate::CertType;
+    use russh::server;
+
+    /// A server that trusts user certificates of one CA (as `TrustedUserCAKeys`) and no key alone.
+    #[derive(Clone)]
+    struct CaServer {
+        ca: russh::keys::ssh_key::Fingerprint,
+        /// What was tried: "cert <key id>" or "key".
+        tried: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl server::Handler for CaServer {
+        type Error = russh::Error;
+
+        async fn auth_publickey(&mut self, _: &str, _: server::VerifiedPublicKey<'_>) -> std::result::Result<server::Auth, Self::Error> {
+            self.tried.lock().unwrap().push("key".into());
+            Ok(server::Auth::reject())
+        }
+
+        async fn auth_openssh_certificate(&mut self, user: &str, cert: &Certificate) -> std::result::Result<server::Auth, Self::Error> {
+            self.tried.lock().unwrap().push(format!("cert {}", cert.key_id()));
+            let ok = cert.validate([&self.ca]).is_ok() && cert.cert_type() == CertType::User && cert.valid_principals().iter().any(|p| p == user);
+            Ok(if ok { server::Auth::Accept } else { server::Auth::reject() })
+        }
+    }
+
+    const DAY: u64 = 24 * 60 * 60;
+
+    fn now_s() -> u64 {
+        (now_ms() / 1000) as u64
+    }
+
+    /// A login to a `CaServer` of `ca`, before authenticating.
+    async fn session_to(ca: &PrivateKey) -> (client::Handle<Client>, Arc<Mutex<Vec<String>>>) {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let tried = Arc::new(Mutex::new(Vec::new()));
+        let srv = CaServer { ca: ca.public_key().fingerprint(HashAlg::Sha256), tried: tried.clone() };
+        let config = Arc::new(server::Config {
+            keys: vec![PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap()],
+            auth_rejection_time: Duration::from_millis(1),
+            auth_rejection_time_initial: Some(Duration::from_millis(0)),
+            ..Default::default()
+        });
+        tokio::spawn(async move {
+            if let Ok(running) = server::run_stream(config, theirs, srv).await {
+                let _ = running.await;
+            }
+        });
+        let handler = Client { pinned: None, trust_fingerprint: Some(ACCEPT_NEW.into()), seen: Default::default(), forwards: Default::default(), agent: None };
+        let session = client::connect_stream(Arc::new(client::Config::default()), ours, handler).await.unwrap();
+        (session, tried)
+    }
+
+    /// An agent holding `key` and, when given, its certificate (as a forwarded one does).
+    fn agent_with(key: &PrivateKey, cert: Option<&str>) -> agent::SystemAgent {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let held = agent::Forwarded { own: Some((Arc::new(key.clone()), "k".into())), own_cert: cert.map(|c| Certificate::from_openssh(c).unwrap()) };
+        tokio::spawn(agent::serve(theirs, held));
+        AgentClient::connect(ours).dynamic()
+    }
+
+    fn user_key() -> (crate::model::KeyEntry, PrivateKey) {
+        let entry = keys::generate("k", crate::model::KeyAlgorithm::Ed25519, None, false).unwrap();
+        let key = keys::unlock(&entry, None).unwrap();
+        (entry, key)
+    }
+
+    #[tokio::test]
+    async fn an_agents_certificate_logs_in_before_its_key() {
+        let ca = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+        let (entry, key) = user_key();
+        let cert = keys::test_certificate(&entry.public_key, &ca, &["u"], now_s() - DAY, now_s() + DAY, CertType::User);
+        let (mut session, tried) = session_to(&ca).await;
+        authenticate_with(&mut session, "u", &mut agent_with(&key, Some(&cert))).await.unwrap();
+        assert_eq!(*tried.lock().unwrap(), ["cert alice@ci"]);
+    }
+
+    #[tokio::test]
+    async fn an_expired_certificate_in_the_agent_is_not_offered() {
+        let ca = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+        let (entry, key) = user_key();
+        let cert = keys::test_certificate(&entry.public_key, &ca, &["u"], now_s() - 2 * DAY, now_s() - DAY, CertType::User);
+        let (mut session, tried) = session_to(&ca).await;
+        assert!(matches!(authenticate_with(&mut session, "u", &mut agent_with(&key, Some(&cert))).await, Err(Error::AuthFailed { secret: None })));
+        assert_eq!(*tried.lock().unwrap(), ["key"], "only the key, which this server doesn't take alone");
+    }
+
+    #[tokio::test]
+    async fn an_rsa_keys_certificate_signs_with_sha2() {
+        let ca = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+        let pair = russh::keys::ssh_key::private::RsaKeypair::random(&mut rand::rng(), 2048).unwrap();
+        let key = PrivateKey::new(pair.into(), "rsa").unwrap();
+        let cert = keys::test_certificate(&key.public_key().to_openssh().unwrap(), &ca, &["u"], 0, u64::MAX, CertType::User);
+        let (mut session, tried) = session_to(&ca).await;
+        let hash = session.best_supported_rsa_hash().await.unwrap().flatten();
+        assert!(hash.is_some(), "the server takes rsa-sha2");
+        let res = session.authenticate_certificate_with("u", Certificate::from_openssh(&cert).unwrap(), hash, &mut KeySigner(Arc::new(key))).await.unwrap();
+        assert!(res.success());
+        assert_eq!(*tried.lock().unwrap(), ["cert alice@ci"]);
+    }
+
+    #[tokio::test]
+    async fn a_vault_keys_certificate_logs_in_and_falls_back_to_the_key() {
+        let ca = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+        let (entry, _) = user_key();
+        let cert = keys::test_certificate(&entry.public_key, &ca, &["u"], 0, u64::MAX, CertType::User);
+        let entry = keys::with_certificate(entry, Some(&cert)).unwrap();
+        let host = Host {
+            id: "h".into(), group: String::new(), label: "h".into(), address: "x".into(), port: 22, user: "u".into(), auth: Auth::Key { key_id: entry.id.clone() },
+            tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, order: None,
+        };
+        let req = ConnectRequest { host, key: Some(entry), secret: None, known: None, trust_fingerprint: None, route: Route::Direct };
+        let (mut session, tried) = session_to(&ca).await;
+        assert!(authenticate(&mut session, &req).await.unwrap().is_some());
+        assert_eq!(*tried.lock().unwrap(), ["cert alice@ci"]);
+
+        // For a user it doesn't name the server refuses it, and the key alone is tried next.
+        let mut other = req.clone();
+        other.host.user = "root".into();
+        let (mut session, tried) = session_to(&ca).await;
+        assert!(matches!(authenticate(&mut session, &other).await, Err(Error::AuthFailed { secret: None })));
+        assert_eq!(*tried.lock().unwrap(), ["cert alice@ci", "key"]);
+    }
 }

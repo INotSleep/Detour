@@ -54,6 +54,8 @@ const uk: typeof en = {
     discard: "Відкинути",
     lastConnected: "Останній вхід",
     copySsh: "Копіювати ssh",
+    certificate: "Сертифікат",
+    certNotForUser: (user: string) => `Не пускає користувача ${user}`,
   },
   details: {
     via: "Через",

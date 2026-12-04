@@ -21,6 +21,8 @@ struct HostEditor: View {
     @State private var password = ""
     @State private var hasPassword = false
     @State private var keys: [SshKey] = []
+    /// The certificate the host logs in with, as saved.
+    @State private var certificate: HostCertificate?
     @State private var groups: [String] = []
     /// The way to the host: "" direct, "p:<id>" a saved proxy, "j:<host id>" through a host,
     /// "legacy" as an older version wrote it.
@@ -69,6 +71,19 @@ struct HostEditor: View {
                     } else if auth == "key" {
                         Picker("Key", selection: $keyId) {
                             ForEach(keys) { k in Text(k.name).tag(k.id) }
+                        }
+                    }
+                }
+                if let c = certificate, auth == "key", keyId == (original?["auth"] as? PersonalVault.JSON)?["keyId"] as? String {
+                    Section {
+                        LabeledContent("Certificate") {
+                            Text(c.certificate.validity).foregroundStyle(c.certificate.warns ? .orange : .secondary)
+                        }
+                        if c.certificate.warns {
+                            Text(c.certificate.stateText).foregroundStyle(.orange)
+                        }
+                        if !c.forUser {
+                            Text("Not valid for user \(c.user)").foregroundStyle(.orange)
                         }
                     }
                 }
@@ -133,6 +148,7 @@ struct HostEditor: View {
             let a = h["auth"] as? PersonalVault.JSON ?? [:]
             auth = a["type"] as? String ?? "password"
             keyId = a["keyId"] as? String ?? ""
+            certificate = (try? await Core.shared.call("host_certificate", ["vaultId": vault, "hostId": id], as: HostCertificate?.self)) ?? nil
         } else {
             keyId = keys.first?.id ?? ""
             focus = .address

@@ -54,6 +54,8 @@ const ru: typeof en = {
     discard: "Отменить",
     lastConnected: "Последний вход",
     copySsh: "Копировать ssh",
+    certificate: "Сертификат",
+    certNotForUser: (user: string) => `Не пускает пользователя ${user}`,
   },
   details: {
     via: "Через",

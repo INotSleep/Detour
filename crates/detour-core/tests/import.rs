@@ -122,6 +122,46 @@ fn imports_hosts_keys_routes_and_known_hosts() {
 }
 
 #[test]
+fn certificates_come_with_their_keys() {
+    let ssh = temp_dir("certs").join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let ca = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let user = russh::keys::ssh_key::certificate::CertType::User;
+    let next = keys::generate("next", KeyAlgorithm::Ed25519, None, false).unwrap();
+    let named = keys::generate("named", KeyAlgorithm::Ed25519, None, false).unwrap();
+    let next_cert = keys::test_certificate(&next.public_key, &ca, &["deploy"], 0, u64::MAX, user);
+    let named_cert = keys::test_certificate(&named.public_key, &ca, &["ops"], 0, u64::MAX, user);
+    std::fs::write(ssh.join("id_next"), keys::export(&next, None).unwrap()).unwrap();
+    std::fs::write(ssh.join("id_next-cert.pub"), format!("{next_cert}
+")).unwrap();
+    std::fs::write(ssh.join("id_named"), keys::export(&named, None).unwrap()).unwrap();
+    std::fs::write(ssh.join("certs.pub"), format!("{named_cert}
+")).unwrap();
+    // `id_named-cert.pub` holds another key's certificate: `CertificateFile` is the one that counts.
+    std::fs::write(ssh.join("id_named-cert.pub"), &next_cert).unwrap();
+    std::fs::write(ssh.join("config"), "Host a
+  HostName 10.0.0.1
+  IdentityFile ~/.ssh/id_next
+
+Host b
+  HostName 10.0.0.2
+  IdentityFile ~/.ssh/id_named
+  CertificateFile ~/.ssh/certs.pub
+").unwrap();
+
+    let mut s = Store::open(temp_dir("store"));
+    s.create("m").unwrap();
+    s.ssh_import_from(&ssh, &["a".into(), "b".into()], false).unwrap();
+    let v = s.view().unwrap();
+    let cert_of = |name: &str| v.keys.iter().find(|k| k.name == name).unwrap().certificate.clone().map(|c| c.principals);
+    assert_eq!(cert_of("id_next"), Some(vec!["deploy".to_string()]));
+    assert_eq!(cert_of("id_named"), Some(vec!["ops".to_string()]));
+    let b = v.hosts.iter().find(|h| h.label == "b").unwrap();
+    let c = s.host_certificate_in("personal", &b.id).unwrap().unwrap();
+    assert!(!c.for_user, "the host logs in as this computer's user, not ops");
+}
+
+#[test]
 fn no_config_is_an_empty_preview() {
     let ssh = temp_dir("empty").join(".ssh");
     let mut s = Store::open(temp_dir("store"));

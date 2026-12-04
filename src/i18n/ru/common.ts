@@ -52,6 +52,8 @@ const ru: typeof en = {
     notFound: (what: string) => `Не найдено: ${what}`,
     passphraseRequired: "Ключ защищён паролем",
     wrongPassphrase: "Неверный пароль ключа",
+    invalidCertificate: "Это не пользовательский сертификат OpenSSH",
+    certificateMismatch: "Этот сертификат от другого ключа",
     wrongPassword: "Неверный пароль",
     keyRejected: "Сервер не принял ключ",
     hostKeyUnknown: "Неизвестный ключ хоста",

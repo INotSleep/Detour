@@ -294,6 +294,7 @@ const de: typeof en = {
       algorithm: "Typ",
       fingerprint: "Fingerabdruck",
       privateKey: "Privater Schlüssel",
+      certificate: "Zertifikat",
     },
   },
 };

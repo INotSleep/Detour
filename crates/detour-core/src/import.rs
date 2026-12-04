@@ -34,6 +34,9 @@ pub struct ConfigHost {
     pub user: String,
     /// `IdentityFile`, expanded; `None` means ssh-agent.
     pub key_file: Option<String>,
+    /// `CertificateFile`, expanded; ssh also looks for `<key file>-cert.pub` without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cert_file: Option<String>,
     /// Hops of `ProxyJump`, first to last, as written.
     pub jumps: Vec<String>,
     /// Set when the host relies on something Detour does not do (`ProxyCommand`).
@@ -396,15 +399,17 @@ pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
             }
             let address = opts.get("hostname").map(|h| expand_tokens(h, &[("%h", &alias)])).unwrap_or_else(|| alias.clone());
             let user = opts.get("user").cloned().unwrap_or_else(local_user);
+            let path = |f: &str| {
+                let f = expand_tokens(f, &[("%d", &home.display().to_string()), ("%u", &local_user()), ("%h", &address), ("%r", &user)]);
+                expand_home(&f, home).display().to_string()
+            };
             let key_file = match opts.get("identityfile") {
                 Some(f) if f.eq_ignore_ascii_case("none") => None,
-                Some(f) => {
-                    let f = expand_tokens(f, &[("%d", &home.display().to_string()), ("%u", &local_user()), ("%h", &address), ("%r", &user)]);
-                    Some(expand_home(&f, home).display().to_string())
-                }
+                Some(f) => Some(path(f)),
                 // As ssh does: the first of its default keys there is.
                 None => default_key(home),
             };
+            let cert_file = opts.get("certificatefile").filter(|f| !f.eq_ignore_ascii_case("none")).map(|f| path(f));
             let jumps = opts.get("proxyjump").filter(|j| !j.eq_ignore_ascii_case("none")).map(|j| j.split(',').map(|h| h.trim().trim_start_matches("ssh://").to_string()).filter(|h| !h.is_empty()).collect()).unwrap_or_default();
             Some(ConfigHost {
                 port: opts.get("port").and_then(|p| p.parse().ok()).unwrap_or(22),
@@ -414,6 +419,7 @@ pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
                 address,
                 user,
                 key_file,
+                cert_file,
                 jumps,
             })
         })

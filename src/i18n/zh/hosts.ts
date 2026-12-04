@@ -54,6 +54,8 @@ const zh: typeof en = {
     discard: "放弃",
     lastConnected: "上次连接",
     copySsh: "复制 ssh",
+    certificate: "证书",
+    certNotForUser: (user: string) => `不允许用户 ${user} 登录`,
   },
   details: {
     via: "经由",

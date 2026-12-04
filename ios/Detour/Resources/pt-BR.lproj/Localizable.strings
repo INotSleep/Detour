@@ -348,6 +348,28 @@
 "Target" = "Destino";
 "Via host" = "Via host";
 
+"Certificate" = "Certificado";
+"Add certificate" = "Adicionar certificado";
+"Replace certificate" = "Substituir certificado";
+"Remove certificate" = "Remover certificado";
+"Remove the certificate?" = "Remover o certificado?";
+"Users" = "Usuários";
+"Any user" = "Qualquer usuário";
+"Validity" = "Validade";
+"State" = "Estado";
+"Key ID" = "ID da chave";
+"CA" = "CA";
+"Valid" = "Válido";
+"Expires soon" = "Expira em breve";
+"Not yet valid" = "Ainda não válido";
+"Expired" = "Expirado";
+"From %@" = "A partir de %@";
+"No expiry" = "Sem validade";
+"This is not an OpenSSH user certificate" = "Isto não é um certificado de usuário do OpenSSH";
+"This certificate is for another key" = "Este certificado é de outra chave";
+"Not valid for user %@" = "Não vale para o usuário %@";
+"certificate" = "certificado";
+
 /* Android */
 "Address from the server, host:port" = "Endereço a partir do servidor, host:porta";
 "Address on the phone, host:port" = "Endereço no telefone, host:porta";

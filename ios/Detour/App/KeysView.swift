@@ -15,9 +15,12 @@ struct KeysView: View {
                     NavigationLink { KeyDetail(key: key, users: vault.users(of: key), changed: { await load() }) } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(key.name).font(.body.weight(.medium))
-                            Text(key.kind + (key.hasPassphrase ? " · " + String(localized: "passphrase") : ""))
+                            Text(key.kind + (key.hasPassphrase ? " · " + String(localized: "passphrase") : "") + (key.certificate != nil ? " · " + String(localized: "certificate") : ""))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            if let cert = key.certificate, cert.warns {
+                                Text(cert.stateText).font(.caption).foregroundStyle(.orange)
+                            }
                         }
                     }
                 }
@@ -59,12 +62,15 @@ struct KeysView: View {
 }
 
 private struct KeyDetail: View {
-    let key: SshKey
+    /// As shown: changed here when its certificate is.
+    @State var key: SshKey
     let users: [String]
     let changed: () async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var copied = 0
     @State private var confirmDelete = false
+    @State private var addingCertificate = false
+    @State private var confirmRemoveCertificate = false
     @State private var error: String?
 
     var body: some View {
@@ -96,6 +102,27 @@ private struct KeyDetail: View {
                 }
             }
             Section {
+                if let cert = key.certificate {
+                    LabeledContent("Users", value: cert.users)
+                    LabeledContent("Validity") {
+                        Text(cert.validity).foregroundStyle(cert.warns ? .orange : .secondary)
+                    }
+                    if cert.warns {
+                        LabeledContent("State") { Text(cert.stateText).foregroundStyle(.orange) }
+                    }
+                    LabeledContent("Key ID", value: cert.keyId)
+                    LabeledContent("CA") {
+                        Text(cert.caFingerprint).font(.caption.monospaced()).multilineTextAlignment(.trailing)
+                    }
+                    Button("Replace certificate") { addingCertificate = true }
+                    Button("Remove certificate", role: .destructive) { confirmRemoveCertificate = true }
+                } else {
+                    Button("Add certificate") { addingCertificate = true }
+                }
+            } header: {
+                Text("Certificate")
+            }
+            Section {
                 Button("Delete the key", role: .destructive) { confirmDelete = true }
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             }
@@ -104,6 +131,29 @@ private struct KeyDetail: View {
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Delete \(key.name)?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { await delete() } }
+        }
+        .confirmationDialog("Remove the certificate?", isPresented: $confirmRemoveCertificate, titleVisibility: .visible) {
+            Button("Remove certificate", role: .destructive) { Task { await setCertificate(nil) } }
+        }
+        .sheet(isPresented: $addingCertificate) {
+            CertificateSheet(key: key) { updated in
+                key = updated
+                await changed()
+            }
+        }
+    }
+
+    /// Removes the certificate (nil).
+    private func setCertificate(_ line: String?) async {
+        error = nil
+        do {
+            key = try await Core.shared.call("key_set_certificate", ["vaultId": "personal", "keyId": key.id, "certificate": line], as: SshKey.self)
+            Haptics.success()
+            await changed()
+        } catch let f as CoreFailure {
+            error = f["message"] ?? f.kind
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
@@ -278,6 +328,74 @@ private struct ImportKeySheet: View {
             case "passphraseRequired": needPassphrase = true
             case "wrongPassphrase": needPassphrase = true; error = String(localized: "Wrong passphrase")
             case "invalidKey": error = String(localized: "This isn't a private key")
+            default: error = f["message"] ?? f.kind
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+/// A key's OpenSSH certificate (its `-cert.pub`), pasted or picked from Files.
+private struct CertificateSheet: View {
+    let key: SshKey
+    let saved: (SshKey) async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var picking = false
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $text)
+                        .font(.caption.monospaced())
+                        .frame(minHeight: 120)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    HStack {
+                        Button { if let s = UIPasteboard.general.string { text = s } } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                            .buttonStyle(.borderless)
+                        Spacer()
+                        Button { picking = true } label: { Label("From Files", systemImage: "folder") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            }
+            .navigationTitle("Certificate")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy { ProgressView() } else { Button("Save") { Task { await save() } }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+                }
+            }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.data, .text, .item]) { result in
+                guard case .success(let url) = result else { return }
+                let open = url.startAccessingSecurityScopedResource()
+                defer { if open { url.stopAccessingSecurityScopedResource() } }
+                if let s = try? String(contentsOf: url, encoding: .utf8) { text = s }
+            }
+        }
+    }
+
+    private func save() async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        do {
+            let updated = try await Core.shared.call("key_set_certificate", ["vaultId": "personal", "keyId": key.id, "certificate": text], as: SshKey.self)
+            Haptics.success()
+            await saved(updated)
+            dismiss()
+        } catch let f as CoreFailure {
+            switch f.kind {
+            case "invalidCertificate": error = String(localized: "This is not an OpenSSH user certificate")
+            case "certificateMismatch": error = String(localized: "This certificate is for another key")
             default: error = f["message"] ?? f.kind
             }
         } catch {

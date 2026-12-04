@@ -294,6 +294,7 @@ const ru: typeof en = {
       algorithm: "Тип",
       fingerprint: "Отпечаток",
       privateKey: "Приватный ключ",
+      certificate: "Сертификат",
     },
   },
 };

@@ -294,6 +294,7 @@ const zh: typeof en = {
       algorithm: "类型",
       fingerprint: "指纹",
       privateKey: "私钥",
+      certificate: "证书",
     },
   },
 };

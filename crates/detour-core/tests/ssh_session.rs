@@ -7,7 +7,8 @@ use std::time::Duration;
 use detour_core::model::{Auth, Host, KeyAlgorithm, KnownHost};
 use detour_core::ssh::{self, ConnectRequest, SessionEvent};
 use detour_core::{Error, SecretKind, keys};
-use russh::keys::{Algorithm, PrivateKey, PublicKey};
+use russh::keys::ssh_key::certificate::CertType;
+use russh::keys::{Algorithm, Certificate, PrivateKey, PublicKey};
 use russh::server::{self, Msg, Server as _, Session};
 use russh::{Channel, ChannelId};
 use tokio::net::TcpListener;
@@ -18,11 +19,15 @@ struct Seen {
     resized: Option<(u32, u32)>,
     /// Comments of the keys a forwarded agent listed.
     agent_keys: Option<Vec<String>>,
+    /// The ways a login was tried, in order: "key" or "certificate".
+    logins: Vec<String>,
 }
 
 #[derive(Clone)]
 struct TestServer {
     allowed_key: Option<PublicKey>,
+    /// Trusts user certificates this CA signed for the user, and no key alone (`TrustedUserCAKeys`).
+    trusted_ca: Option<PublicKey>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -41,10 +46,18 @@ impl server::Handler for TestServer {
     }
 
     async fn auth_publickey(&mut self, _: &str, key: server::VerifiedPublicKey<'_>) -> Result<server::Auth, Self::Error> {
+        self.seen.lock().unwrap().logins.push("key".into());
         Ok(match &self.allowed_key {
-            Some(k) if k.key_data() == key.public_key.key_data() => server::Auth::Accept,
+            Some(k) if self.trusted_ca.is_none() && k.key_data() == key.public_key.key_data() => server::Auth::Accept,
             _ => server::Auth::reject(),
         })
+    }
+
+    async fn auth_openssh_certificate(&mut self, user: &str, cert: &Certificate) -> Result<server::Auth, Self::Error> {
+        self.seen.lock().unwrap().logins.push("certificate".into());
+        let Some(ca) = &self.trusted_ca else { return Ok(server::Auth::reject()) };
+        let trusted = cert.validate([&ca.fingerprint(Default::default())]).is_ok() && cert.cert_type() == CertType::User && cert.valid_principals().iter().any(|p| p == user);
+        Ok(if trusted { server::Auth::Accept } else { server::Auth::reject() })
     }
 
     async fn channel_open_session(&mut self, _: Channel<Msg>, reply: server::ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
@@ -128,6 +141,10 @@ struct Fixture {
 }
 
 async fn start_server(allowed_key: Option<PublicKey>) -> Fixture {
+    start(allowed_key, None).await
+}
+
+async fn start(allowed_key: Option<PublicKey>, trusted_ca: Option<PublicKey>) -> Fixture {
     let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
         keys: vec![host_key.clone()],
@@ -138,7 +155,7 @@ async fn start_server(allowed_key: Option<PublicKey>) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Seen::default()));
-    let mut srv = TestServer { allowed_key, seen: seen.clone() };
+    let mut srv = TestServer { allowed_key, trusted_ca, seen: seen.clone() };
     tokio::spawn(async move {
         let _ = srv.run_on_socket(config, &listener).await;
     });
@@ -290,6 +307,33 @@ async fn key_not_accepted_by_server_fails_cleanly() {
     let f = start_server(None).await;
     let r = ConnectRequest { host: host(f.port, Auth::Key { key_id: entry.id.clone() }), key: Some(entry), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() };
     assert!(matches!(ssh::connect(r, 80, 24).await, Err(Error::AuthFailed { secret: None })));
+}
+
+#[tokio::test]
+async fn a_certificate_logs_in_where_the_key_alone_is_refused() {
+    let ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let entry = keys::generate("k", KeyAlgorithm::Ed25519, None, false).unwrap();
+    let f = start(Some(PublicKey::from_openssh(&entry.public_key).unwrap()), Some(ca.public_key().clone())).await;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let with = |after: u64, before: u64| {
+        let cert = keys::test_certificate(&entry.public_key, &ca, &["u"], after, before, CertType::User);
+        let key = keys::with_certificate(entry.clone(), Some(&cert)).unwrap();
+        ConnectRequest { host: host(f.port, Auth::Key { key_id: entry.id.clone() }), key: Some(key), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() }
+    };
+
+    // Without its certificate the key is refused.
+    let mut plain = with(0, u64::MAX);
+    plain.key.as_mut().unwrap().certificate = None;
+    assert!(matches!(ssh::connect(plain, 80, 24).await, Err(Error::AuthFailed { secret: None })));
+    assert_eq!(std::mem::take(&mut f.seen.lock().unwrap().logins), ["key"]);
+
+    let mut c = ssh::connect(with(now - 60, now + 3600), 80, 24).await.unwrap();
+    read_until(&mut c.events, "ready$ ").await;
+    assert_eq!(std::mem::take(&mut f.seen.lock().unwrap().logins), ["certificate"], "the certificate first, and it is enough");
+
+    // One that ran out is not offered at all: the key alone is, and refused.
+    assert!(matches!(ssh::connect(with(now - 7200, now - 3600), 80, 24).await, Err(Error::AuthFailed { secret: None })));
+    assert_eq!(std::mem::take(&mut f.seen.lock().unwrap().logins), ["key"]);
 }
 
 #[tokio::test]

@@ -54,6 +54,8 @@ const es: typeof en = {
     discard: "Descartar",
     lastConnected: "Última conexión",
     copySsh: "Copiar ssh",
+    certificate: "Certificado",
+    certNotForUser: (user: string) => `No es válido para el usuario ${user}`,
   },
   details: {
     via: "Vía",

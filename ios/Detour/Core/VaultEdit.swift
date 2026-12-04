@@ -95,6 +95,8 @@ struct SshKey: Decodable, Identifiable, Hashable {
     let fingerprint: String
     let publicKey: String
     let hasPassphrase: Bool
+    /// Its OpenSSH user certificate, when it has one.
+    let certificate: KeyCertificate?
 
     var kind: String {
         switch algorithm {
@@ -104,6 +106,54 @@ struct SshKey: Decodable, Identifiable, Hashable {
         default: algorithm
         }
     }
+}
+
+/// A key's OpenSSH user certificate (`ssh-keygen -s`), as the core reads it.
+struct KeyCertificate: Decodable, Hashable {
+    let keyId: String
+    /// The users it lets the key log in as; empty for any.
+    let principals: [String]
+    /// Unix ms; 0 for always.
+    let validAfter: Double
+    /// Unix ms; nil for forever.
+    let validBefore: Double?
+    let caFingerprint: String
+    /// `valid`, `expiresSoon`, `notYetValid` or `expired`, as of when the key was read.
+    let state: String
+
+    var users: String { principals.isEmpty ? String(localized: "Any user") : principals.joined(separator: ", ") }
+
+    var stateText: String {
+        switch state {
+        case "expiresSoon": String(localized: "Expires soon")
+        case "notYetValid": String(localized: "Not yet valid")
+        case "expired": String(localized: "Expired")
+        default: String(localized: "Valid")
+        }
+    }
+
+    /// Something to look at: it doesn't work, or soon won't.
+    var warns: Bool { state != "valid" }
+
+    /// When it is valid.
+    var validity: String {
+        let date = { (ms: Double) in Date(timeIntervalSince1970: ms / 1000).formatted(date: .abbreviated, time: .omitted) }
+        switch (validAfter > 0, validBefore) {
+        case (true, let before?): return "\(date(validAfter)) - \(date(before))"
+        case (false, let before?): return String(localized: "Valid until \(date(before))")
+        case (true, nil): return String(localized: "From \(date(validAfter))")
+        case (false, nil): return String(localized: "No expiry")
+        }
+    }
+}
+
+/// The certificate a host logs in with (`host_certificate`).
+struct HostCertificate: Decodable {
+    let keyName: String
+    let user: String
+    /// It lets the key in as the host's user.
+    let forUser: Bool
+    let certificate: KeyCertificate
 }
 
 struct VaultKeys: Decodable {

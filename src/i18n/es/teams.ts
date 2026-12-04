@@ -297,6 +297,7 @@ const es: typeof en = {
       algorithm: "Tipo",
       fingerprint: "Huella",
       privateKey: "Clave privada",
+      certificate: "Certificado",
     },
   },
 };

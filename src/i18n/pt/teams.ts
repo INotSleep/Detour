@@ -297,6 +297,7 @@ const pt: typeof en = {
       algorithm: "Tipo",
       fingerprint: "Impressão digital",
       privateKey: "Chave privada",
+      certificate: "Certificado",
     },
   },
 };

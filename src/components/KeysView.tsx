@@ -1,15 +1,15 @@
 import { useRef, useState } from "react";
-import { Copy, Download, Ellipsis, FileUp, History, KeyRound, Lock, Plus, Trash2, Upload } from "lucide-react";
+import { BadgeCheck, Copy, Download, Ellipsis, FileBadge, FileUp, FileX, History, KeyRound, Lock, Plus, Trash2, Upload } from "lucide-react";
 import { api, errorText, isCoreError } from "../lib/api";
-import { parsePrivateKey, suggestKeyName } from "../lib/keys";
+import { certState, isCertificateText, parseCertificate, parsePrivateKey, suggestKeyName } from "../lib/keys";
 import { copyText, formatDate, useStore } from "../lib/store";
-import type { SshKey, Workspace } from "../lib/types";
+import type { KeyCertificate, SshKey, Workspace } from "../lib/types";
 import { atLeast, writable } from "../lib/teams";
 import { Button, Checkbox, ConfirmDialog, Empty, Field, IconButton, Menu, Modal, PageHeader, PasswordInput, Segmented } from "./ui";
 import { useT } from "../i18n";
 import { RecordHistoryDialog } from "./TeamHistory";
 
-type Dialog = { kind: "create" } | { kind: "import" } | { kind: "export"; key: SshKey } | { kind: "passphrase"; key: SshKey } | { kind: "delete"; key: SshKey } | { kind: "history"; key: SshKey };
+type Dialog = { kind: "create" } | { kind: "import" } | { kind: "export"; key: SshKey } | { kind: "passphrase"; key: SshKey } | { kind: "delete"; key: SshKey } | { kind: "history"; key: SshKey } | { kind: "cert"; key: SshKey };
 
 export function algorithmLabel(k: Pick<SshKey, "algorithm" | "bits">) {
   if (k.algorithm === "ed25519") return "Ed25519";
@@ -43,6 +43,25 @@ export function KeysView() {
     toast({ text: t.keys.removed(k.name), action: { label: t.keys.restore, run: () => update((w) => ({ ...w, keys: [...w.keys, k] })) } });
   };
 
+  const certificateSet = (updated: SshKey) => update((w) => ({ ...w, keys: w.keys.map((x) => (x.id === updated.id ? { ...x, certificate: updated.certificate } : x)) }));
+
+  const setCertificate = async (k: SshKey, line: string | null) => {
+    try {
+      const updated = await api.keySetCertificate(k, line);
+      certificateSet(updated);
+      return updated;
+    } catch (e) {
+      toast({ text: errorText(e), tone: "error" });
+      return null;
+    }
+  };
+
+  const removeCertificate = async (k: SshKey) => {
+    const line = k.certificate?.line;
+    if (!line || !(await setCertificate(k, null))) return;
+    toast({ text: t.keys.cert.removed(k.name), action: { label: t.keys.restore, run: () => void setCertificate(k, line) } });
+  };
+
   const create = () => setDialog({ kind: "create" });
   const close = () => setDialog(null);
 
@@ -70,8 +89,10 @@ export function KeysView() {
                       <Lock size={10} /> {k.passphraseSaved ? t.keys.passphraseSaved : t.keys.withPassphrase}
                     </span>
                   )}
+                  {k.certificate && <CertChip cert={k.certificate} />}
                 </span>
                 <span className="item-sub mono">{k.fingerprint}</span>
+                {k.certificate && <span className="item-sub">{certDetails(t, k.certificate)}</span>}
               </div>
               <span className="item-meta">{n ? t.common.hostCount(n) : formatDate(k.createdAt)}</span>
               <div className="row-actions visible">
@@ -85,6 +106,8 @@ export function KeysView() {
                     ...(atLeast(k.access, "edit")
                       ? [
                           { label: k.hasPassphrase ? t.keys.changePassphrase : t.keys.setPassphrase, icon: Lock, onSelect: () => setDialog({ kind: "passphrase", key: k }) },
+                          { label: k.certificate ? t.keys.cert.replace : t.keys.cert.add, icon: FileBadge, onSelect: () => setDialog({ kind: "cert", key: k }) },
+                          ...(k.certificate ? [{ label: t.keys.cert.remove, icon: FileX, onSelect: () => void removeCertificate(k) }] : []),
                           { label: t.common.delete, icon: Trash2, danger: true, onSelect: () => (n ? setDialog({ kind: "delete", key: k }) : remove(k)) },
                         ]
                       : []),
@@ -101,6 +124,7 @@ export function KeysView() {
       {dialog?.kind === "export" && <ExportKeyDialog keyItem={dialog.key} onClose={close} />}
       {dialog?.kind === "passphrase" && <PassphraseDialog keyItem={dialog.key} onClose={close} />}
       {dialog?.kind === "history" && <RecordHistoryDialog vault={vault} record={dialog.key.id} name={dialog.key.name} onClose={close} />}
+      {dialog?.kind === "cert" && <CertificateDialog keyItem={dialog.key} onSaved={certificateSet} onClose={close} />}
       {dialog?.kind === "delete" && (
         <ConfirmDialog
           title={t.keys.deleteConfirm.title(dialog.key.name)}
@@ -111,6 +135,103 @@ export function KeysView() {
         />
       )}
     </div>
+  );
+}
+
+/* ---------- certificates ---------- */
+
+type T = ReturnType<typeof useT>;
+
+/** When a certificate is valid: from and until, until, from, or with no end. */
+export function certValidity(t: T, c: KeyCertificate) {
+  const date = (ms: number) => t.common.date(new Date(ms));
+  if (c.validAfter > 0 && c.validBefore != null) return `${date(c.validAfter)} - ${date(c.validBefore)}`;
+  if (c.validBefore != null) return t.keys.cert.until(date(c.validBefore));
+  if (c.validAfter > 0) return t.keys.cert.from(date(c.validAfter));
+  return t.keys.cert.forever;
+}
+
+/** Who it lets in, when, its id and its CA, on one line. */
+function certDetails(t: T, c: KeyCertificate) {
+  return [c.principals.length ? c.principals.join(", ") : t.keys.cert.anyUser, certValidity(t, c), t.keys.cert.id(c.keyId), t.keys.cert.ca(c.caFingerprint)].join(" · ");
+}
+
+export function CertChip({ cert }: { cert: KeyCertificate }) {
+  const t = useT();
+  const state = certState(cert);
+  return (
+    <span className={`chip ${state === "valid" ? "" : "warn"}`}>
+      <BadgeCheck size={10} /> {t.keys.cert.states[state]}
+    </span>
+  );
+}
+
+/** Adds or replaces a key's certificate: pasted, or from a `-cert.pub` file. */
+function CertificateDialog({ keyItem, onSaved, onClose }: { keyItem: SshKey; onSaved: (k: SshKey) => void; onClose: () => void }) {
+  const t = useT();
+  const { toast } = useStore();
+  const [text, setText] = useState("");
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const load = async (file: File) => {
+    if (file.size > 64 * 1024) {
+      setError(t.common.errors.invalidCertificate);
+      return;
+    }
+    setText((await file.text()).trim());
+    setFileName(file.name);
+    setError(null);
+  };
+
+  const submit = async () => {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    try {
+      onSaved(await api.keySetCertificate(keyItem, text));
+      toast({ text: t.keys.cert.saved(keyItem.name), tone: "success" });
+      onClose();
+    } catch (e) {
+      setBusy(false);
+      setError(errorText(e));
+    }
+  };
+
+  return (
+    <Modal
+      title={t.keys.cert.title(keyItem.name)}
+      width={520}
+      onClose={onClose}
+      onSubmit={submit}
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={onClose}>{t.common.cancel}</Button>
+          <Button type="submit" variant="primary" disabled={!text.trim()} loading={busy}>{t.common.save}</Button>
+        </>
+      }
+    >
+      <div className={`dropzone ${error ? "invalid" : ""}`} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) void load(f); }}>
+        <textarea
+          className="input mono textarea key-text"
+          rows={4}
+          value={text}
+          autoFocus
+          onChange={(e) => { setText(e.target.value); setFileName(null); setError(null); }}
+          // A certificate is one line: Enter saves it.
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submit(); } }}
+          placeholder="ssh-ed25519-cert-v01@openssh.com AAAA…"
+          spellCheck={false}
+        />
+        <div className="dropzone-bar">
+          <Button type="button" size="sm" icon={FileUp} onClick={() => fileRef.current?.click()}>{t.keys.importDialog.chooseFile}</Button>
+          <span className="muted small ellipsis">{fileName ?? t.keys.importDialog.orDrop}</span>
+          <input ref={fileRef} type="file" accept=".pub" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void load(f); e.target.value = ""; }} />
+        </div>
+      </div>
+      {error && <span className="field-error">{error}</span>}
+    </Modal>
   );
 }
 
@@ -197,6 +318,9 @@ function ImportKeyDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [passError, setPassError] = useState<string | null>(null);
+  // A `-cert.pub` chosen or dropped with the key.
+  const [cert, setCert] = useState<{ text: string; info: KeyCertificate | null } | null>(null);
+  const [certError, setCertError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const parsed = parsePrivateKey(text);
@@ -209,13 +333,21 @@ function ImportKeyDialog({ onClose }: { onClose: () => void }) {
     setPassError(null);
   };
 
-  const load = async (file: File) => {
-    if (file.size > 64 * 1024) {
-      toast({ text: t.keys.importDialog.fileTooBig, tone: "error" });
-      return;
+  const load = async (files: File[]) => {
+    for (const file of files.slice(0, 4)) {
+      if (file.size > 64 * 1024) {
+        toast({ text: t.keys.importDialog.fileTooBig, tone: "error" });
+        continue;
+      }
+      const content = await file.text();
+      if (isCertificateText(content)) {
+        setCert({ text: content.trim(), info: await parseCertificate(content) });
+        setCertError(null);
+      } else {
+        setKeyText(content, file.name);
+        setShowErrors(true);
+      }
     }
-    setKeyText(await file.text(), file.name);
-    setShowErrors(true);
   };
 
   const submit = async () => {
@@ -223,7 +355,7 @@ function ImportKeyDialog({ onClose }: { onClose: () => void }) {
     if (!parsed.ok || busy) return;
     setBusy(true);
     try {
-      const key = await api.keyImport(vault.id, name.trim() || autoName, text, passphrase || null, remember);
+      const key = await api.keyImport(vault.id, name.trim() || autoName, text, passphrase || null, remember, cert?.text ?? null);
       update(addKey(key));
       toast({ text: t.keys.importDialog.imported(key.name), tone: "success" });
       onClose();
@@ -231,6 +363,7 @@ function ImportKeyDialog({ onClose }: { onClose: () => void }) {
       setBusy(false);
       if (isCoreError(e) && e.kind === "passphraseRequired") setPassError(t.keys.importDialog.passphraseRequired);
       else if (isCoreError(e) && e.kind === "wrongPassphrase") setPassError(t.common.errors.wrongPassphrase);
+      else if (isCoreError(e) && (e.kind === "invalidCertificate" || e.kind === "certificateMismatch")) setCertError(errorText(e));
       else setKeyError(errorText(e));
     }
   };
@@ -260,8 +393,7 @@ function ImportKeyDialog({ onClose }: { onClose: () => void }) {
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
-          const f = e.dataTransfer.files[0];
-          if (f) void load(f);
+          void load([...e.dataTransfer.files]);
         }}
       >
         <textarea
@@ -279,10 +411,10 @@ function ImportKeyDialog({ onClose }: { onClose: () => void }) {
           <input
             ref={fileRef}
             type="file"
+            multiple
             hidden
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void load(f);
+              void load([...(e.target.files ?? [])]);
               e.target.value = "";
             }}
           />
@@ -290,6 +422,12 @@ function ImportKeyDialog({ onClose }: { onClose: () => void }) {
       </div>
       {shownKeyError && <span className="field-error">{shownKeyError}</span>}
       {!shownKeyError && parsed.ok && <span className="ok-text small">{t.keys.importDialog.detected(parsed.algorithm === "rsa" ? "RSA" : "OpenSSH")}</span>}
+      {cert && !certError && cert.info && (
+        <span className="ok-text small">
+          {t.keys.cert.found(cert.info.principals.length ? cert.info.principals.join(", ") : t.keys.cert.anyUser)} · {certValidity(t, cert.info)}
+        </span>
+      )}
+      {cert && (certError || !cert.info) && <span className="field-error">{certError ?? t.common.errors.invalidCertificate}</span>}
 
       <Field label={t.keys.name}>
         <input className="input mono" value={name} onChange={(e) => setName(e.target.value)} placeholder={autoName || "my-key"} />

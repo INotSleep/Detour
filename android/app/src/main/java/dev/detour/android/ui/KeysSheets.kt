@@ -258,6 +258,90 @@ internal fun ImportKeySheet(close: () -> Unit, changed: suspend () -> Unit) {
     }
 }
 
+/** A key's OpenSSH certificate (its `-cert.pub`), pasted or picked from the device's files. */
+@Composable
+internal fun CertificateSheet(key: SshKey, close: () -> Unit, changed: suspend () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val (s, _) = withContext(Dispatchers.IO) { readKeyFile(context, uri) }
+            if (s != null) text = s
+        }
+    }
+
+    fun save() {
+        if (text.isBlank() || busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                Core.call("key_set_certificate", mapOf("vaultId" to "personal", "keyId" to key.id, "certificate" to text))
+                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                changed()
+                close()
+            } catch (f: CoreFailure) {
+                error = when (f.kind) {
+                    "invalidCertificate" -> t("This is not an OpenSSH user certificate")
+                    "certificateMismatch" -> t("This certificate is for another key")
+                    else -> f["message"] ?: f.kind
+                }
+            } catch (e: Exception) {
+                error = e.message
+            }
+            busy = false
+        }
+    }
+
+    Sheet(close) {
+        SheetBar(
+            t("Certificate"),
+            left = { BarButton(t("Cancel"), onClick = close) },
+            right = {
+                if (busy) CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                else BarButton(t("Save"), bold = true, enabled = text.isNotBlank()) { save() }
+            },
+        )
+        LazyColumn(Modifier.fillMaxSize().imePadding()) {
+            section {
+                BasicTextField(
+                    text, { text = it; error = null },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).padding(horizontal = 16.dp, vertical = 11.dp),
+                    textStyle = TextStyle(color = colors.label, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                    cursorBrush = SolidColor(colors.accent),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+                    ),
+                )
+                HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = colors.separator)
+                Row(Modifier.fillMaxWidth()) {
+                    Box(Modifier.weight(1f)) {
+                        Cell(last = true, onClick = { Clipboard.paste()?.let { text = it; error = null } }) {
+                            CellIcon(Icons.Outlined.ContentPaste)
+                            Text(t("Paste"), color = colors.accent, fontSize = 17.sp)
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        Cell(last = true, onClick = { pick.launch(arrayOf("*/*")) }) {
+                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                                CellIcon(Icons.Outlined.Folder)
+                                Text(t("From Files"), color = colors.accent, fontSize = 17.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            error?.let { e -> item { Text(e, color = colors.red, fontSize = 13.sp, modifier = Modifier.padding(32.dp, 8.dp)) } }
+        }
+    }
+}
+
 /** A picked file's text, if it is UTF-8 and small enough to be a key, and its name. */
 private fun readKeyFile(context: android.content.Context, uri: Uri): Pair<String?, String?> {
     val file = runCatching {

@@ -12,7 +12,7 @@ use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::ssh_encoding::Encode;
 use russh::keys::ssh_key::private::KeypairData;
 use russh::keys::ssh_key::Signature;
-use russh::keys::{HashAlg, PrivateKey, PublicKey, signature};
+use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey, signature};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{Error, Result};
@@ -36,6 +36,8 @@ pub async fn system() -> Result<SystemAgent> {
 pub struct Forwarded {
     /// The key the login used, with its name.
     pub own: Option<(Arc<PrivateKey>, String)>,
+    /// That key's certificate, offered before it.
+    pub own_cert: Option<Certificate>,
 }
 
 const FAILURE: u8 = 5;
@@ -76,9 +78,13 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, keys: Forwa
 async fn respond(frame: &[u8], keys: &Forwarded, system: &mut Option<SystemAgent>) -> Option<Vec<u8>> {
     let (&kind, mut body) = frame.split_first()?;
     let own_blob = keys.own.as_ref().and_then(|(k, _)| k.public_key().to_bytes().ok());
+    let cert_blob = keys.own.as_ref().and(keys.own_cert.as_ref()).and_then(|c| c.to_bytes().ok());
     match kind {
         REQUEST_IDENTITIES => {
             let mut ids: Vec<(Vec<u8>, String)> = Vec::new();
+            if let (Some(blob), Some((_, name))) = (&cert_blob, &keys.own) {
+                ids.push((blob.clone(), name.clone()));
+            }
             if let (Some(blob), Some((_, name))) = (&own_blob, &keys.own) {
                 ids.push((blob.clone(), name.clone()));
             }
@@ -112,7 +118,7 @@ async fn respond(frame: &[u8], keys: &Forwarded, system: &mut Option<SystemAgent
                 None
             };
             let sig = match &keys.own {
-                Some((key, _)) if own_blob.as_deref() == Some(blob) => sign(key, hash, data)?,
+                Some((key, _)) if own_blob.as_deref() == Some(blob) || cert_blob.as_deref() == Some(blob) => sign(key, hash, data)?,
                 _ => {
                     let public = PublicKey::from_bytes(blob).ok()?;
                     connected(system).await?.sign_request_signature(&public, hash, data).await.ok()?
@@ -127,6 +133,10 @@ async fn respond(frame: &[u8], keys: &Forwarded, system: &mut Option<SystemAgent
 }
 
 async fn connected(system: &mut Option<SystemAgent>) -> Option<&mut SystemAgent> {
+    // Tests never reach this computer's own agent.
+    if cfg!(test) {
+        return None;
+    }
     if system.is_none() {
         *system = self::system().await.ok();
     }
@@ -134,7 +144,7 @@ async fn connected(system: &mut Option<SystemAgent>) -> Option<&mut SystemAgent>
 }
 
 /// Signs as an agent does: RSA with the hash the request asks for, other keys with their own.
-fn sign(key: &PrivateKey, hash: Option<HashAlg>, data: &[u8]) -> Option<Signature> {
+pub(crate) fn sign(key: &PrivateKey, hash: Option<HashAlg>, data: &[u8]) -> Option<Signature> {
     match key.key_data() {
         KeypairData::Rsa(rsa) => signature::Signer::try_sign(&(rsa, hash), data).ok(),
         other => signature::Signer::try_sign(other, data).ok(),
@@ -183,7 +193,7 @@ mod tests {
     fn own() -> (Forwarded, PrivateKey) {
         let entry = crate::keys::generate("deploy", crate::model::KeyAlgorithm::Ed25519, None, false).unwrap();
         let key = crate::keys::unlock(&entry, None).unwrap();
-        (Forwarded { own: Some((Arc::new(key.clone()), "deploy".into())) }, key)
+        (Forwarded { own: Some((Arc::new(key.clone()), "deploy".into())), own_cert: None }, key)
     }
 
     #[tokio::test]
@@ -208,6 +218,27 @@ mod tests {
         let mut sig_bytes = take_string(&mut body).unwrap();
         let sig = <Signature as russh::keys::ssh_encoding::Decode>::decode(&mut sig_bytes).unwrap();
         assert!(signature::Verifier::verify(key.public_key().key_data(), b"challenge", &sig).is_ok());
+    }
+
+    #[tokio::test]
+    async fn offers_the_login_keys_certificate_first_and_signs_with_it() {
+        let (mut keys, key) = own();
+        let ca = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+        let line = crate::keys::test_certificate(&key.public_key().to_openssh().unwrap(), &ca, &["u"], 0, u64::MAX, russh::keys::ssh_key::certificate::CertType::User);
+        let cert = Certificate::from_openssh(&line).unwrap();
+        keys.own_cert = Some(cert.clone());
+        let list = ask(&keys, vec![REQUEST_IDENTITIES]).await;
+        let mut body = &list[1..];
+        assert_eq!(take_u32(&mut body).unwrap(), 2);
+        assert_eq!(take_string(&mut body).unwrap(), &cert.to_bytes().unwrap()[..]);
+        take_string(&mut body).unwrap();
+        assert_eq!(take_string(&mut body).unwrap(), &key.public_key().to_bytes().unwrap()[..]);
+
+        let mut req = vec![SIGN_REQUEST];
+        put_string(&mut req, &cert.to_bytes().unwrap());
+        put_string(&mut req, b"challenge");
+        req.extend(0u32.to_be_bytes());
+        assert_eq!(ask(&keys, req).await[0], SIGN_RESPONSE);
     }
 
     #[tokio::test]

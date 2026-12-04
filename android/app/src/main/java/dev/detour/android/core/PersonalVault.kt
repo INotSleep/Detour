@@ -77,6 +77,8 @@ data class SshKey(
     val fingerprint: String,
     val publicKey: String,
     val hasPassphrase: Boolean,
+    /** Its OpenSSH user certificate, when it has one. */
+    val certificate: KeyCertificate? = null,
 ) {
     val kind: String
         get() = when (algorithm) {
@@ -90,6 +92,65 @@ data class SshKey(
         fun from(m: Map<String, Any?>) = SshKey(
             m.str("id") ?: "", m.str("name") ?: "", m.str("algorithm") ?: "", m.int("bits"),
             m.str("fingerprint") ?: "", m.str("publicKey") ?: "", m.bool("hasPassphrase") ?: false,
+            m["certificate"]?.obj()?.let(KeyCertificate::from),
         )
+    }
+}
+
+/** A key's OpenSSH user certificate (`ssh-keygen -s`), as the core reads it. */
+data class KeyCertificate(
+    val keyId: String,
+    /** The users it lets the key log in as; empty for any. */
+    val principals: List<String>,
+    /** Unix ms; 0 for always. */
+    val validAfter: Double,
+    /** Unix ms; null for forever. */
+    val validBefore: Double?,
+    val caFingerprint: String,
+    /** `valid`, `expiresSoon`, `notYetValid` or `expired`, as of when the key was read. */
+    val state: String,
+) {
+    val users: String get() = if (principals.isEmpty()) t("Any user") else principals.joinToString(", ")
+
+    val stateText: String
+        get() = when (state) {
+            "expiresSoon" -> t("Expires soon")
+            "notYetValid" -> t("Not yet valid")
+            "expired" -> t("Expired")
+            else -> t("Valid")
+        }
+
+    /** Something to look at: it doesn't work, or soon won't. */
+    val warns: Boolean get() = state != "valid"
+
+    /** When it is valid. */
+    val validity: String
+        get() {
+            val date = { ms: Double -> java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(ms.toLong())) }
+            return when {
+                validAfter > 0 && validBefore != null -> "${date(validAfter)} - ${date(validBefore)}"
+                validBefore != null -> t("Valid until %@", date(validBefore))
+                validAfter > 0 -> t("From %@", date(validAfter))
+                else -> t("No expiry")
+            }
+        }
+
+    companion object {
+        fun from(m: Map<String, Any?>) = KeyCertificate(
+            m.str("keyId") ?: "", m["principals"].list().mapNotNull { it as? String }, m.double("validAfter") ?: 0.0,
+            m.double("validBefore"), m.str("caFingerprint") ?: "", m.str("state") ?: "valid",
+        )
+    }
+}
+
+/** The certificate a host logs in with (`host_certificate`). */
+data class HostCertificate(val keyName: String, val user: String, val forUser: Boolean, val certificate: KeyCertificate) {
+    companion object {
+        fun from(v: Any?): HostCertificate? {
+            val m = v as? Map<*, *> ?: return null
+            @Suppress("UNCHECKED_CAST")
+            val o = m as Map<String, Any?>
+            return HostCertificate(o.str("keyName") ?: "", o.str("user") ?: "", o.bool("forUser") ?: true, KeyCertificate.from(o["certificate"].obj()))
+        }
     }
 }

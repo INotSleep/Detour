@@ -142,8 +142,10 @@ pub fn changes(base: &BTreeMap<String, SyncRecord>, local: &BTreeMap<String, Syn
     let mut out = Vec::new();
     for (id, r) in local {
         let fields = match base.get(id) {
-            // Only the fields changed here: others may have changed the rest meanwhile.
-            Some(b) if b.coll == r.coll => r.fields.iter().filter(|(k, v)| b.fields.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            // Only the fields changed here: others may have changed the rest meanwhile. A field
+            // the base lacks (written before this version had it) and empty here is no change:
+            // writing it would undo what a device that knows the field set meanwhile.
+            Some(b) if b.coll == r.coll => r.fields.iter().filter(|(k, v)| b.fields.get(*k).unwrap_or(&Value::Null) != *v).map(|(k, v)| (k.clone(), v.clone())).collect(),
             _ => r.fields.clone(),
         };
         if !fields.is_empty() {
@@ -451,6 +453,20 @@ mod tests {
         assert!(matches!(&ch[0], Change::Put { id, fields, .. } if id == "a" && fields.len() == 1 && fields.contains_key("name")));
         assert!(matches!(&ch[1], Change::Put { id, fields, .. } if id == "c" && fields.len() == 2));
         assert!(matches!(&ch[2], Change::Delete { id } if id == "b"));
+    }
+
+    #[test]
+    fn a_field_new_to_this_version_and_empty_is_no_change() {
+        // Synced before keys had certificates; another device may have given one since.
+        let k = crate::keys::generate("k", KeyAlgorithm::Ed25519, None, false).unwrap();
+        let mut old = fields_of(&k, &[]);
+        old.remove("certificate");
+        let base = BTreeMap::from([(k.id.clone(), SyncRecord { coll: Coll::Key, fields: old })]);
+        let local = BTreeMap::from([(k.id.clone(), SyncRecord { coll: Coll::Key, fields: fields_of(&k, &[]) })]);
+        assert!(changes(&base, &local).is_empty());
+        let mut named = local.clone();
+        named.get_mut(&k.id).unwrap().fields.insert("certificate".into(), Value::from("ssh-ed25519-cert-v01@openssh.com AAAA"));
+        assert!(matches!(&changes(&base, &named)[..], [Change::Put { fields, .. }] if fields.len() == 1 && fields.contains_key("certificate")));
     }
 
     #[test]

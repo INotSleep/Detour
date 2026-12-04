@@ -1361,8 +1361,97 @@ pub async fn keys(ctx: &Ctx) -> Res<()> {
         print_json(&d["keys"]);
         return Ok(());
     }
-    let rows = d["keys"].as_array().into_iter().flatten().map(|k| vec![s(&k["name"]), format!("{}{}", s(&k["algorithm"]), k["bits"].as_u64().map(|b| format!(" {b}")).unwrap_or_default()), s(&k["fingerprint"])]).collect();
+    let rows = d["keys"].as_array().into_iter().flatten().map(|k| vec![s(&k["name"]), format!("{}{}", s(&k["algorithm"]), k["bits"].as_u64().map(|b| format!(" {b}")).unwrap_or_default()), s(&k["fingerprint"]), cert_text(&k["certificate"])]).collect();
     table(&t().headers_keys, rows);
+    Ok(())
+}
+
+/// A date and time in UTC, `2027-01-12 14:00 UTC`.
+fn utc(ms: i64) -> String {
+    let (days, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000) / 60_000);
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rest / 60, rest % 60)
+}
+
+/// A key's certificate as one cell: its state, and until when it is valid (from when, before then).
+fn cert_text(c: &Value) -> String {
+    if !c.is_object() {
+        return String::new();
+    }
+    let states = &t().cert_states;
+    let (state, when) = match s(&c["state"]).as_str() {
+        "notYetValid" => (states[2], format!("{} {}", t().cert_from, utc(c["validAfter"].as_i64().unwrap_or(0)))),
+        other => {
+            let state = match other {
+                "expiresSoon" => states[1],
+                "expired" => states[3],
+                _ => states[0],
+            };
+            (state, c["validBefore"].as_i64().map(|ms| format!("{} {}", t().cert_until, utc(ms))).unwrap_or_else(|| t().cert_forever.into()))
+        }
+    };
+    format!("{state}, {when}")
+}
+
+/// Gives a key the certificate in `file`, or with none removes its certificate.
+pub async fn key_cert(ctx: &Ctx, name: &str, file: Option<&std::path::Path>) -> Res<()> {
+    let d = data(ctx).await?;
+    let k = find(&d["keys"], name, "name", t().unknown_key)?;
+    let text = match file {
+        Some(f) => Some(std::fs::read_to_string(f).map_err(|e| Fail(format!("{}: {e}", f.display())))?),
+        None => None,
+    };
+    let k = ctx.c.call("key_set_certificate", json!({ "vaultId": ctx.vault, "keyId": k["id"], "certificate": text })).await?;
+    if ctx.json {
+        print_json(&k);
+        return Ok(());
+    }
+    match file {
+        Some(_) => eprintln!("{}: {}, {}", t().cert_saved, s(&k["name"]), cert_text(&k["certificate"])),
+        None => eprintln!("{}: {}", t().cert_removed, s(&k["name"])),
+    }
+    Ok(())
+}
+
+/// A host's address, login and the certificate it logs in with.
+pub async fn host_show(ctx: &Ctx, name: &str) -> Res<()> {
+    let h = host(ctx, name).await?;
+    let cert = ctx.c.call("host_certificate", json!({ "vaultId": ctx.vault, "hostId": h["id"] })).await?;
+    if ctx.json {
+        let mut h = h.clone();
+        h["certificate"] = cert;
+        print_json(&h);
+        return Ok(());
+    }
+    let d = data(ctx).await?;
+    let port = if h["port"] == 22 { String::new() } else { format!(":{}", s(&h["port"])) };
+    let labels = &t().labels_host;
+    let mut rows = vec![
+        (labels[0], s(&h["label"])),
+        (labels[1], format!("{}@{}{port}", s(&h["user"]), s(&h["address"]))),
+        (labels[2], s(&h["group"])),
+        (labels[3], login_text(&json!({ "auth": h["auth"] }), &d["keys"])),
+    ];
+    if cert.is_object() {
+        let mut text = format!("{}: {}", s(&cert["keyName"]), cert_text(&cert["certificate"]));
+        if cert["forUser"] == false {
+            text = format!("{text}; {} {}", t().cert_not_for, s(&cert["user"]));
+        }
+        rows.push((labels[4], text));
+    }
+    let width = rows.iter().map(|(l, _)| cols(l)).max().unwrap_or(0);
+    for (label, value) in rows.into_iter().filter(|(_, v)| !v.is_empty()) {
+        println!("{label}{}  {}", " ".repeat(width - cols(label)), crate::conn::visible(&value));
+    }
     Ok(())
 }
 
@@ -1381,15 +1470,26 @@ pub async fn key_gen(ctx: &Ctx, name: &str, algorithm: &str, with_passphrase: bo
 pub async fn key_import(ctx: &Ctx, file: &std::path::Path, name: Option<String>) -> Res<()> {
     let text = std::fs::read_to_string(file).map_err(|e| Fail(format!("{}: {e}", file.display())))?;
     let name = name.unwrap_or_else(|| file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "key".into()));
+    // Its certificate, where ssh looks for it: next to it, as `<file>-cert.pub`.
+    let cert_file = std::path::PathBuf::from(format!("{}-cert.pub", file.display()));
+    let mut certificate = std::fs::read_to_string(&cert_file).ok();
     let mut passphrase: Option<String> = None;
     loop {
-        match ctx.c.call("key_import", json!({ "vaultId": ctx.vault, "name": name, "text": text, "passphrase": passphrase, "remember": true })).await {
+        match ctx.c.call("key_import", json!({ "vaultId": ctx.vault, "name": name, "text": text, "passphrase": passphrase, "remember": true, "certificate": certificate })).await {
             Ok(_) => break,
             Err(e) if e["kind"] == "passphraseRequired" && passphrase.is_none() => passphrase = Some(secret(t().passphrase)?),
+            // A certificate there that isn't this key's: the key comes without it.
+            Err(e) if certificate.is_some() && (e["kind"] == "invalidCertificate" || e["kind"] == "certificateMismatch") => {
+                eprintln!("{}: {}", cert_file.display(), crate::i18n::error_text(&e));
+                certificate = None;
+            }
             Err(e) => return Err(e.into()),
         }
     }
-    eprintln!("{}: {name}", t().key_saved);
+    match certificate {
+        Some(_) => eprintln!("{}: {name} ({})", t().key_saved, t().cert_with),
+        None => eprintln!("{}: {name}", t().key_saved),
+    }
     Ok(())
 }
 
@@ -1740,6 +1840,18 @@ pub async fn my_id(c: &Client, json_out: bool) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn certificate_dates_and_states_read_as_written() {
+        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc(1_800_000_000_000), "2027-01-15 08:00 UTC");
+        assert_eq!(utc(951_782_400_000), "2000-02-29 00:00 UTC");
+        assert_eq!(cert_text(&Value::Null), "");
+        let c = json!({ "state": "expired", "validAfter": 0, "validBefore": 1_800_000_000_000i64 });
+        assert_eq!(cert_text(&c), format!("{}, {} 2027-01-15 08:00 UTC", t().cert_states[3], t().cert_until));
+        let c = json!({ "state": "valid", "validAfter": 0, "validBefore": null });
+        assert_eq!(cert_text(&c), format!("{}, {}", t().cert_states[0], t().cert_forever));
+    }
 
     #[test]
     fn mine_lists_only_my_groups_then_my_no_group() {

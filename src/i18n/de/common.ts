@@ -52,6 +52,8 @@ const de: typeof en = {
     notFound: (what: string) => `Nicht gefunden: ${what}`,
     passphraseRequired: "Der Schlüssel ist mit einer Passphrase geschützt",
     wrongPassphrase: "Falsche Passphrase",
+    invalidCertificate: "Das ist kein OpenSSH-Benutzerzertifikat",
+    certificateMismatch: "Dieses Zertifikat gehört zu einem anderen Schlüssel",
     wrongPassword: "Falsches Passwort",
     keyRejected: "Der Server hat den Schlüssel abgelehnt",
     hostKeyUnknown: "Unbekannter Host-Schlüssel",

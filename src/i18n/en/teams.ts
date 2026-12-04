@@ -300,6 +300,7 @@ const en = {
       algorithm: "Type",
       fingerprint: "Fingerprint",
       privateKey: "Private key",
+      certificate: "Certificate",
     },
   },
 };
