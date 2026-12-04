@@ -32,7 +32,8 @@ pub(crate) fn err(e: Error) -> Value {
 
 /// A Detour file opened with its password.
 async fn open_file(path: &str, password: String) -> Result<detour_core::bundle::Bundle, Value> {
-    let text = std::fs::read(path).map_err(|e| err(e.into()))?;
+    // A Detour file is text of a few megabytes at most; a device or a pipe is not read.
+    let text = detour_core::untrusted::read_regular(std::path::Path::new(path), 64 << 20).map_err(|_| err(detour_core::Error::NotADetourFile))?;
     tokio::task::spawn_blocking(move || detour_core::bundle::open(&text, &password)).await.map_err(|e| err(detour_core::Error::Internal { message: e.to_string() }))?.map_err(err)
 }
 

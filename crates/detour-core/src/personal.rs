@@ -280,8 +280,10 @@ pub fn redeem(vault: &Path, meta: &VaultMeta, code: &str) -> Result<Identity> {
             return Err(Error::InvalidCode);
         }
         let file = offer_file(vault, &code[..LOCATOR]).ok_or(Error::InvalidCode)?;
-        let id = crate::scrypt_identity(&code[LOCATOR..]);
-        let plain = age::decrypt(&id, &std::fs::read(file)?).map_err(|_| Error::InvalidCode)?;
+        let id = crate::shared_scrypt_identity(&code[LOCATOR..]);
+        // An offer is a few hundred bytes; the folder is shared, so nothing else is read.
+        let sealed = crate::untrusted::read_regular(&file, 64 << 10).map_err(|_| Error::InvalidCode)?;
+        let plain = age::decrypt(&id, &sealed).map_err(|_| Error::InvalidCode)?;
         let offer: Offer = serde_json::from_slice(&plain).map_err(|_| Error::InvalidCode)?;
         if offer.vault != meta.id {
             return Err(Error::InvalidCode);

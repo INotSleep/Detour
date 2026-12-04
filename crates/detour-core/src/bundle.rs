@@ -105,7 +105,7 @@ pub fn open(text: &[u8], password: &str) -> Result<Bundle> {
     if !decryptor.is_scrypt() {
         return Err(not_ours());
     }
-    let identity = crate::scrypt_identity(password);
+    let identity = crate::shared_scrypt_identity(password);
     let mut r = decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)).map_err(|_| Error::WrongFilePassword)?;
     let mut plain = Vec::new();
     r.read_to_end(&mut plain).map_err(|_| not_ours())?;
@@ -142,6 +142,35 @@ mod tests {
             forward_agent: false,
             order: None,
         }
+    }
+
+    /// A file sealed with work factor 2^`log_n` (only its header says so: the rest is sealed with 2^10).
+    fn sealed_with_work(log_n: u8) -> Vec<u8> {
+        let mut r = age::scrypt::Recipient::new(SecretString::from("pw".to_owned()));
+        r.set_work_factor(10);
+        let mut raw = Vec::new();
+        let mut w = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient)).unwrap().wrap_output(&mut raw).unwrap();
+        w.write_all(b"{}").unwrap();
+        w.finish().unwrap();
+        let text = String::from_utf8_lossy(&raw).to_string();
+        let line = text.lines().find(|l| l.starts_with("-> scrypt ")).unwrap().to_string();
+        let patched = raw.windows(line.len()).position(|w| w == line.as_bytes()).unwrap();
+        let mut out = raw[..patched].to_vec();
+        out.extend_from_slice(format!("{} {log_n}", line.rsplit_once(' ').unwrap().0).as_bytes());
+        out.extend_from_slice(&raw[patched + line.len()..]);
+        let mut armored = Vec::new();
+        let mut a = age::armor::ArmoredWriter::wrap_output(&mut armored, age::armor::Format::AsciiArmor).unwrap();
+        a.write_all(&out).unwrap();
+        a.finish().unwrap();
+        armored
+    }
+
+    #[test]
+    fn files_asking_for_too_much_work_are_refused_at_once() {
+        let started = std::time::Instant::now();
+        assert!(open(&sealed_with_work(21), "pw").is_err());
+        assert!(open(&sealed_with_work(30), "pw").is_err());
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
     }
 
     #[test]
