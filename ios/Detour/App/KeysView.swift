@@ -131,6 +131,7 @@ private struct KeyDetail: View {
                         LabeledContent("Key ID", value: cert.keyId)
                         LabeledContent("CA") {
                             Text(cert.caFingerprint).font(.caption.monospaced()).multilineTextAlignment(.trailing)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
                         }
                         Button("Replace certificate") { addingCertificate = true }
                         Button("Remove certificate", role: .destructive) { confirmRemoveCertificate = true }
