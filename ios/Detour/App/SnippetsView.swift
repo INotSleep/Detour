@@ -53,9 +53,17 @@ struct SnippetsView: View {
         let name: String
         let snippets: [Snippet]
     }
+
+    private struct TeamSnippet: Identifiable {
+        let team: String
+        let snippet: Snippet
+        var id: String { snippet.id }
+    }
     @State private var editing: Snippet?
     /// A team's snippet, shown to read and copy.
     @State private var viewing: Snippet?
+    /// A team's snippet whose versions are shown.
+    @State private var historyOf: TeamSnippet?
     @State private var adding = false
     @State private var error: String?
     /// A snippet just deleted, for Undo.
@@ -89,6 +97,7 @@ struct SnippetsView: View {
                         ForEach(t.snippets) { s in
                             row(s, open: { viewing = s }).contextMenu {
                                 Button { UIPasteboard.general.string = s.command; Haptics.success() } label: { Label("Copy", systemImage: "doc.on.doc") }
+                                Button { historyOf = TeamSnippet(team: t.id, snippet: s) } label: { Label("History", systemImage: "clock.arrow.circlepath") }
                             }
                         }
                     }
@@ -122,6 +131,7 @@ struct SnippetsView: View {
             .sheet(isPresented: $adding) { SnippetEditor(snippet: nil, saved: { await load() }) }
             .sheet(item: $editing) { s in SnippetEditor(snippet: s, saved: { await load() }) }
             .sheet(item: $viewing) { s in SnippetViewer(snippet: s) }
+            .sheet(item: $historyOf, onDismiss: { Task { await load() } }) { h in RecordHistoryView(vault: h.team, record: h.snippet.id, name: h.snippet.name) }
             .safeAreaInset(edge: .bottom) { undoBar }
             .task { await load() }
             .refreshable { await load() }

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Copy, Download, Ellipsis, FileUp, KeyRound, Lock, Plus, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Ellipsis, FileUp, History, KeyRound, Lock, Plus, Trash2, Upload } from "lucide-react";
 import { api, errorText, isCoreError } from "../lib/api";
 import { parsePrivateKey, suggestKeyName } from "../lib/keys";
 import { copyText, formatDate, useStore } from "../lib/store";
@@ -7,8 +7,9 @@ import type { SshKey, Workspace } from "../lib/types";
 import { atLeast, writable } from "../lib/teams";
 import { Button, Checkbox, ConfirmDialog, Empty, Field, IconButton, Menu, Modal, PageHeader, PasswordInput, Segmented } from "./ui";
 import { useT } from "../i18n";
+import { RecordHistoryDialog } from "./TeamHistory";
 
-type Dialog = { kind: "create" } | { kind: "import" } | { kind: "export"; key: SshKey } | { kind: "passphrase"; key: SshKey } | { kind: "delete"; key: SshKey };
+type Dialog = { kind: "create" } | { kind: "import" } | { kind: "export"; key: SshKey } | { kind: "passphrase"; key: SshKey } | { kind: "delete"; key: SshKey } | { kind: "history"; key: SshKey };
 
 export function algorithmLabel(k: Pick<SshKey, "algorithm" | "bits">) {
   if (k.algorithm === "ed25519") return "Ed25519";
@@ -80,6 +81,7 @@ export function KeysView() {
                   items={[
                     { label: t.keys.savePublic, icon: Download, onSelect: () => savePublic(k) },
                     ...(atLeast(k.access, "secret") ? [{ label: t.keys.exportPrivate, icon: FileUp, onSelect: () => setDialog({ kind: "export", key: k }) }] : []),
+                    ...(vault.kind === "team" && api.real ? [{ label: t.teams.history.history, icon: History, onSelect: () => setDialog({ kind: "history", key: k }) }] : []),
                     ...(atLeast(k.access, "edit")
                       ? [
                           { label: k.hasPassphrase ? t.keys.changePassphrase : t.keys.setPassphrase, icon: Lock, onSelect: () => setDialog({ kind: "passphrase", key: k }) },
@@ -98,6 +100,7 @@ export function KeysView() {
       {dialog?.kind === "import" && <ImportKeyDialog onClose={close} />}
       {dialog?.kind === "export" && <ExportKeyDialog keyItem={dialog.key} onClose={close} />}
       {dialog?.kind === "passphrase" && <PassphraseDialog keyItem={dialog.key} onClose={close} />}
+      {dialog?.kind === "history" && <RecordHistoryDialog vault={vault} record={dialog.key.id} name={dialog.key.name} onClose={close} />}
       {dialog?.kind === "delete" && (
         <ConfirmDialog
           title={t.keys.deleteConfirm.title(dialog.key.name)}

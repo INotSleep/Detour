@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowLeftRight, ArrowRight, Copy, Ellipsis, Globe, Laptop, Loader2, Pencil, Plus, RotateCw, Server, ShieldQuestion, Trash2, type LucideIcon } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, Copy, Ellipsis, Globe, History, Laptop, Loader2, Pencil, Plus, RotateCw, Server, ShieldQuestion, Trash2, type LucideIcon } from "lucide-react";
 import { api, errorText, isCoreError, trustMore, type SecretKind } from "../lib/api";
 import { copyText, sleep, uid, useStore } from "../lib/store";
 import type { Host, Tunnel, Workspace } from "../lib/types";
@@ -7,6 +7,7 @@ import { loginUser } from "../lib/groups";
 import { atLeast, writable } from "../lib/teams";
 import { Button, Checkbox, Empty, Field, IconButton, Menu, Modal, PageHeader, PasswordInput, Switch } from "./ui";
 import { tr, useT } from "../i18n";
+import { RecordHistoryDialog } from "./TeamHistory";
 
 /* ---------- route ---------- */
 
@@ -80,6 +81,9 @@ export function TunnelsView() {
   const canCreate = writable(vault);
   const [editing, setEditing] = useState<Tunnel | "new" | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
+  const [historyOf, setHistoryOf] = useState<Tunnel | null>(null);
+  // A team keeps every version; the demo has no team history to show.
+  const history = vault.kind === "team" && api.real;
   // Each start attempt gets a token; a click while starting invalidates it, so a late result can't flip the switch.
   const attempts = useRef(new Map<string, number>());
   // Async start() and rapid clicks must see the latest state, not the render they were created in.
@@ -221,12 +225,13 @@ export function TunnelsView() {
                 )}
               </div>
 
-              {canEdit ? (
+              {canEdit || history ? (
                 <Menu
                   trigger={(open, isOpen) => <IconButton icon={Ellipsis} label={tx.tunnels.more} className={isOpen ? "pressed" : ""} onClick={open} />}
                   items={[
-                    { label: tx.common.edit, icon: Pencil, onSelect: () => setEditing(t) },
-                    { label: tx.common.delete, icon: Trash2, danger: true, onSelect: () => remove(t) },
+                    ...(canEdit ? [{ label: tx.common.edit, icon: Pencil, onSelect: () => setEditing(t) }] : []),
+                    ...(history ? [{ label: tx.teams.history.history, icon: History, onSelect: () => setHistoryOf(t) }] : []),
+                    ...(canEdit ? [{ label: tx.common.delete, icon: Trash2, danger: true, onSelect: () => remove(t) }] : []),
                   ]}
                 />
               ) : (
@@ -281,6 +286,7 @@ export function TunnelsView() {
           onSaved={(t, wasOn) => wasOn && start(t)}
         />
       )}
+      {historyOf && <RecordHistoryDialog vault={vault} record={historyOf.id} name={historyOf.name} onClose={() => setHistoryOf(null)} />}
     </div>
   );
 }

@@ -291,6 +291,9 @@ const uk: typeof en = {
       viaHostId: "Через хост",
       kind: "Тип",
       passphrase: "Пароль ключа",
+      algorithm: "Тип",
+      fingerprint: "Відбиток",
+      privateKey: "Приватний ключ",
     },
   },
 };

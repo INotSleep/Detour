@@ -304,6 +304,50 @@
 "After 1 hour" = "Após 1 hora";
 "Never" = "Nunca";
 
+/* Team history */
+"History · %@" = "Histórico · %@";
+"Deleted" = "Excluídos";
+"Restore" = "Restaurar";
+"Show more" = "Mostrar mais";
+"Nothing yet" = "Nada ainda";
+"You" = "Você";
+"this device" = "este dispositivo";
+"device %@" = "dispositivo %@";
+"Undo this change" = "Desfazer esta alteração";
+"Go back to this point" = "Voltar a este ponto";
+"Undo this device from here" = "Desfazer este dispositivo a partir daqui";
+"Current" = "Atual";
+"Restore this version" = "Restaurar esta versão";
+"Rejected" = "Rejeitado";
+"changed" = "alterado";
+"empty" = "vazio";
+"Nothing to change" = "Nada a alterar";
+"No edit access: stays as it is" = "Sem acesso de edição: fica como está";
+"Comes back" = "Volta";
+"Gets deleted" = "Será excluído";
+"Go back" = "Voltar";
+"Undo change" = "Desfazer alteração";
+"Undo device changes" = "Desfazer alterações do dispositivo";
+"Restore version" = "Restaurar versão";
+"%@ \"%@\"" = "%1$@ \"%2$@\"";
+"%@ \"%@\" added" = "%1$@ \"%2$@\": adicionado";
+"%@ \"%@\" changed" = "%1$@ \"%2$@\": alterado";
+"%@ \"%@\" deleted" = "%1$@ \"%2$@\": excluído";
+"%@ \"%@\" restored" = "%1$@ \"%2$@\": restaurado";
+"Team created" = "Equipe criada";
+"Team renamed to \"%@\"" = "Equipe renomeada para \"%@\"";
+"%@ added to the team" = "%@ adicionado à equipe";
+"%@: role changed" = "%@: função alterada";
+"%@ removed from the team" = "%@ removido da equipe";
+"%@: view · \"%@\"" = "%1$@: ver · \"%2$@\"";
+"%@: secret · \"%@\"" = "%1$@: segredo · \"%2$@\"";
+"%@: edit · \"%@\"" = "%1$@: editar · \"%2$@\"";
+"%@: none · \"%@\"" = "%1$@: nenhum · \"%2$@\"";
+"Tags" = "Tags";
+"Auth" = "Autenticação";
+"Target" = "Destino";
+"Via host" = "Via host";
+
 /* Android */
 "Address from the server, host:port" = "Endereço a partir do servidor, host:porta";
 "Address on the phone, host:port" = "Endereço no telefone, host:porta";

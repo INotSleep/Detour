@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, Ellipsis, History, Loader2, RotateCcw, Undo2 } from "lucide-react";
 import { api, errorText, type DeletedRecord, type Rollback, type RollbackItem, type TeamChange, type TeamLogEntry } from "../lib/api";
 import { formatAgo, useStore } from "../lib/store";
-import type { Vault } from "../lib/types";
+import type { Coll, SshKey, Tunnel, Vault } from "../lib/types";
 import { useT, type Dict } from "../i18n";
 import { show } from "./ConflictDialog";
+import { algorithmLabel } from "./KeysView";
 import { Button, IconButton, Menu, Modal } from "./ui";
 
 /** Goes back and offers to undo it. */
@@ -50,12 +51,24 @@ function changeText(t: Dict, c: TeamChange): string {
   }
 }
 
-/** Fields that are bookkeeping, not something a person set. */
-const HIDDEN = new Set(["order", "forwardAgent"]);
+/** Fields that are bookkeeping, or follow from another field shown (a key's fingerprint), not something a person set. */
+const HIDDEN = new Set(["order", "forwardAgent", "createdAt", "publicKey", "hasPassphrase", "bits"]);
 const isEmpty = (v: unknown) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && v.length === 0);
 
+/** A field's value in words, as the rest of the app names it: a tunnel's host by its name, its type, a key's type. */
+function useFieldValue(vault: Vault) {
+  const t = useT();
+  const { ws } = useStore();
+  return (coll: Coll | null, field: string, v: unknown, fields?: Record<string, unknown>): string => {
+    if (coll === "tunnel" && field === "kind" && typeof v === "string" && v in t.tunnels.kinds) return t.tunnels.kinds[v as Tunnel["kind"]];
+    if (coll === "tunnel" && field === "viaHostId" && typeof v === "string") return ws.hosts.find((h) => h.vaultId === vault.id && h.id === v)?.label ?? "?";
+    if (coll === "key" && field === "algorithm" && typeof v === "string") return algorithmLabel({ algorithm: v as SshKey["algorithm"], bits: typeof fields?.bits === "number" ? fields.bits : undefined });
+    return show(v);
+  };
+}
+
 /** One change of an entry, marked when it was not accepted. */
-function ChangeLine({ c, fields }: { c: TeamChange; fields: boolean }) {
+function ChangeLine({ vault, c, fields }: { vault: Vault; c: TeamChange; fields: boolean }) {
   const t = useT();
   if (c.rejected) {
     return (
@@ -67,18 +80,19 @@ function ChangeLine({ c, fields }: { c: TeamChange; fields: boolean }) {
   return (
     <div>
       <div className="strong-ish">{changeText(t, c)}</div>
-      {fields && <ChangeFields c={c} />}
+      {fields && <ChangeFields vault={vault} c={c} />}
     </div>
   );
 }
 
 /** What a change set: "Address: 10.0.0.2 · Password: changed". */
-function ChangeFields({ c }: { c: TeamChange }) {
+function ChangeFields({ vault, c }: { vault: Vault; c: TeamChange }) {
   const t = useT();
+  const value = useFieldValue(vault);
   const label: Record<string, string> = t.teams.conflicts.field;
   // A new record: only what it was given, not its empty fields, nor the name already in the line above.
   const shown = Object.entries(c.fields).filter(([k, v]) => !HIDDEN.has(k) && !(c.kind === "created" && (k === "label" || k === "name" || isEmpty(v))));
-  const parts = [...shown.map(([k, v]) => `${label[k] ?? k}: ${show(v)}`), ...c.secrets.map((k) => `${label[k] ?? k}: ${t.teams.history.secretSet}`)];
+  const parts = [...shown.map(([k, v]) => `${label[k] ?? k}: ${value(c.coll, k, v, c.fields)}`), ...c.secrets.map((k) => `${label[k] ?? k}: ${t.teams.history.secretSet}`)];
   if (parts.length === 0) return null;
   return <div className="history-fields mono">{parts.join(" · ")}</div>;
 }
@@ -160,7 +174,7 @@ export function TeamHistory({ vault }: { vault: Vault }) {
                 <div className="feed-item history-row" key={e.entry}>
                   <div className="grow">
                     {e.changes.map((c, i) => (
-                      <ChangeLine key={i} c={c} fields={c.kind === "changed"} />
+                      <ChangeLine key={i} vault={vault} c={c} fields={c.kind === "changed"} />
                     ))}
                     <div className="muted small">{whoAndWhere(t, e)}</div>
                   </div>
@@ -192,6 +206,7 @@ function RollbackDialog({ vault, to, title, onClose, onDone }: { vault: Vault; t
   const t = useT();
   const h = t.teams.history;
   const label: Record<string, string> = t.teams.conflicts.field;
+  const value = useFieldValue(vault);
   const { toast } = useStore();
   const rollback = useRollback(vault);
   const [items, setItems] = useState<RollbackItem[] | null>(null);
@@ -247,18 +262,18 @@ function RollbackDialog({ vault, to, title, onClose, onDone }: { vault: Vault; t
                 {i.action === "restore" && <span className="chip">{h.willRestore}</span>}
                 {i.action === "remove" && <span className="chip warn">{h.willRemove}</span>}
               </div>
-              {i.action !== "remove" && i.fields.length > 0 && (
+              {i.action !== "remove" && i.fields.some((f) => !HIDDEN.has(f.field)) && (
                 <div className="plan-fields">
-                  {i.fields.map((f) => (
+                  {i.fields.filter((f) => !HIDDEN.has(f.field)).map((f) => (
                     <div className="plan-field" key={f.field}>
                       <span className="diff-field">{label[f.field] ?? f.field}</span>
                       {f.secret ? (
                         <span className="muted">{h.secretSet}</span>
                       ) : (
                         <span className="plan-change mono">
-                          <span className="muted strike">{show(f.from)}</span>
+                          <span className="muted strike">{value(i.coll, f.field, f.from)}</span>
                           <ArrowRight size={12} className="muted" />
-                          <span>{show(f.to)}</span>
+                          <span>{value(i.coll, f.field, f.to)}</span>
                         </span>
                       )}
                     </div>
@@ -305,7 +320,7 @@ export function RecordHistoryDialog({ vault, record, name, onClose }: { vault: V
             <div className="feed-item history-row" key={e.entry}>
               <div className="grow">
                 {e.changes.map((c, j) => (
-                  <ChangeLine key={j} c={c} fields={c.kind === "changed" || c.kind === "created"} />
+                  <ChangeLine key={j} vault={vault} c={c} fields={c.kind === "changed" || c.kind === "created"} />
                 ))}
                 <div className="muted small">{whoAndWhere(t, e)}</div>
               </div>

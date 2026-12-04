@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -166,7 +167,7 @@ fun TeamsScreen() {
         BackHandler(active && opened != null) { opened = null }
         Pushed(opened) { id ->
             teams.firstNotNullOfOrNull { it.view?.takeIf { v -> v.id == id } }?.let { v ->
-                TeamDetailPage(v, reload = { teams = loadTeams() }) { opened = null }
+                TeamDetailPage(v, active, reload = { teams = loadTeams() }) { opened = null }
             }
         }
     }
@@ -192,8 +193,9 @@ private fun roleName(role: String) = when (role) {
 
 /** A team: where it is kept, how syncing it goes, its members, removing it from the devices. */
 @Composable
-private fun TeamDetailPage(team: TeamEntry.TeamView, reload: suspend () -> Unit, close: () -> Unit) {
+private fun TeamDetailPage(team: TeamEntry.TeamView, active: Boolean, reload: suspend () -> Unit, close: () -> Unit) {
     var current by remember { mutableStateOf<TeamEntry.TeamView?>(null) }
+    var history by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -224,47 +226,56 @@ private fun TeamDetailPage(team: TeamEntry.TeamView, reload: suspend () -> Unit,
         }
     }
 
-    PushedPage(tv.name, t("Teams"), close, refresh = { sync() }) {
-        tv.remote?.let { r ->
-            section(key = "remote") {
-                Cell {
-                    Column(Modifier.weight(1f)) {
-                        Text(r.url, color = colors.label, fontSize = 15.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            syncStatusText(r.pending, r.syncedAt, r.error, syncing), fontSize = 13.sp,
-                            color = if (r.error != null) colors.red else if (r.pending) colors.orange else colors.secondary,
-                        )
+    Box(Modifier.fillMaxSize()) {
+        PushedPage(tv.name, t("Teams"), close, refresh = { sync() }) {
+            tv.remote?.let { r ->
+                section(key = "remote") {
+                    Cell {
+                        Column(Modifier.weight(1f)) {
+                            Text(r.url, color = colors.label, fontSize = 15.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                syncStatusText(r.pending, r.syncedAt, r.error, syncing), fontSize = 13.sp,
+                                color = if (r.error != null) colors.red else if (r.pending) colors.orange else colors.secondary,
+                            )
+                        }
+                    }
+                    val e = r.error
+                    if (e?.kind == "driveSignIn" && e.provider != null) {
+                        DriveSignInAgainRows(DriveSignInNeed(e.provider, e.account), last = true) { scope.launch { sync() } }
+                    } else {
+                        ButtonCell(t("Sync now"), busy = syncing, last = true) { scope.launch { sync() } }
                     }
                 }
-                val e = r.error
-                if (e?.kind == "driveSignIn" && e.provider != null) {
-                    DriveSignInAgainRows(DriveSignInNeed(e.provider, e.account), last = true) { scope.launch { sync() } }
-                } else {
-                    ButtonCell(t("Sync now"), busy = syncing, last = true) { scope.launch { sync() } }
+            }
+            if (!tv.joined) {
+                section(key = "waiting") {
+                    Cell(last = true) { Text(t("Waiting for an admin to add your Detour ID"), color = colors.orange, fontSize = 17.sp) }
                 }
             }
-        }
-        if (!tv.joined) {
-            section(key = "waiting") {
-                Cell(last = true) { Text(t("Waiting for an admin to add your Detour ID"), color = colors.orange, fontSize = 17.sp) }
-            }
-        }
-        section(t("Members"), key = "members") {
-            tv.members.forEachIndexed { i, m ->
-                Cell(last = i == tv.members.lastIndex) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (m.isYou) t("%@ (you)", m.name) else m.name, color = colors.label, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(m.fingerprint, color = colors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            section(t("Members"), key = "members") {
+                tv.members.forEachIndexed { i, m ->
+                    Cell(last = i == tv.members.lastIndex) {
+                        Column(Modifier.weight(1f)) {
+                            Text(if (m.isYou) t("%@ (you)", m.name) else m.name, color = colors.label, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(m.fingerprint, color = colors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(roleName(m.role), color = colors.secondary, fontSize = 13.sp)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(roleName(m.role), color = colors.secondary, fontSize = 13.sp)
                 }
             }
+            if (tv.joined) {
+                section(key = "history") {
+                    ChevronCell(t("History"), icon = Icons.Outlined.History, last = true) { history = true }
+                }
+            }
+            section(key = "remove") {
+                ButtonCell(t("Remove from all devices"), icon = Icons.Outlined.Delete, destructive = true, last = true) { confirmRemove = true }
+            }
+            errorItem(error)
         }
-        section(key = "remove") {
-            ButtonCell(t("Remove from all devices"), icon = Icons.Outlined.Delete, destructive = true, last = true) { confirmRemove = true }
-        }
-        errorItem(error)
+        BackHandler(active && history) { history = false }
+        Pushed(tv.id.takeIf { history }) { id -> TeamHistoryPage(id, tv.name) { history = false } }
     }
     if (confirmRemove) {
         Confirm(

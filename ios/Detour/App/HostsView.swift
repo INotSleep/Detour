@@ -16,6 +16,8 @@ struct HostsView: View {
     @State private var deleted: Deleted?
     @State private var deletedAt = Date.distantPast
     @State private var ownLogin: Host?
+    /// A team host whose versions are shown.
+    @State private var historyOf: Host?
     @State private var folderTeam: PendingTeam?
     /// A group being named: a new one (`from` nil) or one renamed.
     @State private var naming: Naming?
@@ -165,6 +167,7 @@ struct HostsView: View {
             .sheet(isPresented: $joining) { SyncJoinView() }
             .sheet(item: $editing) { t in HostEditor(hostId: t.id.isEmpty ? nil : t.id, vault: vault?.id ?? VaultData.personal, saved: { await app.reload() }) }
             .sheet(item: $ownLogin) { h in OwnLoginEditor(host: h, saved: { await app.reload() }) }
+            .sheet(item: $historyOf) { h in RecordHistoryView(vault: h.vaultId, record: h.id, name: h.label) }
             .sheet(item: $folderTeam) { t in TeamFromDriveView(team: t) }
             .sheet(item: $settingsOf) { g in
                 if let v = vault { GroupSettingsView(vault: v, group: g) }
@@ -328,6 +331,7 @@ struct HostsView: View {
                 Button { UIPasteboard.general.string = sshCommand(host); Haptics.success() } label: { Label("Copy ssh command", systemImage: "doc.on.doc") }
                 if host.vaultId != VaultData.personal {
                     Button { ownLogin = host } label: { Label("My login", systemImage: "person.badge.key") }
+                    Button { historyOf = host } label: { Label("History", systemImage: "clock.arrow.circlepath") }
                 }
                 if canDrag(host) {
                     // Also without dragging: into another group, last.

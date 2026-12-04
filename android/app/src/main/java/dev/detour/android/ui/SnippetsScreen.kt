@@ -60,6 +60,8 @@ fun SnippetsScreen() {
     var editing by remember { mutableStateOf<Snippet?>(null) }
     /** A team's snippet, shown to read and copy. */
     var viewing by remember { mutableStateOf<Snippet?>(null) }
+    /** A team's snippet whose versions are shown, with its team. */
+    var historyOf by remember { mutableStateOf<Pair<String, Snippet>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     /** A snippet just deleted, for Undo. */
     var deleted by remember { mutableStateOf<Snippet?>(null) }
@@ -143,7 +145,7 @@ fun SnippetsScreen() {
                     for (g in teams) {
                         section(g.name, key = g.id) {
                             g.snippets.forEachIndexed { i, s ->
-                                SnippetRow(s, last = i == g.snippets.lastIndex, open = { viewing = s })
+                                SnippetRow(s, last = i == g.snippets.lastIndex, open = { viewing = s }, history = { historyOf = g.id to s })
                             }
                         }
                     }
@@ -156,11 +158,12 @@ fun SnippetsScreen() {
     }
     editing?.let { s -> SnippetEditor(s.takeIf { it.id.isNotEmpty() }, saved = { load() }) { editing = null } }
     viewing?.let { s -> SnippetViewer(s) { viewing = null } }
+    historyOf?.let { (team, s) -> RecordHistorySheet(team, s.id, s.name) { historyOf = null; scope.launch { load() } } }
 }
 
 /** A snippet's name and its command under it; a long press shows what iOS puts in a swipe. */
 @Composable
-private fun SnippetRow(s: Snippet, last: Boolean, open: () -> Unit, edit: (() -> Unit)? = null, delete: (() -> Unit)? = null) {
+private fun SnippetRow(s: Snippet, last: Boolean, open: () -> Unit, edit: (() -> Unit)? = null, delete: (() -> Unit)? = null, history: (() -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
     Box {
         SwipeActions(listOfNotNull(delete?.let { deleteAction(it) }, edit?.let { editAction(it) })) {
@@ -174,6 +177,7 @@ private fun SnippetRow(s: Snippet, last: Boolean, open: () -> Unit, edit: (() ->
         DropdownMenu(menu, { menu = false }) {
             if (edit != null) DropdownMenuItem(leadingIcon = menuIcon("Edit"), text = { Text(t("Edit")) }, onClick = { menu = false; edit() })
             DropdownMenuItem(leadingIcon = menuIcon("Copy"), text = { Text(t("Copy")) }, onClick = { menu = false; Clipboard.copy(s.command) })
+            if (history != null) DropdownMenuItem(leadingIcon = menuIcon("History"), text = { Text(t("History")) }, onClick = { menu = false; history() })
             if (delete != null) DropdownMenuItem(leadingIcon = menuIcon("Delete"), text = { Text(t("Delete"), color = colors.red) }, onClick = { menu = false; delete() })
         }
     }
