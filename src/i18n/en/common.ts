@@ -53,6 +53,8 @@ const en = {
     notFound: (what: string) => `Not found: ${what}`,
     passphraseRequired: "The key is protected with a passphrase",
     wrongPassphrase: "Wrong key passphrase",
+    invalidCertificate: "This is not an OpenSSH user certificate",
+    certificateMismatch: "This certificate is for another key",
     wrongPassword: "Wrong password",
     keyRejected: "The server didn't accept the key",
     hostKeyUnknown: "Unknown host key",

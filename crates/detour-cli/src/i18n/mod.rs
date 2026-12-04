@@ -74,7 +74,20 @@ pub struct T {
     pub timed_out: &'static str,
     pub core_unreachable: &'static str,
     pub headers_hosts: [&'static str; 4],
-    pub headers_keys: [&'static str; 3],
+    pub headers_keys: [&'static str; 4],
+    /// A certificate valid, expiring soon, not yet valid, expired.
+    pub cert_states: [&'static str; 4],
+    pub cert_from: &'static str,
+    pub cert_until: &'static str,
+    pub cert_forever: &'static str,
+    pub cert_saved: &'static str,
+    pub cert_removed: &'static str,
+    /// After a key imported with the certificate next to its file.
+    pub cert_with: &'static str,
+    /// Before the user a certificate doesn't let the key log in as.
+    pub cert_not_for: &'static str,
+    /// `hosts show`: name, address, group, login, certificate.
+    pub labels_host: [&'static str; 5],
     pub headers_files: [&'static str; 3],
     pub headers_tunnels: [&'static str; 4],
     pub headers_proxies: [&'static str; 4],

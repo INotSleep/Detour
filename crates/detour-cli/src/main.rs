@@ -117,6 +117,7 @@ enum Hosts {
         opts: HostOpts,
     },
     Rm { host: String },
+    Show { host: String },
     Move {
         host: String,
         #[arg(long)]
@@ -245,6 +246,14 @@ enum Keys {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
+    Rm { key: String },
+    #[command(subcommand)]
+    Cert(KeyCert),
+}
+
+#[derive(Subcommand)]
+enum KeyCert {
+    Add { key: String, file: PathBuf },
     Rm { key: String },
 }
 
@@ -509,6 +518,7 @@ async fn run(command: Command, dir: &std::path::Path, team: Option<String>, json
         Command::Hosts(Hosts::Add { name, opts }) => cmds::host_add(&ctx, &name, opts).await?,
         Command::Hosts(Hosts::Edit { host, name, opts }) => cmds::host_edit(&ctx, &host, name, opts).await?,
         Command::Hosts(Hosts::Rm { host }) => cmds::host_rm(&ctx, &host).await?,
+        Command::Hosts(Hosts::Show { host }) => cmds::host_show(&ctx, &host).await?,
         Command::Hosts(Hosts::Move { host, group, before, last: _, mine: true }) => cmds::mine_host_move(&ctx, &host, group.as_deref(), before.as_deref()).await?,
         Command::Hosts(Hosts::Move { host, group, before, last: _, mine: false }) => cmds::host_move(&ctx, &host, group.as_deref(), before.as_deref()).await?,
         Command::Groups(Groups::Ls { mine }) => cmds::groups(&ctx, mine).await?,
@@ -561,6 +571,8 @@ async fn run(command: Command, dir: &std::path::Path, team: Option<String>, json
         Command::Keys(Keys::Import { file, name }) => cmds::key_import(&ctx, &file, name).await?,
         Command::Keys(Keys::Export { key, output }) => cmds::key_export(&ctx, &key, output).await?,
         Command::Keys(Keys::Rm { key }) => cmds::key_rm(&ctx, &key).await?,
+        Command::Keys(Keys::Cert(KeyCert::Add { key, file })) => cmds::key_cert(&ctx, &key, Some(&file)).await?,
+        Command::Keys(Keys::Cert(KeyCert::Rm { key })) => cmds::key_cert(&ctx, &key, None).await?,
         Command::Snippets(Snippets::Ls) => cmds::snippets(&ctx).await?,
         Command::Snippets(Snippets::Add { name, command }) => cmds::snippet_add(&ctx, &name, &command.join(" ")).await?,
         Command::Snippets(Snippets::Rm { name }) => cmds::snippet_rm(&ctx, &name).await?,

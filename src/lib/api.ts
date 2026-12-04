@@ -12,11 +12,11 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { fakeKeyMaterial, parsePrivateKey } from "./keys";
+import { fakeKeyMaterial, parseCertificate, parsePrivateKey } from "./keys";
 import { mockSecrets } from "./mockData";
 import { mockFiles } from "./mockFiles";
 import { mockLocal } from "./mockLocal";
-import type { ActivityItem, Coll, Conflict, Group, GroupPrefs, Host, Layout, Level, OwnLogin, Problem, ProxyKind, ProxySecret, Role, SavedProxy, Snippet, SshKey, Tunnel } from "./types";
+import type { ActivityItem, Coll, Conflict, Group, GroupPrefs, Host, KeyCertificate, Layout, Level, OwnLogin, Problem, ProxyKind, ProxySecret, Role, SavedProxy, Snippet, SshKey, Tunnel } from "./types";
 import { demoSync } from "./mockSync";
 
 export interface CoreInfo {
@@ -29,6 +29,7 @@ export interface CoreInfo {
 /** Errors from detour-core, see `detour_core::Error`. */
 export type CoreError =
   | { kind: "locked" | "alreadyInitialized" | "notInitialized" | "wrongMasterPassword" | "passphraseRequired" | "wrongPassphrase" | "agentUnavailable" }
+  | { kind: "invalidCertificate" | "certificateMismatch" }
   | { kind: "notFound"; what: string }
   | { kind: "invalidKey"; reason: string }
   | { kind: "needSecret"; secret: SecretKind; prompt: string }
@@ -80,6 +81,8 @@ export function errorText(e: unknown): string {
     case "invalidKey": return keyReason(e.reason);
     case "passphraseRequired": return t.passphraseRequired;
     case "wrongPassphrase": return t.wrongPassphrase;
+    case "invalidCertificate": return t.invalidCertificate;
+    case "certificateMismatch": return t.certificateMismatch;
     case "needSecret": return e.prompt;
     case "authFailed": return e.secret === "password" ? t.wrongPassword : e.secret === "passphrase" ? t.wrongPassphrase : t.keyRejected;
     case "hostKeyUnknown": return t.hostKeyUnknown;
@@ -547,6 +550,13 @@ function demoAgentAsks(): AgentRequest[] {
 
 const demoUnlocked = () => !/[?&](setup|locked)\b/.test(location.search);
 
+/** The demo's stand-in for the core's check of a certificate. */
+async function demoCertificate(text: string): Promise<KeyCertificate> {
+  const c = await parseCertificate(text);
+  if (!c) throw { kind: "invalidCertificate" } satisfies CoreError;
+  return c;
+}
+
 function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], privateKey: string, passphrase: string | null, remember: boolean): SshKey {
   const m = fakeKeyMaterial(algorithm === "rsa" ? "rsa" : "ed25519", name);
   const id = `k${Date.now().toString(36)}`;
@@ -785,8 +795,12 @@ export const api = {
 
   /** The demo's key files: downloads, named as the export names them. */
   async keyFilesSave(dir: string, keys: { key: SshKey; name: string }[]): Promise<string[]> {
-    for (const { key, name } of keys) await api.writeTextFile(name, await api.keyExport(key, null));
-    return keys.map(({ name }) => `${dir}${name}`);
+    for (const { key, name } of keys) {
+      await api.writeTextFile(name, await api.keyExport(key, null));
+      if (key.certificate) await api.writeTextFile(`${name}-cert.pub`, `${key.certificate.line}
+`);
+    }
+    return keys.flatMap(({ key, name }) => [`${dir}${name}`, ...(key.certificate ? [`${dir}${name}-cert.pub`] : [])]);
   },
 
   /** Hosts of a vault as ~/.ssh/config entries, made by the core; with `keyDir` their keys are saved there. */
@@ -883,12 +897,21 @@ export const api = {
     return demoKey(vaultId, name, algorithm, "", passphrase, remember);
   },
 
-  async keyImport(vaultId: string, name: string, text: string, passphrase: string | null, remember: boolean): Promise<SshKey> {
-    if (api.usesCore(vaultId)) return { ...(await invoke<KeyView>("key_import", { vaultId, name, text, passphrase, remember })), vaultId };
+  /** With `certificate`, the key comes with it (it must be the key's own). */
+  async keyImport(vaultId: string, name: string, text: string, passphrase: string | null, remember: boolean, certificate: string | null = null): Promise<SshKey> {
+    if (api.usesCore(vaultId)) return { ...(await invoke<KeyView>("key_import", { vaultId, name, text, passphrase, remember, certificate })), vaultId };
     const parsed = parsePrivateKey(text);
     if (!parsed.ok) throw { kind: "invalidKey", reason: parsed.error } satisfies CoreError;
     if (/ENCRYPTED|aes256/.test(text) && !passphrase) throw { kind: "passphraseRequired" } satisfies CoreError;
-    return demoKey(vaultId, name, parsed.algorithm, text.trim(), passphrase, remember);
+    const cert = certificate ? await demoCertificate(certificate) : undefined;
+    return { ...demoKey(vaultId, name, parsed.algorithm, text.trim(), passphrase, remember), certificate: cert };
+  },
+
+  /** Gives a key its OpenSSH certificate; null removes it. */
+  async keySetCertificate(key: SshKey, certificate: string | null): Promise<SshKey> {
+    if (api.usesCore(key.vaultId)) return { ...(await invoke<KeyView>("key_set_certificate", { vaultId: key.vaultId, keyId: key.id, certificate })), vaultId: key.vaultId, access: key.access };
+    // The demo's keys are made up, so whether it is theirs can't be checked here.
+    return { ...key, certificate: certificate ? await demoCertificate(certificate) : undefined };
   },
 
   async keyExport(key: SshKey, passphrase: string | null): Promise<string> {

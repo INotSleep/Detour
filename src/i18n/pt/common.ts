@@ -52,6 +52,8 @@ const pt: typeof en = {
     notFound: (what: string) => `Não encontrado: ${what}`,
     passphraseRequired: "A chave está protegida por uma frase secreta",
     wrongPassphrase: "Frase secreta da chave incorreta",
+    invalidCertificate: "Isto não é um certificado de usuário do OpenSSH",
+    certificateMismatch: "Este certificado é de outra chave",
     wrongPassword: "Senha incorreta",
     keyRejected: "O servidor não aceitou a chave",
     hostKeyUnknown: "Chave do host desconhecida",

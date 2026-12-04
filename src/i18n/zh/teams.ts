@@ -291,6 +291,7 @@ const zh: typeof en = {
       viaHostId: "经由主机",
       kind: "类型",
       passphrase: "密钥密码短语",
+      certificate: "证书",
     },
   },
 };

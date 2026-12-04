@@ -52,6 +52,8 @@ const zh: typeof en = {
     notFound: (what: string) => `未找到：${what}`,
     passphraseRequired: "该密钥受密码短语保护",
     wrongPassphrase: "密钥密码短语错误",
+    invalidCertificate: "这不是 OpenSSH 用户证书",
+    certificateMismatch: "此证书属于另一个密钥",
     wrongPassword: "密码错误",
     keyRejected: "服务器未接受该密钥",
     hostKeyUnknown: "未知的主机密钥",

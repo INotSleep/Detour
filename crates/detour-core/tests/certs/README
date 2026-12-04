@@ -1,0 +1,5 @@
+Public halves only, made with OpenSSH's ssh-keygen (the private keys were thrown away):
+
+ssh-keygen -t ed25519 -f ca; ssh-keygen -t ed25519 -f id_user; ssh-keygen -t rsa -b 2048 -f id_rsa_user
+ssh-keygen -s ca -I forever@ci -n deploy,root -z 9 -O clear -O permit-pty id_user.pub
+ssh-keygen -s ca -I rsa@ci -n deploy -z 7 id_rsa_user.pub

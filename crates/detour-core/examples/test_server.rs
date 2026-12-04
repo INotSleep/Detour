@@ -8,6 +8,10 @@
 //! Also serves Git repositories on this machine to user `git` with any key,
 //! through the installed `git`: `ssh://git@127.0.0.1:2222/C:/repos/team.git`.
 //!
+//! With DETOUR_TEST_CA set to a CA's public key file, user `demo` logs in only with a
+//! certificate that CA signed for `demo` (`ssh-keygen -s ca -I id -n demo key.pub`), as with
+//! OpenSSH's `TrustedUserCAKeys`; a key alone is refused.
+//!
 //! SFTP runs OpenSSH's `sftp-server` (Git for Windows ships one) in the
 //! directory given by DETOUR_SFTP_ROOT, or the current one.
 
@@ -21,6 +25,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[derive(Clone)]
 struct Srv {
     password: String,
+    /// See DETOUR_TEST_CA.
+    ca: Option<russh::keys::ssh_key::Fingerprint>,
     line: String,
     /// Input of the `git` process this connection runs, if any.
     git: Option<Arc<tokio::sync::Mutex<tokio::process::ChildStdin>>>,
@@ -55,7 +61,15 @@ impl server::Handler for Srv {
     }
 
     async fn auth_publickey(&mut self, user: &str, _: server::VerifiedPublicKey<'_>) -> Result<server::Auth, Self::Error> {
-        Ok(if user == "demo" || user == "git" { server::Auth::Accept } else { server::Auth::reject() })
+        let demo = user == "demo" && self.ca.is_none();
+        Ok(if demo || user == "git" { server::Auth::Accept } else { server::Auth::reject() })
+    }
+
+    async fn auth_openssh_certificate(&mut self, user: &str, cert: &russh::keys::Certificate) -> Result<server::Auth, Self::Error> {
+        let Some(ca) = &self.ca else { return Ok(server::Auth::reject()) };
+        let ok = user == "demo" && cert.validate([ca]).is_ok() && cert.cert_type().is_user() && cert.valid_principals().iter().any(|p| p == user);
+        println!("certificate {:?} for {user}: {}", cert.key_id(), if ok { "accepted" } else { "refused" });
+        Ok(if ok { server::Auth::Accept } else { server::Auth::reject() })
     }
 
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
@@ -238,5 +252,11 @@ async fn main() {
     println!("host key {}", key.public_key().fingerprint(Default::default()));
     println!("listening on 127.0.0.1:{port}, user demo / {password}");
     let config = Arc::new(server::Config { keys: vec![key], ..Default::default() });
-    Srv { password, line: String::new(), git: None, shell: None, sftp: None }.run_on_address(config, ("127.0.0.1", port)).await.unwrap();
+    let ca = std::env::var("DETOUR_TEST_CA").ok().map(|path| {
+        let text = std::fs::read_to_string(&path).expect("CA public key file");
+        let ca = russh::keys::PublicKey::from_openssh(text.trim()).expect("CA public key");
+        println!("users log in with certificates of CA {}", ca.fingerprint(Default::default()));
+        ca.fingerprint(Default::default())
+    });
+    Srv { password, ca, line: String::new(), git: None, shell: None, sftp: None }.run_on_address(config, ("127.0.0.1", port)).await.unwrap();
 }

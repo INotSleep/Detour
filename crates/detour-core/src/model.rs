@@ -524,6 +524,10 @@ pub struct KeyEntry {
     #[serde(default)]
     pub passphrase: Option<String>,
     pub created_at: Millis,
+    /// An OpenSSH user certificate of this key (`ssh-keygen -s`), its `-cert.pub` line as given.
+    /// Public, like `public_key`; checked to be of this key when set (`keys::certificate_for`).
+    #[serde(default)]
+    pub certificate: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -540,6 +544,53 @@ pub struct KeyView {
     #[serde(default)]
     pub passphrase_saved: bool,
     pub created_at: Millis,
+    /// What the key's certificate says; none when it has none or one that isn't of this key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<CertView>,
+}
+
+/// A key's OpenSSH user certificate, as it is shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertView {
+    /// The `-cert.pub` line.
+    pub line: String,
+    pub key_id: String,
+    /// The users it lets this key log in as; empty for any.
+    #[serde(default)]
+    pub principals: Vec<String>,
+    /// From when it is valid; 0 for always.
+    pub valid_after: Millis,
+    /// Until when it is valid; `None` for forever.
+    #[serde(default)]
+    pub valid_before: Option<Millis>,
+    /// SHA-256 fingerprint of the CA's key that signed it.
+    pub ca_fingerprint: String,
+    /// As of when the view was made.
+    pub state: CertState,
+}
+
+/// The certificate a host is logged in to with (`Store::host_certificate_in`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCertView {
+    pub key_id: String,
+    pub key_name: String,
+    /// The user the host is logged in to as.
+    pub user: String,
+    /// The certificate lets the key in as that user (it names them, or no one).
+    pub for_user: bool,
+    pub certificate: CertView,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CertState {
+    Valid,
+    /// Valid, for less than `keys::EXPIRES_SOON` more.
+    ExpiresSoon,
+    NotYetValid,
+    Expired,
 }
 
 impl From<&KeyEntry> for KeyView {
@@ -554,6 +605,7 @@ impl From<&KeyEntry> for KeyView {
             has_passphrase: k.has_passphrase,
             passphrase_saved: k.passphrase.is_some(),
             created_at: k.created_at,
+            certificate: crate::keys::certificate(k).map(|c| crate::keys::cert_view(&c, now_ms())),
         }
     }
 }

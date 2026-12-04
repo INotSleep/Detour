@@ -3,10 +3,11 @@
 //! Private keys are always stored in OpenSSH format. A key with a passphrase is
 //! stored encrypted with it, exactly like `ssh-keygen -p` would leave it on disk.
 
+use russh::keys::ssh_key::certificate::CertType;
 use russh::keys::ssh_key::{HashAlg, LineEnding};
-use russh::keys::{Algorithm, PrivateKey};
+use russh::keys::{Algorithm, Certificate, PrivateKey, PublicKey};
 
-use crate::model::{KeyAlgorithm, KeyEntry, now_ms};
+use crate::model::{CertState, CertView, KeyAlgorithm, KeyEntry, Millis, now_ms};
 use crate::{Error, Result, new_id};
 
 /// RSA size for generated keys.
@@ -51,6 +52,7 @@ fn entry(name: &str, key: &PrivateKey, passphrase: Option<&str>, remember: bool)
         has_passphrase: passphrase.is_some(),
         passphrase: passphrase.filter(|_| remember).map(str::to_string),
         created_at: now_ms(),
+        certificate: None,
     })
 }
 
@@ -123,6 +125,7 @@ pub fn import_locked(name: &str, text: &str) -> Result<KeyEntry> {
         has_passphrase: true,
         passphrase: None,
         created_at: now_ms(),
+        certificate: None,
     })
 }
 
@@ -218,6 +221,91 @@ pub(crate) fn owner_only(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// A certificate this close to its end is shown as expiring soon.
+pub const EXPIRES_SOON: Millis = 7 * 24 * 60 * 60 * 1000;
+
+/// Checks that `text` is an OpenSSH user certificate (a `-cert.pub` line) of the key whose
+/// OpenSSH public key line is `public_key`; returns it as it is to be kept.
+pub fn certificate_for(public_key: &str, text: &str) -> Result<String> {
+    let line = text.trim();
+    let cert = Certificate::from_openssh(line).map_err(|_| Error::InvalidCertificate)?;
+    // A host's certificate, or one whose signature doesn't match the CA key it names, is no
+    // user certificate whatever the rest says.
+    if cert.cert_type() != CertType::User || cert.verify_signature().is_err() {
+        return Err(Error::InvalidCertificate);
+    }
+    let key = PublicKey::from_openssh(public_key).map_err(|e| invalid(e.to_string()))?;
+    if cert.public_key() != key.key_data() {
+        return Err(Error::CertificateMismatch);
+    }
+    Ok(line.to_string())
+}
+
+/// The key with `certificate` (checked to be its own), or without one.
+pub fn with_certificate(entry: KeyEntry, certificate: Option<&str>) -> Result<KeyEntry> {
+    let certificate = match certificate.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => Some(certificate_for(&entry.public_key, c)?),
+        None => None,
+    };
+    Ok(KeyEntry { certificate, ..entry })
+}
+
+/// The key's certificate, if it has one that is its own. A team's key comes from other people's
+/// devices, so what is stored is checked again wherever it is read.
+pub fn certificate(entry: &KeyEntry) -> Option<Certificate> {
+    let line = certificate_for(&entry.public_key, entry.certificate.as_deref()?).ok()?;
+    Certificate::from_openssh(&line).ok()
+}
+
+/// Its certificate, if it is a regular file `<key file>-cert.pub` next to the key's or `explicit`
+/// (`CertificateFile`), and is the key's own.
+pub fn certificate_file(entry: &KeyEntry, key_file: &std::path::Path, explicit: Option<&std::path::Path>) -> Option<String> {
+    let next_to = std::path::PathBuf::from(format!("{}-cert.pub", key_file.display()));
+    [explicit.map(std::path::Path::to_path_buf), Some(next_to)].into_iter().flatten().find_map(|path| {
+        let bytes = crate::import::read_local(&path, 64 * 1024)?;
+        certificate_for(&entry.public_key, &String::from_utf8_lossy(&bytes)).ok()
+    })
+}
+
+fn seconds_to_ms(s: u64) -> Millis {
+    Millis::try_from(s).ok().and_then(|s| s.checked_mul(1000)).unwrap_or(Millis::MAX)
+}
+
+/// When a certificate is valid, in ms: from (0 for always) and until (`None` for forever).
+fn validity(cert: &Certificate) -> (Millis, Option<Millis>) {
+    let before = (cert.valid_before() != u64::MAX).then(|| seconds_to_ms(cert.valid_before()));
+    (seconds_to_ms(cert.valid_after()), before)
+}
+
+/// The state of a certificate valid from `after` until `before`, at `now`.
+pub fn cert_state(after: Millis, before: Option<Millis>, now: Millis) -> CertState {
+    match before {
+        _ if now < after => CertState::NotYetValid,
+        Some(b) if now >= b => CertState::Expired,
+        Some(b) if b - now <= EXPIRES_SOON => CertState::ExpiresSoon,
+        _ => CertState::Valid,
+    }
+}
+
+/// Whether a certificate can be used to log in at `now`.
+pub fn cert_usable(cert: &Certificate, now: Millis) -> bool {
+    let (after, before) = validity(cert);
+    matches!(cert_state(after, before, now), CertState::Valid | CertState::ExpiresSoon)
+}
+
+pub fn cert_view(cert: &Certificate, now: Millis) -> CertView {
+    let (valid_after, valid_before) = validity(cert);
+    CertView {
+        line: cert.to_openssh().unwrap_or_default(),
+        key_id: cert.key_id().to_string(),
+        principals: cert.valid_principals().to_vec(),
+        valid_after,
+        valid_before,
+        ca_fingerprint: cert.signature_key().fingerprint(HashAlg::Sha256).to_string(),
+        state: cert_state(valid_after, valid_before, now),
+    }
+}
+
 /// Re-encrypts a key with a new passphrase (`None` removes it). Returns the updated entry.
 pub fn change_passphrase(entry: &KeyEntry, current: Option<&str>, new: Option<&str>, remember: bool) -> Result<KeyEntry> {
     let key = unlock(entry, current)?;
@@ -230,9 +318,134 @@ pub fn change_passphrase(entry: &KeyEntry, current: Option<&str>, new: Option<&s
     })
 }
 
+/// An OpenSSH user certificate of `public_key` signed by `ca`, valid from `after` until `before`
+/// (Unix seconds) for `principals` (any user when empty), as `ssh-keygen -s` makes them. For tests.
+#[doc(hidden)]
+pub fn test_certificate(public_key: &str, ca: &PrivateKey, principals: &[&str], after: u64, before: u64, cert_type: CertType) -> String {
+    use russh::keys::ssh_key::certificate::Builder;
+    let key = PublicKey::from_openssh(public_key).expect("public key");
+    let mut b = Builder::new([7u8; 16].to_vec(), key.key_data().clone(), after, before).expect("validity");
+    b.serial(42).and_then(|b| b.key_id("alice@ci")).and_then(|b| b.cert_type(cert_type)).expect("fields");
+    if principals.is_empty() {
+        b.all_principals_valid().expect("principals");
+    }
+    for p in principals {
+        b.valid_principal(*p).expect("principal");
+    }
+    b.comment("alice").expect("comment");
+    b.sign(ca).expect("signed").to_openssh().expect("encoded")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ca() -> PrivateKey {
+        PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()
+    }
+
+    const DAY: u64 = 24 * 60 * 60;
+
+    fn now_s() -> u64 {
+        (now_ms() / 1000) as u64
+    }
+
+    #[test]
+    fn a_keys_own_certificate_is_kept_and_shown() {
+        let k = generate("p", KeyAlgorithm::Ed25519, None, false).unwrap();
+        let ca = ca();
+        let cert = test_certificate(&k.public_key, &ca, &["deploy", "root"], now_s() - DAY, now_s() + 30 * DAY, CertType::User);
+        let k = with_certificate(k, Some(&format!("\n{cert}\n"))).unwrap();
+        assert_eq!(k.certificate.as_deref(), Some(cert.as_str()), "kept as given, without the blank around it");
+        let v = crate::model::KeyView::from(&k).certificate.unwrap();
+        assert_eq!(v.principals, ["deploy", "root"]);
+        assert_eq!(v.key_id, "alice@ci");
+        assert_eq!(v.ca_fingerprint, ca.public_key().fingerprint(HashAlg::Sha256).to_string());
+        assert_eq!(v.valid_before, Some(((now_s() + 30 * DAY) * 1000) as Millis));
+        assert_eq!(v.state, CertState::Valid);
+        assert!(with_certificate(k, None).unwrap().certificate.is_none(), "removed");
+    }
+
+    #[test]
+    fn reads_what_ssh_keygen_makes() {
+        let ca_fp = "SHA256:Q30ImY22Re6OI2+vYlASfnI0FQa8DU5CTTc6DvbPqts";
+        let ed = certificate_for(include_str!("../tests/certs/id_user.pub"), include_str!("../tests/certs/id_user-cert.pub")).unwrap();
+        let v = cert_view(&Certificate::from_openssh(&ed).unwrap(), now_ms());
+        assert_eq!((v.key_id.as_str(), v.principals.clone(), v.valid_after, v.valid_before, v.ca_fingerprint.as_str(), v.state), ("forever@ci", vec!["deploy".to_string(), "root".to_string()], 0, None, ca_fp, CertState::Valid));
+        let rsa = certificate_for(include_str!("../tests/certs/id_rsa_user.pub"), include_str!("../tests/certs/id_rsa_user-cert.pub")).unwrap();
+        let v = cert_view(&Certificate::from_openssh(&rsa).unwrap(), now_ms());
+        assert_eq!((v.key_id.as_str(), v.ca_fingerprint.as_str()), ("rsa@ci", ca_fp));
+        assert!(matches!(certificate_for(include_str!("../tests/certs/id_user.pub"), include_str!("../tests/certs/id_rsa_user-cert.pub")), Err(Error::CertificateMismatch)));
+    }
+
+    #[test]
+    fn a_certificate_of_another_key_or_not_one_at_all_is_refused() {
+        let k = generate("p", KeyAlgorithm::Ed25519, None, false).unwrap();
+        let other = generate("q", KeyAlgorithm::Ed25519, None, false).unwrap();
+        let ca = ca();
+        let theirs = test_certificate(&other.public_key, &ca, &["u"], 0, u64::MAX, CertType::User);
+        assert!(matches!(certificate_for(&k.public_key, &theirs), Err(Error::CertificateMismatch)));
+        let host = test_certificate(&k.public_key, &ca, &["web.example"], 0, u64::MAX, CertType::Host);
+        assert!(matches!(certificate_for(&k.public_key, &host), Err(Error::InvalidCertificate)), "a host's certificate");
+        assert!(matches!(certificate_for(&k.public_key, &k.public_key), Err(Error::InvalidCertificate)), "a plain public key");
+        assert!(matches!(certificate_for(&k.public_key, "hello"), Err(Error::InvalidCertificate)));
+        // Its signature changed: it doesn't verify against the CA key it names.
+        let ours = test_certificate(&k.public_key, &ca, &["u"], 0, u64::MAX, CertType::User);
+        let mut bytes = Certificate::from_openssh(&ours).unwrap().to_bytes().unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        let tampered = Certificate::from_bytes(&bytes).unwrap().to_openssh().unwrap();
+        assert!(matches!(certificate_for(&k.public_key, &tampered), Err(Error::InvalidCertificate)));
+    }
+
+    #[test]
+    fn a_stored_certificate_of_another_key_is_not_used() {
+        // A team's key comes from other people's devices: what it holds is checked when read.
+        let mut k = generate("p", KeyAlgorithm::Ed25519, None, false).unwrap();
+        let other = generate("q", KeyAlgorithm::Ed25519, None, false).unwrap();
+        k.certificate = Some(test_certificate(&other.public_key, &ca(), &["u"], 0, u64::MAX, CertType::User));
+        assert!(certificate(&k).is_none());
+        assert!(crate::model::KeyView::from(&k).certificate.is_none());
+    }
+
+    #[test]
+    fn states_follow_the_validity() {
+        let now = 1_000_000_000_000;
+        let day = DAY as Millis * 1000;
+        assert_eq!(cert_state(0, None, now), CertState::Valid, "forever");
+        assert_eq!(cert_state(now + 1, None, now), CertState::NotYetValid);
+        assert_eq!(cert_state(now, Some(now), now), CertState::Expired, "valid before, not at");
+        assert_eq!(cert_state(0, Some(now + 7 * day), now), CertState::ExpiresSoon);
+        assert_eq!(cert_state(0, Some(now + 8 * day), now), CertState::Valid);
+
+        let k = generate("p", KeyAlgorithm::Ed25519, None, false).unwrap();
+        let ca = ca();
+        let at = |after: u64, before: u64| Certificate::from_openssh(&test_certificate(&k.public_key, &ca, &[], after, before, CertType::User)).unwrap();
+        assert!(cert_usable(&at(0, u64::MAX), now_ms()));
+        assert!(cert_usable(&at(now_s() - DAY, now_s() + DAY), now_ms()), "expiring soon still logs in");
+        assert!(!cert_usable(&at(now_s() - 2 * DAY, now_s() - DAY), now_ms()), "expired");
+        assert!(!cert_usable(&at(now_s() + DAY, now_s() + 2 * DAY), now_ms()), "not yet");
+        let v = cert_view(&at(0, u64::MAX), now_ms());
+        assert_eq!((v.valid_after, v.valid_before, v.principals.len()), (0, None, 0), "always, forever, any user");
+    }
+
+    #[test]
+    fn the_certificate_next_to_a_key_file_comes_with_it() {
+        let dir = std::env::temp_dir().join(format!("detour-certfile-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let k = generate("p", KeyAlgorithm::Ed25519, None, false).unwrap();
+        let ca = ca();
+        let cert = test_certificate(&k.public_key, &ca, &["u"], 0, u64::MAX, CertType::User);
+        let file = dir.join("id_ed25519");
+        assert_eq!(certificate_file(&k, &file, None), None);
+        std::fs::write(dir.join("id_ed25519-cert.pub"), format!("{cert}\n")).unwrap();
+        assert_eq!(certificate_file(&k, &file, None).as_deref(), Some(cert.as_str()));
+        // `CertificateFile` names another; one of another key there is passed over.
+        let other = generate("q", KeyAlgorithm::Ed25519, None, false).unwrap();
+        std::fs::write(dir.join("elsewhere.pub"), test_certificate(&other.public_key, &ca, &["u"], 0, u64::MAX, CertType::User)).unwrap();
+        assert_eq!(certificate_file(&k, &file, Some(&dir.join("elsewhere.pub"))).as_deref(), Some(cert.as_str()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn generated_ed25519_roundtrips_through_import() {

@@ -426,8 +426,8 @@ impl Store {
         self.add_key(entry)
     }
 
-    pub fn import_key(&mut self, name: &str, text: &str, passphrase: Option<&str>, remember: bool) -> Result<KeyView> {
-        let entry = keys::import(name, text, passphrase, remember)?;
+    pub fn import_key(&mut self, name: &str, text: &str, passphrase: Option<&str>, remember: bool, certificate: Option<&str>) -> Result<KeyView> {
+        let entry = keys::with_certificate(keys::import(name, text, passphrase, remember)?, certificate)?;
         self.add_key(entry)
     }
 
@@ -953,12 +953,29 @@ impl Store {
         if vault == PERSONAL { self.generate_key(name, algorithm, passphrase, remember) } else { self.team_mut(vault)?.generate_key(name, algorithm, passphrase, remember) }
     }
 
-    pub fn import_key_in(&mut self, vault: &str, name: &str, text: &str, passphrase: Option<&str>, remember: bool) -> Result<KeyView> {
+    /// Imports a private key, with its certificate if one is given (it must be the key's own).
+    pub fn import_key_in(&mut self, vault: &str, name: &str, text: &str, passphrase: Option<&str>, remember: bool, certificate: Option<&str>) -> Result<KeyView> {
         if vault == PERSONAL {
-            return self.import_key(name, text, passphrase, remember);
+            return self.import_key(name, text, passphrase, remember, certificate);
         }
-        let entry = keys::import(name, text, passphrase, remember)?;
+        let entry = keys::with_certificate(keys::import(name, text, passphrase, remember)?, certificate)?;
         self.team_mut(vault)?.add_key(entry)
+    }
+
+    /// Gives a key a certificate (`None` removes it). It is public, so changing it needs only
+    /// the right to edit the key, not its private part.
+    pub fn set_key_certificate_in(&mut self, vault: &str, key_id: &str, certificate: Option<&str>) -> Result<KeyView> {
+        if vault == PERSONAL {
+            let updated = keys::with_certificate(self.key(key_id)?.clone(), certificate)?;
+            let view = KeyView::from(&updated);
+            let slot = self.vault_mut()?.keys.iter_mut().find(|k| k.id == key_id).ok_or_else(|| not_found("key"))?;
+            *slot = updated;
+            self.save()?;
+            return Ok(view);
+        }
+        let t = self.team_mut(vault)?;
+        let entry = t.key(key_id).ok_or_else(|| not_found("key"))?;
+        t.replace_key(keys::with_certificate(entry, certificate)?)
     }
 
     pub fn export_key_in(&self, vault: &str, key_id: &str, file_passphrase: Option<&str>) -> Result<String> {
@@ -1042,6 +1059,22 @@ impl Store {
     pub fn login_as(&self, vault: &str, host_id: &str) -> Result<(String, Auth)> {
         let (host, _, _) = self.login_in(vault, host_id)?;
         Ok((host.user, host.auth))
+    }
+
+    /// The certificate of the key a host is logged in to with, if it has one, and whether it
+    /// names the user. None for a login without a key, or whose key is gone.
+    pub fn host_certificate_in(&self, vault: &str, host_id: &str) -> Result<Option<HostCertView>> {
+        let (host, key) = match self.login_in(vault, host_id) {
+            Ok((host, key, _)) => (host, key),
+            Err(Error::NotFound { what }) if what == "key" => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let Some(key) = key else { return Ok(None) };
+        let Some(cert) = keys::certificate(&key) else { return Ok(None) };
+        let certificate = keys::cert_view(&cert, now_ms());
+        // A certificate that names no one lets the key in as anyone the server allows.
+        let for_user = certificate.principals.is_empty() || certificate.principals.contains(&host.user);
+        Ok(Some(HostCertView { key_id: key.id, key_name: key.name, user: host.user, for_user, certificate }))
     }
 
     pub fn connect_request_in(&self, vault: &str, host_id: &str, secret: Option<String>, trust_fingerprint: Option<String>) -> Result<ssh::ConnectRequest> {
@@ -2195,9 +2228,22 @@ const IMPORT_GROUP: &str = "SSH config";
 /// A key file a config or another client names, as a key of this vault: OpenSSH or PuTTY,
 /// without a passphrase or (OpenSSH) kept locked with it. Read only at import, and only when
 /// it is a regular file on this computer; None otherwise or when it isn't a key.
-fn key_from_file(file: &str, name: String) -> Option<crate::model::KeyEntry> {
+/// Its certificate comes along: `cert_file` (`CertificateFile`) or `<file>-cert.pub`, when it is the key's.
+fn key_from_file(file: &str, cert_file: Option<&str>, name: String) -> Option<crate::model::KeyEntry> {
     let bytes = crate::import::read_local(Path::new(file), crate::import::SMALL_FILE_MAX)?;
-    keys::import_locked(&name, &crate::foreign::decode_text(&bytes)).ok()
+    let mut entry = keys::import_locked(&name, &crate::foreign::decode_text(&bytes)).ok()?;
+    entry.certificate = keys::certificate_file(&entry, Path::new(file), cert_file.map(Path::new));
+    Some(entry)
+}
+
+/// The id of the vault's key that is `entry` (by fingerprint), which takes its certificate if it
+/// has none; or None.
+fn same_key(v: &mut VaultData, entry: &KeyEntry) -> Option<String> {
+    let k = v.keys.iter_mut().find(|k| k.fingerprint == entry.fingerprint)?;
+    if k.certificate.is_none() {
+        k.certificate = keys::certificate(entry).and(entry.certificate.clone());
+    }
+    Some(k.id.clone())
 }
 
 /// Whether a key file named for a host is missing: not a regular file on this computer. The file
@@ -2237,7 +2283,7 @@ impl SshImportFiles {
                 && !keys.contains_key(file)
             {
                 let name = Path::new(file).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "imported-key".into());
-                if let Some(entry) = key_from_file(file, name) {
+                if let Some(entry) = key_from_file(file, h.cert_file.as_deref(), name) {
                     keys.insert(file.clone(), entry);
                 }
             }
@@ -2408,8 +2454,8 @@ impl Store {
             let auth = match h.key_file.as_ref().and_then(|f| files.keys.get(f)) {
                 Some(entry) => {
                     let v = self.vault_mut()?;
-                    let id = match v.keys.iter().find(|k| k.fingerprint == entry.fingerprint) {
-                        Some(k) => k.id.clone(),
+                    let id = match same_key(v, entry) {
+                        Some(id) => id,
                         None => {
                             let mut entry = entry.clone();
                             // A key file two hosts share is one key, but each new key its own id.
@@ -2562,7 +2608,7 @@ impl ForeignFiles {
                 && !keys.contains_key(file)
             {
                 let name = Path::new(file).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "imported-key".into());
-                if let Some(entry) = key_from_file(file, name) {
+                if let Some(entry) = key_from_file(file, None, name) {
                     keys.insert(file.clone(), entry);
                 }
             }
@@ -2634,8 +2680,8 @@ impl Store {
             let auth = match h.key_file.as_ref().and_then(|f| files.keys.get(f)) {
                 Some(entry) => {
                     let v = self.vault_mut()?;
-                    let id = match v.keys.iter().find(|k| k.fingerprint == entry.fingerprint) {
-                        Some(k) => k.id.clone(),
+                    let id = match same_key(v, entry) {
+                        Some(id) => id,
                         None => {
                             let mut entry = entry.clone();
                             entry.id = crate::new_id();
@@ -2893,8 +2939,10 @@ impl Store {
                 && !keys.contains_key(key_id)
                 && let Some(k) = b.keys.iter().find(|k| &k.id == key_id)
             {
-                let id = match v.keys.iter().find(|x| x.fingerprint == k.fingerprint) {
-                    Some(x) => x.id.clone(),
+                // A file's certificate is kept only if it is its key's own.
+                let k = &KeyEntry { certificate: keys::certificate(k).and(k.certificate.clone()), ..k.clone() };
+                let id = match same_key(v, k) {
+                    Some(id) => id,
                     None => {
                         let id = crate::new_id();
                         v.keys.push(KeyEntry { id: id.clone(), ..k.clone() });

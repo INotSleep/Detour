@@ -79,6 +79,12 @@ pub enum Error {
     PassphraseRequired,
     #[error("wrong key passphrase")]
     WrongPassphrase,
+    /// Not an OpenSSH user certificate (`ssh-keygen -s`), or one that can't be read.
+    #[error("not an OpenSSH user certificate")]
+    InvalidCertificate,
+    /// A certificate of another key than the one it was given for.
+    #[error("the certificate is for another key")]
+    CertificateMismatch,
     #[error("{prompt}")]
     NeedSecret { secret: SecretKind, prompt: String },
     #[error("authentication failed")]

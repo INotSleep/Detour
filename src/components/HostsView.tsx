@@ -17,6 +17,8 @@ import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./ExportDialog";
 import { RecordHistoryDialog } from "./TeamHistory";
 import { useT } from "../i18n";
+import { certValidity } from "./KeysView";
+import { certState } from "../lib/keys";
 
 export function HostsView() {
   const t = useT();
@@ -588,6 +590,7 @@ function HostPanel({ host, groups, onClose, onDelete, onCopy }: { host: Host; gr
       <div className="grow" />
 
       <dl className="meta">
+        <CertificateMeta host={host} />
         {host.lastConnected && (
           <>
             <dt>{t.hosts.panel.lastConnected}</dt>
@@ -601,6 +604,29 @@ function HostPanel({ host, groups, onClose, onDelete, onCopy }: { host: Host; gr
         {canEdit && <Button variant="ghost" icon={Trash2} className="danger-text" onClick={onDelete}>{t.common.delete}</Button>}
       </div>
     </aside>
+  );
+}
+
+/** The certificate of the key the host logs in with: until when, and what keeps it from working. */
+function CertificateMeta({ host }: { host: Host }) {
+  const t = useT();
+  const { ws } = useStore();
+  const login = asLoggedIn(ws, host);
+  const auth = login.auth;
+  const key = auth.type === "key" ? ws.keys.find((k) => k.id === auth.keyId) : undefined;
+  const cert = key?.certificate;
+  // A team's key this person may not use: the core logs them in with a password instead.
+  if (!key || !cert || (key.vaultId !== "personal" && !atLeast(host.access, "secret"))) return null;
+  const state = certState(cert);
+  const forUser = !cert.principals.length || cert.principals.includes(login.user);
+  return (
+    <>
+      <dt>{t.hosts.panel.certificate}</dt>
+      <dd className="cert-meta">
+        <span className={state === "valid" ? "" : "warn-text"}>{state === "valid" || state === "expiresSoon" ? certValidity(t, cert) : t.keys.cert.states[state]}</span>
+        {!forUser && <span className="warn-text">{t.hosts.panel.certNotForUser(login.user)}</span>}
+      </dd>
+    </>
   );
 }
 

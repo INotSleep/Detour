@@ -297,6 +297,7 @@ const en = {
       viaHostId: "Via host",
       kind: "Type",
       passphrase: "Key passphrase",
+      certificate: "Certificate",
     },
   },
 };

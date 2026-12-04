@@ -294,6 +294,7 @@ const es: typeof en = {
       viaHostId: "Vía host",
       kind: "Tipo",
       passphrase: "Frase de contraseña de la clave",
+      certificate: "Certificado",
     },
   },
 };

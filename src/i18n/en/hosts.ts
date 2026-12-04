@@ -53,6 +53,8 @@ const en = {
     discard: "Discard",
     lastConnected: "Last connected",
     copySsh: "Copy ssh",
+    certificate: "Certificate",
+    certNotForUser: (user: string) => `Doesn't let in user ${user}`,
   },
   details: {
     via: "Via",

@@ -77,7 +77,13 @@ export function sshConfig(hosts: Host[], all: Host[], keys: SshKey[], proxies: S
     if (h.port !== 22) lines.push(`  Port ${h.port}`);
     if (auth.type === "key") {
       const key = keys.find((k) => k.id === auth.keyId);
-      if (key) lines.push(`  IdentityFile ${arg(keyPaths[key.id] ?? `~/.ssh/${keyFileName(key.name)}`)}`, "  IdentitiesOnly yes");
+      if (key) {
+        const path = keyPaths[key.id] ?? `~/.ssh/${keyFileName(key.name)}`;
+        lines.push(`  IdentityFile ${arg(path)}`);
+        // Its certificate next to it, where the export saves it.
+        if (key.certificate) lines.push(`  CertificateFile ${arg(`${path}-cert.pub`)}`);
+        lines.push("  IdentitiesOnly yes");
+      }
     }
     const saved = h.proxyId ? proxies.find((x) => x.id === h.proxyId) : undefined;
     // OpenSSH has no way through WireGuard or VLESS.
