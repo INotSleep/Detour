@@ -148,3 +148,17 @@ pub async fn connect_or_start_with(data_dir: &Path, start: impl FnOnce() -> io::
     }
     Err(last)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_copys_folder_is_new_and_usable_by_this_user() {
+        let dir = std::env::temp_dir().join(format!("detour-private-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        super::private_dir(&dir).unwrap();
+        // Something already there is never taken over.
+        assert!(super::private_dir(&dir).is_err());
+        std::fs::write(dir.join("program"), b"x").unwrap();
+        assert_eq!(std::fs::read(dir.join("program")).unwrap(), b"x");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
