@@ -47,16 +47,8 @@ impl Client {
         let (events, _) = broadcast::channel(256);
         let (gone, closed) = watch::channel(false);
 
-        tokio::spawn(async move {
-            let mut send = &*conn;
-            while let Some(frame) = out_rx.recv().await {
-                if write_frame(&mut send, &frame).await.is_err() {
-                    break;
-                }
-            }
-        });
         let (p, s, e) = (pending.clone(), streams.clone(), events.clone());
-        tokio::spawn(async move {
+        let read = tokio::spawn(async move {
             let mut recv = &*reader;
             while let Ok(frame) = read_frame(&mut recv).await {
                 match frame {
@@ -82,6 +74,17 @@ impl Client {
             }
             s.lock().unwrap().clear();
             let _ = gone.send(true);
+        });
+        tokio::spawn(async move {
+            let mut send = &*conn;
+            while let Some(frame) = out_rx.recv().await {
+                if write_frame(&mut send, &frame).await.is_err() {
+                    break;
+                }
+            }
+            // Every clone is gone (or the core is): the reading side lets go of the socket too,
+            // so the connection really closes and the core stops counting this client.
+            read.abort();
         });
         Ok(Self { out, pending, streams, events, next: Arc::new(AtomicU64::new(1)), closed })
     }

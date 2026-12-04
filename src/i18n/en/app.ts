@@ -78,6 +78,8 @@ const en = {
     noRecovery: "A forgotten master password can't be recovered.",
     create: "Create vault",
     unlock: "Unlock",
+    coreUnknown: "Detour's core doesn't recognize this window",
+    coreUnknownHint: "Restart it to unlock here.",
   },
 };
 

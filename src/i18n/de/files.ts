@@ -41,6 +41,7 @@ const de: typeof en = {
   dropTo: (where: string) => `Nach ${where} hochladen`,
   modeSet: (name: string, mode: string) => `Rechte für „${name}“: ${mode}`,
   pathCopied: (path: string) => `Kopiert: ${path}`,
+  cdRefused: "Der Ordnername enthält Steuerzeichen: Das Terminal wurde im Home-Ordner geöffnet",
   confirm: {
     removeOne: (name: string) => `„${name}“ löschen?`,
     removeMany: (n: number) => `${n} ${plural(n, { one: "Element", other: "Elemente" })} löschen?`,

@@ -747,10 +747,13 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
   animation: rise 0.16s var(--ease);
 }
 @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(0.985); } }
+/* A guarded question holds the keyboard itself, not a button in it. */
+.modal:focus { outline: none; }
 .modal-head { display: flex; align-items: center; gap: 10px; padding: 16px 14px 4px 20px; }
 .modal-head h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 650; }
 .modal-body { padding: 12px 20px 4px; display: flex; flex-direction: column; gap: 14px; }
 .modal-text { color: var(--text-2); }
+.link-preview { word-break: break-all; user-select: text; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 18px 20px 18px; }
 .modal-foot-left { margin-right: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
 .modal-foot-left .muted { display: inline-flex; align-items: center; gap: 6px; }

@@ -22,7 +22,7 @@ import { TunnelsView } from "./components/TunnelsView";
 import { ProxiesView, savedAfter } from "./components/ProxiesView";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConflictDialog } from "./components/ConflictDialog";
-import { Button, ContextMenu, IconButton, Modal, TipLayer, modalOpen, useToaster, type MenuItem } from "./components/ui";
+import { Button, ContextMenu, IconButton, Modal, TipLayer, modalOpen, useSettled, useToaster, type MenuItem } from "./components/ui";
 import { LockScreen } from "./components/LockScreen";
 import { AgentRequestDialog } from "./components/Agents";
 
@@ -106,6 +106,7 @@ async function loadWorkspace(view: VaultView | null): Promise<Workspace> {
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>("loading");
+  const [coreUnknown, setCoreUnknown] = useState(false);
   const [startError, setStartError] = useState<unknown>(null);
   // What each vault looked like when last saved to / read from detour-core.
   const lastSaved = useRef(new Map<string, string>());
@@ -140,7 +141,9 @@ export default function App() {
   const [restarting, setRestarting] = useState(false);
   const [conflictVaultId, setConflictVaultId] = useState<string | null>(null);
   /** A terminal waiting for "Allow" to use Detour from the command line. */
-  const [trustAsk, setTrustAsk] = useState<{ id: number; terminal: { name: string; pid: number; host: string | null } | null } | null>(null);
+  // Terminals asking to use Detour, answered one at a time.
+  const [trustAsks, setTrustAsks] = useState<TrustAsk[]>([]);
+  const trustAsk = trustAsks[0] ?? null;
   /** What AI agents wait on, oldest first. */
   const [agentAsks, setAgentAsks] = useState<AgentRequest[]>([]);
   const [settings, setSettingsState] = useState<Settings>(loadSettings);
@@ -204,8 +207,9 @@ export default function App() {
     api
       .vaultStatus()
       .then(async (st) => {
+        // A core another program started doesn't know this window: it is restarted, not told the master password.
+        setCoreUnknown(st.trusted === false);
         if (!st.initialized) return setPhase("setup");
-        // A core another program started doesn't know this window: the master password vouches for it.
         if (!st.unlocked || st.trusted === false) return setPhase("locked");
         const fresh = await loadWorkspace(null);
         wsRef.current = fresh;
@@ -455,14 +459,16 @@ export default function App() {
           case "unlocked":
             if (phaseRef.current === "locked") void unlockedRef.current(null);
             break;
-          case "trust.requested":
-            void api.windowShow();
-            setTrustAsk(e.data as { id: number; terminal: { name: string; pid: number; host: string | null } | null });
+          case "trust.requested": {
+            const ask = e.data as TrustAsk;
+            void api.windowAttention();
+            setTrustAsks((list) => (list.some((a) => a.id === ask.id) ? list : [...list, ask]));
             break;
+          }
           case "agents.requested": {
             const req = e.data as AgentRequest;
             // The answer is given in the window: out of the tray with it.
-            void api.windowShow();
+            void api.windowAttention();
             setAgentAsks((list) => (list.some((r) => r.id === req.id) ? list : [...list, req]));
             break;
           }
@@ -470,11 +476,17 @@ export default function App() {
             setAgentAsks((list) => list.filter((r) => r.id !== (e.data as { id: string }).id));
             break;
           case "trust.answered":
-            setTrustAsk((a) => (a && a.id === (e.data as { id: number }).id ? null : a));
+            setTrustAsks((list) => list.filter((a) => a.id !== (e.data as { id: number }).id));
             break;
           case "disconnected":
             // The core went away; the next call starts a new one, locked.
-            void api.vaultStatus().then((st) => st.initialized && (!st.unlocked || st.trusted === false) && setPhase("locked")).catch(() => {});
+            void api
+              .vaultStatus()
+              .then((st) => {
+                setCoreUnknown(st.trusted === false);
+                if (st.initialized && (!st.unlocked || st.trusted === false)) setPhase("locked");
+              })
+              .catch(() => {});
             break;
         }
       }),
@@ -835,7 +847,7 @@ export default function App() {
   if (!store)
     return (
       <LangContext.Provider value={lang}>
-        <LockScreen mode={phase === "setup" ? "setup" : "unlock"} onUnlocked={(v) => void unlocked(v)} />
+        <LockScreen mode={phase === "setup" ? "setup" : "unlock"} onUnlocked={(v) => void unlocked(v)} coreUnknown={coreUnknown} restarting={restarting} onRestart={restartCore} />
         {toaster.view}
       </LangContext.Provider>
     );
@@ -964,40 +976,14 @@ export default function App() {
         )}
         {conflictVault && conflictVault.conflicts.length > 0 && <ConflictDialog vault={conflictVault} onClose={() => setConflictVaultId(null)} />}
         {trustAsk && (
-          <Modal
-            title={tr().app.trustTerminal.title}
-            onClose={() => {
-              void api.trustAnswer(trustAsk.id, false);
-              setTrustAsk(null);
+          <TrustDialog
+            key={trustAsk.id}
+            ask={trustAsk}
+            onAnswer={(allow) => {
+              void api.trustAnswer(trustAsk.id, allow);
+              setTrustAsks((list) => list.filter((a) => a.id !== trustAsk.id));
             }}
-            onSubmit={() => {
-              void api.trustAnswer(trustAsk.id, true);
-              setTrustAsk(null);
-            }}
-            footer={
-              <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    void api.trustAnswer(trustAsk.id, false);
-                    setTrustAsk(null);
-                  }}
-                >
-                  {tr().app.trustTerminal.deny}
-                </Button>
-                <Button type="submit" variant="primary" autoFocus>
-                  {tr().app.trustTerminal.allow}
-                </Button>
-              </>
-            }
-          >
-            {trustAsk.terminal && (
-              <div className="modal-text mono">
-                {tr().app.trustTerminal.shell(trustAsk.terminal.name, trustAsk.terminal.host, trustAsk.terminal.pid)}
-              </div>
-            )}
-          </Modal>
+          />
         )}
         {!trustAsk && phase === "ready" && agentAsks[0] && (
           <AgentRequestDialog key={agentAsks[0].id} request={agentAsks[0]} onDone={() => setAgentAsks((list) => list.slice(1))} />
@@ -1025,7 +1011,7 @@ export default function App() {
           </Modal>
         )}
         {toaster.view}
-        {phase === "locked" && <LockScreen mode="unlock" onUnlocked={(v) => void unlocked(v)} />}
+        {phase === "locked" && <LockScreen mode="unlock" onUnlocked={(v) => void unlocked(v)} coreUnknown={coreUnknown} restarting={restarting} onRestart={restartCore} />}
       </StoreContext.Provider>
     </LangContext.Provider>
   );
@@ -1040,5 +1026,36 @@ function HomeTab({ section, personal, active, onClick }: { section: Section; per
       <Icon size={14} />
       <span className="tab-label">{section === "team" && personal ? t.teams : t[section]}</span>
     </button>
+  );
+}
+
+/** A terminal asking to use Detour (`detour` run in a terminal not trusted yet). */
+interface TrustAsk {
+  id: number;
+  terminal: { name: string; pid: number; host: string | null } | null;
+}
+
+function TrustDialog({ ask, onAnswer }: { ask: TrustAsk; onAnswer: (allow: boolean) => void }) {
+  const t = useT().app.trustTerminal;
+  const settled = useSettled();
+  return (
+    <Modal
+      title={t.title}
+      guarded
+      onClose={() => onAnswer(false)}
+      onSubmit={() => settled && onAnswer(true)}
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={() => onAnswer(false)}>
+            {t.deny}
+          </Button>
+          <Button type="submit" variant="primary" disabled={!settled}>
+            {t.allow}
+          </Button>
+        </>
+      }
+    >
+      {ask.terminal && <div className="modal-text mono">{t.shell(ask.terminal.name, ask.terminal.host, ask.terminal.pid)}</div>}
+    </Modal>
   );
 }

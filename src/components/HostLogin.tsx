@@ -9,6 +9,7 @@ import { atLeast } from "../lib/teams";
 import { tr, useT } from "../i18n";
 import type { Auth, Host } from "../lib/types";
 import { Button, Field, IconButton, PasswordInput, Segmented } from "./ui";
+import { validUser } from "../lib/valid";
 
 /** A saved password, fetched from the vault only when asked for. */
 export function SavedPassword({ host, own = false }: { host: Host; own?: boolean }) {
@@ -68,6 +69,7 @@ export function OwnLoginSection({ host }: { host: Host }) {
   const keyName = own?.auth.type === "key" ? personalKeys.find((k) => k.id === (own.auth as { keyId: string }).keyId)?.name ?? t.common.key : null;
   const authText = own ? (own.auth.type === "key" ? keyName : own.auth.type === "agent" ? "ssh-agent" : own.hasPassword ? null : l.askOnConnect) : null;
   const keyMissing = authType === "key" && !keyId;
+  const userError = validUser(user.trim()) ? null : t.common.errors.invalidField.user;
 
   const set = async (login: { user: string; auth: Auth; active: boolean; newPassword?: string } | null, done?: string) => {
     setBusy(true);
@@ -88,7 +90,7 @@ export function OwnLoginSection({ host }: { host: Host }) {
   };
 
   const save = () => {
-    if (keyMissing || busy) return;
+    if (keyMissing || userError || busy) return;
     const auth: Auth = authType === "key" ? { type: "key", keyId } : { type: authType };
     void set({ user: user.trim() || host.user, auth, active: true, newPassword: authType === "password" && password ? password : undefined });
   };
@@ -143,8 +145,8 @@ export function OwnLoginSection({ host }: { host: Host }) {
       onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setEditing(false))}
     >
       <h3 className="section-title">{l.title}</h3>
-      <Field label={l.user}>
-        <input className="input mono" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" spellCheck={false} autoFocus />
+      <Field label={l.user} error={userError}>
+        <input className={`input mono ${userError ? "invalid" : ""}`} value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" spellCheck={false} autoFocus />
       </Field>
       <Field label={l.auth}>
         <Segmented

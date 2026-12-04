@@ -41,6 +41,7 @@ const en = {
   restore: "Undo",
   duplicated: (name: string) => `Duplicated "${name}"`,
   sshCommandCopied: "Copied ssh command",
+  sshCommandUnsafe: "The address or user name has characters a shell would misread",
   panel: {
     saved: "Saved",
     passwordForgotten: "Password removed from vault",

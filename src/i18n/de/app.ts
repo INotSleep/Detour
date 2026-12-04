@@ -79,6 +79,8 @@ const de: typeof en = {
     noRecovery: "Ein vergessenes Master-Passwort lässt sich nicht wiederherstellen.",
     create: "Tresor erstellen",
     unlock: "Entsperren",
+    coreUnknown: "Der Detour-Kern erkennt dieses Fenster nicht",
+    coreUnknownHint: "Starte ihn neu, um hier zu entsperren.",
   },
 };
 

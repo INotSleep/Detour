@@ -41,6 +41,7 @@ const pt: typeof en = {
   dropTo: (where: string) => `Enviar para ${where}`,
   modeSet: (name: string, mode: string) => `Permissões de "${name}": ${mode}`,
   pathCopied: (path: string) => `Copiado: ${path}`,
+  cdRefused: "O nome da pasta tem caracteres de controle: o terminal abriu na pasta pessoal",
   confirm: {
     removeOne: (name: string) => `Excluir "${name}"?`,
     removeMany: (n: number) => `Excluir ${n} ${plural(n, { one: "item", other: "itens" })}?`,

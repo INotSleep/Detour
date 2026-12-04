@@ -37,6 +37,10 @@ const de: typeof en = {
     stop: "Abbrechen",
     trust: "Vertrauen und verbinden",
   },
+  link: {
+    title: "Diesen Link öffnen?",
+    open: "Im Browser öffnen",
+  },
   session: {
     retry: "Enter: erneut versuchen",
     closed: "Verbindung geschlossen. Enter: neu verbinden",

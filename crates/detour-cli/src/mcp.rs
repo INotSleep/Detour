@@ -1034,7 +1034,8 @@ impl Detour {
         if let Some(dir) = local.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&local, a.content.as_bytes()).map_err(|e| e.to_string())?;
+        // What an agent writes to a host may be a secret of its own: only this user reads it here.
+        detour_core::localfs::write_private(&local, a.content.as_bytes()).map_err(|e| e.to_string())?;
         let (path, l) = (a.path.clone(), local.display().to_string());
         let r = self.file_call(&a.host, "files_upload", |_, home| json!({ "local": l, "remote": remote(home, &path), "replace": true, "transfer": detour_core::new_id() })).await;
         let _ = std::fs::remove_file(&local);

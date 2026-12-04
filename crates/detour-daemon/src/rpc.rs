@@ -81,6 +81,14 @@ const OPEN: &[&str] = &["hello", "core_info", "vault_status", "vault_create", "v
 
 /// How long a terminal waits for "Allow" in the window.
 const ASK_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+/// At most this many terminals ask at once, and at most this many times a minute: the window
+/// shows them one by one, and a program can't bury the person in questions.
+const ASKING_AT_ONCE: usize = 3;
+const ASKS_A_MINUTE: usize = 6;
+
+/// Methods that are someone using Detour even though they change nothing: the window's sign
+/// that the person is at it, typing into a terminal.
+const IN_USE: &[&str] = &["activity", "session_input"];
 
 /// Why a client stops the core, for the log: what it says (`reason`), else who asked.
 fn quit_reason(core: &Core, ctx: &Ctx, p: &Value) -> String {
@@ -91,24 +99,27 @@ fn quit_reason(core: &Core, ctx: &Ctx, p: &Value) -> String {
 }
 
 pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) -> Out {
-    // Agents prove themselves with a token in each call (see `agents`).
+    // Agents prove themselves with a token in each call (see `agents`). What they do doesn't
+    // keep the vault unlocked: auto-lock is about the person being away.
     if method.starts_with("agent_") {
-        core.touch();
         return crate::agents::call(core, ctx, method, p).await;
     }
-    // A core that holds nothing (no unlocked vault, no sessions, no tunnels) anyone may stop.
+    // A core that holds nothing (no unlocked vault, no sessions, no tunnels) any client may stop
+    // when it is the only one; one other clients use only a trusted one may.
     let idle = || !core.store.lock().is_ok_and(|s| s.is_unlocked()) && core.sessions.is_empty() && core.tunnels.statuses().is_empty();
-    if method == "quit" && idle() {
+    if method == "quit" && idle() && (core.is_trusted(ctx.id) || !core.has_other_clients(ctx.id)) {
         core.quit(&quit_reason(core, ctx, &p));
         return Ok(Value::Null);
     }
     if !OPEN.contains(&method) && !core.is_trusted(ctx.id) {
         return Err(json!({ "kind": "notTrusted", "window": core.has_window() }));
     }
-    if method != "tunnels_status" {
+    let result = dispatch(core, ctx, method, p).await;
+    // Only what the person does counts as use for auto-lock: a change they make, or the window
+    // saying they are at it. Reading (a window refreshing what it shows after a change) doesn't.
+    if result.is_ok() && core.is_trusted(ctx.id) && (IN_USE.contains(&method) || !READ_ONLY.contains(&method)) {
         core.touch();
     }
-    let result = dispatch(core, ctx, method, p).await;
     if result.is_ok() && !READ_ONLY.contains(&method) {
         core.emit("data.changed", json!({ "by": ctx.id, "method": method }));
     }
@@ -253,7 +264,18 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             }
             let terminal = core.terminal_of(ctx.id);
             let (tx, rx) = tokio::sync::oneshot::channel();
-            core.asking.lock().unwrap().insert(ctx.id, tx);
+            {
+                let mut asking = core.asking.lock().unwrap();
+                let mut asked = core.asked.lock().unwrap();
+                let now = std::time::Instant::now();
+                asked.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(60));
+                // One question per connection at a time, a few at once, a few a minute.
+                if asking.contains_key(&ctx.id) || asking.len() >= ASKING_AT_ONCE || asked.len() >= ASKS_A_MINUTE {
+                    return Err(json!({ "kind": "denied" }));
+                }
+                asked.push(now);
+                asking.insert(ctx.id, tx);
+            }
             core.emit("trust.requested", json!({ "id": ctx.id, "terminal": terminal }));
             let answer = tokio::time::timeout(ASK_FOR, rx).await;
             core.asking.lock().unwrap().remove(&ctx.id);
@@ -321,7 +343,8 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             let a = args!(method, p, { vault_id: String, host_ids: Vec<String>, include: detour_core::bundle::Include, password: String, path: String });
             let b = s!().bundle_of(&a.vault_id, &a.host_ids, a.include).map_err(err)?;
             let text = tokio::task::spawn_blocking(move || detour_core::bundle::seal(&b, &a.password).map(|t| (t, detour_core::bundle::Counts::of(&b)))).await.map_err(|e| err(detour_core::Error::Internal { message: e.to_string() }))?.map_err(err)?;
-            std::fs::write(&a.path, text.0).map_err(|e| err(e.into()))?;
+            // Sealed with a password, and still only this user's: others could guess at it offline.
+            detour_core::localfs::write_private(std::path::Path::new(&a.path), text.0.as_bytes()).map_err(err)?;
             Ok(json!({ "path": a.path, "counts": text.1 }))
         }
         "hosts_file_open" => {

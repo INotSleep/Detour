@@ -36,6 +36,11 @@ const en = {
     stop: "Cancel",
     trust: "Trust and connect",
   },
+  /** A link the server wrote, clicked in the terminal. */
+  link: {
+    title: "Open this link?",
+    open: "Open in browser",
+  },
   /** Lines the app writes into the terminal. */
   session: {
     retry: "Enter: retry",

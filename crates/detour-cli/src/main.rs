@@ -93,7 +93,7 @@ enum Command {
         action: Option<McpAction>,
     },
     // The core in this process (the app and the CLI start it by themselves); `--app`
-    // is the window's program, which the core trusts.
+    // is the window's program, which the core trusts where Detour is installed.
     #[command(hide = true)]
     Daemon {
         #[arg(long)]
@@ -406,24 +406,12 @@ fn data_dir(given: Option<PathBuf>) -> PathBuf {
 
 /// The window's program: next to this one, as installers put them, or else where Detour is
 /// installed (this `detour` came from the MCP bundle or an archive). The core trusts that
-/// window and brings it up in the tray for what an agent or a terminal asks.
+/// window when it is where Detour is installed, and brings it up in the tray for what an agent
+/// or a terminal asks.
 fn installed_app() -> Option<PathBuf> {
     let me = std::env::current_exe().ok()?;
     let beside = me.with_file_name(format!("detour-desktop{}", std::env::consts::EXE_SUFFIX));
-    std::iter::once(beside).chain(install_places()).find(|p| p.is_file())
-}
-
-/// Where the installers put the window's program.
-fn install_places() -> Vec<PathBuf> {
-    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    if cfg!(windows) {
-        [env("LOCALAPPDATA"), env("ProgramFiles")].into_iter().flatten().map(|d| d.join("Detour").join("detour-desktop.exe")).collect()
-    } else if cfg!(target_os = "macos") {
-        let app = |d: PathBuf| d.join("Detour.app/Contents/MacOS/detour-desktop");
-        [Some(PathBuf::from("/Applications")), env("HOME").map(|h| h.join("Applications"))].into_iter().flatten().map(app).collect()
-    } else {
-        ["/usr/bin/detour-desktop", "/usr/local/bin/detour-desktop"].into_iter().map(PathBuf::from).collect()
-    }
+    std::iter::once(beside).chain(detour_ipc::install_places()).find(|p| p.is_file())
 }
 
 #[tokio::main]
@@ -432,6 +420,7 @@ async fn main() -> ExitCode {
     let dir = data_dir(cli.data_dir);
     detour_core::logfile::init(&dir, "cli");
     if let Command::Daemon { app } = cli.command {
+        detour_ipc::system_libraries_only();
         detour_core::logfile::catch_crashes(&dir, true);
         return match detour_daemon::run_with_tray(&dir, app.or_else(installed_app)).await {
             Ok(()) => ExitCode::SUCCESS,

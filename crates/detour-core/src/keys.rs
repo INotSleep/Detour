@@ -173,7 +173,7 @@ pub fn save_file(dir: &std::path::Path, name: &str, contents: &str) -> Result<st
 /// Lets only this user (and the system) read a file, as OpenSSH for Windows requires of
 /// a private key: what the folder would pass on is dropped.
 #[cfg(windows)]
-fn owner_only(path: &std::path::Path) -> Result<()> {
+pub(crate) fn owner_only(path: &std::path::Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
     use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW};

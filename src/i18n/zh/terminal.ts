@@ -37,6 +37,10 @@ const zh: typeof en = {
     stop: "取消",
     trust: "信任并连接",
   },
+  link: {
+    title: "打开此链接？",
+    open: "在浏览器中打开",
+  },
   session: {
     retry: "Enter：重试",
     closed: "连接已关闭。Enter：重新连接",

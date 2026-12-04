@@ -37,6 +37,10 @@ const pt: typeof en = {
     stop: "Cancelar",
     trust: "Confiar e conectar",
   },
+  link: {
+    title: "Abrir este link?",
+    open: "Abrir no navegador",
+  },
   session: {
     retry: "Enter: tentar novamente",
     closed: "Conexão encerrada. Enter: reconectar",

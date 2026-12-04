@@ -7,6 +7,7 @@
 
 mod agents;
 mod background;
+mod clock;
 mod rpc;
 pub mod sessions;
 mod trust;
@@ -28,12 +29,25 @@ use tokio::sync::{Notify, mpsc};
 use sessions::Sessions;
 
 /// Settings of the core itself, kept next to the vault (nothing secret).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    /// Lock after this many minutes without anyone using Detour; 0 never.
-    #[serde(default)]
+    /// Lock after this many minutes without anyone using Detour, and when the computer sleeps
+    /// or its session locks; 0 never.
+    #[serde(default = "default_auto_lock")]
     pub auto_lock_minutes: u32,
+}
+
+/// As the window's own default: a core the window never set up (only the command line and
+/// agents use it) locks too.
+fn default_auto_lock() -> u32 {
+    15
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { auto_lock_minutes: default_auto_lock() }
+    }
 }
 
 /// What kind of program is on the other end of a connection.
@@ -76,10 +90,13 @@ pub struct Core {
     pub(crate) agents: agents::Agents,
     /// Terminals waiting for "Allow" in the window.
     pub(crate) asking: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<bool>>>,
+    /// When terminals asked lately, to keep how often they may within bounds.
+    pub(crate) asked: Mutex<Vec<Instant>>,
     conns: Mutex<HashMap<u64, Conn>>,
     next_conn: AtomicU64,
-    /// When someone last did something (for auto-lock and for ending when idle).
-    last_activity: Mutex<Instant>,
+    /// When the person last did something, as time since boot with sleep counted (for auto-lock
+    /// and for ending when idle).
+    last_activity: Mutex<std::time::Duration>,
     quit: Notify,
     /// Why it quits, for the log.
     quit_reason: Mutex<String>,
@@ -101,9 +118,10 @@ impl Core {
             grants: trust::Grants::default(),
             agents: agents::Agents::default(),
             asking: Mutex::new(HashMap::new()),
+            asked: Mutex::new(Vec::new()),
             conns: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
-            last_activity: Mutex::new(Instant::now()),
+            last_activity: Mutex::new(clock::since_boot()),
             quit: Notify::new(),
             quit_reason: Mutex::new(String::new()),
             mcp_bundle: Mutex::new(None),
@@ -151,11 +169,11 @@ impl Core {
     }
 
     pub(crate) fn touch(&self) {
-        *self.last_activity.lock().unwrap() = Instant::now();
+        *self.last_activity.lock().unwrap() = clock::since_boot();
     }
 
     pub(crate) fn idle_for(&self) -> std::time::Duration {
-        self.last_activity.lock().unwrap().elapsed()
+        clock::since_boot().saturating_sub(*self.last_activity.lock().unwrap())
     }
 
     /// Ends the core: what it holds closes and it exits.
@@ -176,6 +194,11 @@ impl Core {
 
     pub(crate) fn has_clients(&self) -> bool {
         !self.conns.lock().unwrap().is_empty()
+    }
+
+    /// Whether a client other than `conn` is connected.
+    pub(crate) fn has_other_clients(&self, conn: u64) -> bool {
+        self.conns.lock().unwrap().keys().any(|&id| id != conn)
     }
 
     pub(crate) fn save_settings(&self) -> std::io::Result<()> {
@@ -257,11 +280,16 @@ async fn serve(data_dir: &Path, trust: Trust, tray: bool) -> std::io::Result<()>
         (Ok(name), _) => name,
         _ => std::env::consts::OS.to_string(),
     };
+    // The window it trusts is the one the starter named only where Detour is installed.
+    let trust = match trust {
+        Trust::App(named) => Trust::App(trust::window_program(named)),
+        Trust::Everyone => Trust::Everyone,
+    };
     let app = match &trust {
         Trust::App(app) => app.clone(),
         Trust::Everyone => None,
     };
-    // Which window it trusts: none means the window asks for the master password.
+    // Which window it trusts: with none, a window that finds it holding nothing starts its own.
     let window = app.as_ref().map_or("no window".to_string(), |a| format!("window {}", a.display()));
     detour_core::logfile::start(data_dir, "core", &format!("Detour core {} started ({os}, {}), {window}", detour_core::VERSION, std::env::consts::ARCH));
     let core = Core::new(data_dir.to_path_buf(), trust);
@@ -425,8 +453,49 @@ async fn serve_conn(core: Arc<Core>, stream: detour_ipc::Stream) {
 
 #[cfg(test)]
 mod tests {
-    use super::worth_logging;
+    use super::*;
     use serde_json::json;
+
+    /// A core with one connection of each kind the test needs, not over a socket.
+    fn core_with(trusted: bool) -> (Arc<Core>, Ctx) {
+        let dir = std::env::temp_dir().join(format!("detour-idle-{}", detour_core::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir, Trust::App(None));
+        let (out, _rx) = mpsc::unbounded_channel();
+        let id = core.next_conn.fetch_add(1, Ordering::Relaxed);
+        core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Cli, trusted, peer: trust::Peer::default(), out: out.clone() });
+        (core, Ctx { id, out })
+    }
+
+    fn away_for_an_hour(core: &Core) {
+        *core.last_activity.lock().unwrap() = clock::since_boot().saturating_sub(std::time::Duration::from_secs(3600));
+    }
+
+    #[tokio::test]
+    async fn only_what_the_person_does_keeps_the_vault_unlocked() {
+        let (core, stranger) = core_with(false);
+        away_for_an_hour(&core);
+        // A client nobody trusts, and an agent with a made-up token, are no one using Detour.
+        let _ = rpc::call(&core, &stranger, "vault_status", Value::Null).await;
+        let _ = rpc::call(&core, &stranger, "vault_unlock", json!({ "masterPassword": "guess" })).await;
+        let _ = rpc::call(&core, &stranger, "agent_whoami", json!({ "token": "made-up" })).await;
+        assert!(core.idle_for() > std::time::Duration::from_secs(3000));
+
+        let (core, person) = core_with(true);
+        away_for_an_hour(&core);
+        // Reading what changed (a window refreshing) isn't use either; the window saying the person is at it is.
+        let _ = rpc::call(&core, &person, "vault_status", Value::Null).await;
+        assert!(core.idle_for() > std::time::Duration::from_secs(3000));
+        rpc::call(&core, &person, "activity", Value::Null).await.unwrap();
+        assert!(core.idle_for() < std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_core_locks_by_default() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.auto_lock_minutes, 15);
+        assert_eq!(Settings::default().auto_lock_minutes, 15);
+    }
 
     #[test]
     fn only_real_failures_go_into_the_log() {

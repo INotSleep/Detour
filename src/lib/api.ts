@@ -18,6 +18,7 @@ import { mockFiles } from "./mockFiles";
 import { mockLocal } from "./mockLocal";
 import type { ActivityItem, Coll, Conflict, Group, GroupPrefs, Host, Layout, Level, OwnLogin, Problem, ProxyKind, ProxySecret, Role, SavedProxy, Snippet, SshKey, Tunnel } from "./types";
 import { demoSync } from "./mockSync";
+import { withoutHidden } from "./valid";
 
 export interface CoreInfo {
   coreVersion: string;
@@ -54,7 +55,9 @@ export type CoreError =
   | { kind: "unavailable"; path: string }
   | { kind: "sftp"; message: string }
   | { kind: "cancelled" }
-  | { kind: "notTrusted"; window?: boolean };
+  | { kind: "notTrusted"; window?: boolean }
+  | { kind: "invalidField"; field: string }
+  | { kind: "coreUnknown" | "coreBusy" };
 
 export type SecretKind = "password" | "passphrase";
 
@@ -105,6 +108,9 @@ export function errorText(e: unknown): string {
     case "syncDamaged": return t.syncDamaged;
     case "syncDeletes": return t.syncDeletes(e.count);
     case "notTrusted": return t.notTrusted;
+    case "coreUnknown": return t.coreUnknown;
+    case "coreBusy": return t.coreBusy;
+    case "invalidField": return e.field === "address" || e.field === "user" || e.field === "proxyAddress" || e.field === "proxyUser" ? t.invalidField[e.field] : t.invalidField.name;
     case "unavailable": return t.unavailable(e.path);
     case "git": return gitReason(e.message);
     case "portBusy": return t.portBusy(e.port);
@@ -528,6 +534,14 @@ export interface OpenedSession {
 
 /* ---------- demo backend (browser, team vaults) ---------- */
 
+/** What the demo's agents ask (`?agentAsk`, `?agentCommand`). */
+function demoAgentAsks(): AgentRequest[] {
+  const host = { vaultId: "acme", hostId: "h10", label: "api-1", team: "Acme Infra" };
+  if (/[?&]agentAsk\b/.test(location.search)) return [{ id: "r1", at: Date.now(), agent: "Claude Code", type: "access", hosts: [host], scopes: ["connect", "files:read"], ttl: "1d", reason: null }];
+  if (/[?&]agentCommand\b/.test(location.search)) return [{ id: "r2", at: Date.now(), agent: "Claude Code", type: "command", tokenId: "t1", host, command: "systemctl restart api" }];
+  return [];
+}
+
 const demoUnlocked = () => !/[?&](setup|locked)\b/.test(location.search);
 
 function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], privateKey: string, passphrase: string | null, remember: boolean): SshKey {
@@ -552,7 +566,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "local_modified", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_show", "cli_status", "cli_install", "window_failure", "core_restart"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -806,10 +820,10 @@ export const api = {
 
   /* vault */
 
-  /** `trusted`: the core lets this window use the vault; when it doesn't, the master password does. */
+  /** `trusted`: the core knows this window as Detour's own; one that doesn't is restarted, never told the master password. */
   async vaultStatus(): Promise<{ initialized: boolean; unlocked: boolean; trusted?: boolean }> {
     if (real) return invoke("vault_status");
-    return { initialized: !/[?&]setup\b/.test(location.search), unlocked: demoUnlocked(), trusted: true };
+    return { initialized: !/[?&]setup\b/.test(location.search), unlocked: demoUnlocked(), trusted: !/[?&]coreUnknown\b/.test(location.search) };
   },
 
   async vaultCreate(masterPassword: string): Promise<VaultView | null> {
@@ -908,7 +922,12 @@ export const api = {
 
   /** Events of the core; returns a way to stop listening. */
   onCoreEvent(cb: (e: CoreEvent) => void): () => void {
-    if (!real) return () => {};
+    if (!real) {
+      // The demo's terminal asking to use Detour (`?terminalAsk`), as `detour` in a new terminal does.
+      if (!/[?&]terminalAsk\b/.test(location.search)) return () => {};
+      const timer = setTimeout(() => cb({ name: "trust.requested", data: { id: 1, terminal: { name: "pwsh.exe", pid: 4812, host: "WindowsTerminal.exe" } } }), 400);
+      return () => clearTimeout(timer);
+    }
     const stop = listen<CoreEvent>("core-event", (e) => cb(e.payload));
     return () => void stop.then((f) => f());
   },
@@ -920,16 +939,17 @@ export const api = {
 
   /** Answers a terminal that asked to use Detour (`detour` run in a terminal not trusted yet). */
   trustAnswer(id: number, allow: boolean): Promise<void> {
-    return invoke("trust_answer", { id, allow });
+    return real ? invoke("trust_answer", { id, allow }) : Promise.resolve();
   },
 
   /** What agents wait on: requests for access, commands of tokens that ask each time. */
   agentsPending(): Promise<AgentRequest[]> {
-    return real ? invoke("agents_pending") : Promise.resolve([]);
+    return real ? invoke("agents_pending") : Promise.resolve(demoAgentAsks());
   },
 
   /** Allows or denies a request; for access the person may keep fewer hosts and rights. Returns the new token. */
   agentsAnswer(id: string, allow: boolean, opts: { ttl?: AgentTtl; scopes?: AgentScope[]; hosts?: { vaultId: string; hostId: string }[]; reach?: AgentReach[]; always?: boolean } = {}): Promise<{ tokenId: string; token: string } | null> {
+    if (!real) return Promise.resolve(null);
     return invoke("agents_answer", { id, allow, ...opts });
   },
 
@@ -999,9 +1019,9 @@ export const api = {
     return invoke("cli_install");
   },
 
-  /** Brings the window forward (from the tray): someone waits for an answer in it. */
-  windowShow(): Promise<void> {
-    return real ? invoke("window_show") : Promise.resolve();
+  /** Shows the window (from the tray) and asks for the person's attention: someone waits for an answer in it. */
+  windowAttention(): Promise<void> {
+    return real ? invoke("window_attention") : Promise.resolve();
   },
 
   /** Takes a token away: its sessions, file browsers and tunnels close. */
@@ -1075,6 +1095,12 @@ export const api = {
   teamDeleted: (id: string): Promise<DeletedRecord[]> => invoke("team_deleted", { id }),
   teamRollbackPlan: (id: string, to: Rollback): Promise<{ items: RollbackItem[] }> => invoke("team_rollback_plan", { id, to }),
   teamRollback: (id: string, to: Rollback): Promise<{ view: TeamView; done: { applied: number; skipped: number; entry: string | null } }> => invoke("team_rollback", { id, to }),
+
+  /** Opens a web link from a terminal in the browser, once the person said so: http and https only. */
+  async openWebLink(url: string): Promise<void> {
+    if (real) return invoke("open_web_link", { url });
+    window.open(url, "_blank", "noopener");
+  },
 
   /** Native folder picker; null if cancelled or not in the app window. */
   /** Opens a page in the system browser (only the sites in the capabilities: GitHub, the drives' sign-ins, Ko-fi). */
@@ -1294,12 +1320,19 @@ export const api = {
   },
   /** Downloads a file to the place the user picked. */
   async filesDownload(id: string, remote: string, local: string, transfer: string, onProgress: OnProgress): Promise<void> {
-    if (real) return invoke("files_download", { id, remote, local, transfer, onProgress: progressChannel(onProgress) });
+    if (real) {
+      await invoke("files_download", { id, remote, local, transfer, onProgress: progressChannel(onProgress) });
+      return invoke("mark_downloaded", { path: local });
+    }
     await demoTransfer(transfer, mockFiles.size(demoUser(id), remote), onProgress);
   },
   /** Downloads a file or a whole folder into a local folder, under a name not taken there. Returns where it went. */
   async filesDownloadInto(id: string, remote: string, localDir: string, transfer: string, onProgress: OnProgress): Promise<string> {
-    if (real) return invoke("files_download_into", { id, remote, localDir, transfer, onProgress: progressChannel(onProgress) });
+    if (real) {
+      const path = await invoke<string>("files_download_into", { id, remote, localDir, transfer, onProgress: progressChannel(onProgress) });
+      await invoke("mark_downloaded", { path });
+      return path;
+    }
     const size = mockFiles.size(demoUser(id), remote);
     await demoTransfer(transfer, size, onProgress);
     return mockLocal.add(localDir, baseName(remote), size);
@@ -1372,9 +1405,13 @@ export const api = {
   async editCopyPath(name: string): Promise<string> {
     return real ? invoke("edit_copy_path", { name }) : `C:\\Temp\\detour-edit\\${name}`;
   },
-  /** When a file on this computer last changed; null once it is gone. */
-  async localModified(path: string): Promise<number | null> {
-    return real ? invoke("local_modified", { path }) : path ? 1 : null;
+  /** When a copy being edited last changed; null once it is gone or no longer a plain file in its place. */
+  async editCopyModified(path: string): Promise<number | null> {
+    return real ? invoke("edit_copy_modified", { path }) : path ? 1 : null;
+  },
+  /** Removes a copy that is done with. */
+  async editCopyDone(path: string): Promise<void> {
+    if (real) await invoke("edit_copy_done", { path });
   },
 
   /** Asks which files to upload; empty if cancelled. */
@@ -1403,7 +1440,8 @@ export const api = {
 
   /** Asks where to save a download; null if cancelled. */
   async pickDownloadTarget(name: string): Promise<string | null> {
-    if (real) return save({ defaultPath: name });
+    // A server's name, shown as what it is (a right-to-left mark can make `txt.exe` read as `exe.txt`).
+    if (real) return save({ defaultPath: withoutHidden(name) });
     return name;
   },
 

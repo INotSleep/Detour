@@ -42,6 +42,7 @@ const pt: typeof en = {
   restore: "Desfazer",
   duplicated: (name: string) => `"${name}" duplicado`,
   sshCommandCopied: "Comando ssh copiado",
+  sshCommandUnsafe: "O endereço ou o usuário tem caracteres que um shell leria errado",
   panel: {
     saved: "Salvo",
     passwordForgotten: "Senha removida do cofre",

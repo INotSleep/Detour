@@ -1,5 +1,5 @@
 import { useT } from "../i18n";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Check, Eye, EyeOff, Loader2, X, type LucideIcon } from "lucide-react";
 import type { ToastInput } from "../lib/store";
@@ -13,6 +13,7 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   size?: "sm" | "md";
   icon?: LucideIcon;
   loading?: boolean;
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export function Button({ variant = "secondary", size = "md", icon: Icon, loading, children, className = "", disabled, ...rest }: ButtonProps) {
@@ -185,6 +186,40 @@ interface ModalProps {
   footer?: ReactNode;
   width?: number;
   onSubmit?: () => void;
+  /** A question that gives something away (access, trust): nothing in it has the keyboard at first, so a key meant for another window answers nothing. */
+  guarded?: boolean;
+}
+
+/** How long a question that gives something away waits before it can be answered. */
+const SETTLE_MS = 1000;
+
+/**
+ * False for a moment after a question shows up and after the window gets the focus back: a key
+ * or a click meant for what was there a moment ago (typing in another window, a double click)
+ * doesn't answer it.
+ */
+export function useSettled() {
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    let timer = 0;
+    const wait = () => {
+      setSettled(false);
+      clearTimeout(timer);
+      timer = window.setTimeout(() => setSettled(document.hasFocus()), SETTLE_MS);
+    };
+    const visible = () => document.visibilityState === "visible" && wait();
+    wait();
+    window.addEventListener("focus", wait);
+    window.addEventListener("blur", wait);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", wait);
+      window.removeEventListener("blur", wait);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, []);
+  return settled;
 }
 
 /** Open dialogs, newest last: Esc closes only the one on top. */
@@ -192,7 +227,7 @@ const openModals: object[] = [];
 /** Whether a dialog is open: shortcuts for what lies behind it wait. */
 export const modalOpen = () => openModals.length > 0;
 
-export function Modal({ title, onClose, children, footer, width = 440, onSubmit }: ModalProps) {
+export function Modal({ title, onClose, children, footer, width = 440, onSubmit, guarded }: ModalProps) {
   const t = useT().common;
   const ref = useRef<HTMLFormElement>(null);
   const [self] = useState(() => ({}));
@@ -209,7 +244,10 @@ export function Modal({ title, onClose, children, footer, width = 440, onSubmit 
   }, [onClose, self]);
 
   useEffect(() => {
+    if (guarded) return ref.current?.focus();
     ref.current?.querySelector<HTMLElement>("input:not([readonly]), select, textarea, button.btn-primary, button.btn-danger")?.focus();
+    // Only when it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return createPortal(
@@ -218,6 +256,7 @@ export function Modal({ title, onClose, children, footer, width = 440, onSubmit 
         ref={ref}
         className="modal"
         style={{ width }}
+        tabIndex={guarded ? -1 : undefined}
         role="dialog"
         aria-label={title}
         onSubmit={(e) => {

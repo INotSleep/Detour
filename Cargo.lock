@@ -1607,12 +1607,14 @@ dependencies = [
  "base64 0.22.1",
  "detour-core",
  "detour-ipc",
+ "libc",
  "rand 0.10.3",
  "russh",
  "serde",
  "serde_json",
  "sysinfo",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1622,6 +1624,7 @@ dependencies = [
  "detour-core",
  "detour-daemon",
  "detour-ipc",
+ "libc",
  "serde",
  "serde_json",
  "tauri",
@@ -1648,6 +1651,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

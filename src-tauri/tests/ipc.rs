@@ -9,22 +9,33 @@ use tauri::webview::InvokeRequest;
 struct Ui {
     webview: tauri::WebviewWindow<MockRuntime>,
     _app: tauri::App<MockRuntime>,
+    /// Another client of the core (the command line, an agent) and what runs it.
+    _other: Option<(detour_ipc::Client, tokio::runtime::Runtime)>,
 }
 
 impl Ui {
     /// A window on a vault folder whose core already runs (a test can't start one as the app does).
     fn new(tag: &str) -> Self {
+        Self::with(tag, detour_daemon::Trust::Everyone, false)
+    }
+
+    /// The same with a core that trusts `trust`, and with `other` another client using it.
+    fn with(tag: &str, trust: detour_daemon::Trust, other: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("detour-ipc-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let core_dir = dir.clone();
-        std::thread::spawn(move || tokio::runtime::Runtime::new().unwrap().block_on(detour_daemon::serve_with(&core_dir, detour_daemon::Trust::Everyone)).unwrap());
+        std::thread::spawn(move || tokio::runtime::Runtime::new().unwrap().block_on(detour_daemon::serve_with(&core_dir, trust)).unwrap());
         let socket = detour_ipc::socket_name(&dir);
         let rt = tokio::runtime::Runtime::new().unwrap();
-        assert!((0..100).any(|_| rt.block_on(detour_ipc::Client::connect(&socket)).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(20)); false }));
+        let client = (0..100).find_map(|_| rt.block_on(detour_ipc::Client::connect(&socket)).ok().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(20)); None })).expect("the core runs");
+        let other = other.then(|| {
+            rt.block_on(client.call("hello", json!({ "client": "cli" }))).unwrap();
+            (client, rt)
+        });
         let app = detour_app_lib::builder(mock_builder(), dir).build(mock_context(noop_assets())).unwrap();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
-        Self { webview, _app: app }
+        Self { webview, _app: app, _other: other }
     }
 
     fn call(&self, cmd: &str, args: Value) -> Result<Value, Value> {
@@ -68,4 +79,17 @@ fn the_window_reaches_the_core() {
 
     // What stays in the window: this computer's files.
     assert!(ui.call("local_home", json!({})).unwrap().as_str().is_some());
+}
+
+#[test]
+fn the_window_never_tells_the_master_password_to_a_core_that_doesnt_know_it() {
+    // A core another program started, trusting no window, and used by that program: the window
+    // can't make it way for its own.
+    let ui = Ui::with("unknown", detour_daemon::Trust::App(None), true);
+    assert_eq!(ui.core("vault_status", json!({})).unwrap()["trusted"], false);
+    for method in ["vault_create", "vault_unlock", "trust_with_password"] {
+        assert_eq!(ui.core(method, json!({ "masterPassword": "master" })).unwrap_err()["kind"], "coreUnknown", "{method}");
+    }
+    // Restarting it is refused while the other program uses it, and says so.
+    assert_eq!(ui.call("core_restart", json!({})).unwrap_err()["kind"], "coreBusy");
 }

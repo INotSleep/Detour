@@ -41,6 +41,7 @@ const ru: typeof en = {
   dropTo: (where: string) => `Загрузить в ${where}`,
   modeSet: (name: string, mode: string) => `Права «${name}»: ${mode}`,
   pathCopied: (path: string) => `Скопировано: ${path}`,
+  cdRefused: "В имени папки есть управляющие символы: терминал открыт в домашней папке",
   confirm: {
     removeOne: (name: string) => `Удалить «${name}»?`,
     removeMany: (n: number) => `Удалить ${n} ${plural(n, { one: "элемент", few: "элемента", many: "элементов" })}?`,

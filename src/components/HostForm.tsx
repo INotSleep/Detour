@@ -5,6 +5,7 @@ import { isNoGroup } from "./common";
 import { useStore } from "../lib/store";
 import { ProxyDialog, proxySummary } from "./ProxiesView";
 import { tr, useT } from "../i18n";
+import { validAddress, validName, validUser } from "../lib/valid";
 
 /** The proxy written into a host by an older version, shown as a choice of its own. */
 const LEGACY = "legacy";
@@ -67,8 +68,12 @@ export function emptyDraft(keys: SshKey[], group = ""): HostDraft {
 export function draftErrors(d: HostDraft) {
   const port = Number(d.port);
   const t = tr().hosts.form.errors;
+  const rules = tr().common.errors.invalidField;
   return {
-    address: d.address.trim() ? null : t.address,
+    address: !d.address.trim() ? t.address : validAddress(d.address.trim()) ? null : rules.address,
+    user: validUser(d.user.trim()) ? null : rules.user,
+    label: validName(d.label) ? null : rules.name,
+    group: validName(d.group) ? null : rules.name,
     port: Number.isInteger(port) && port > 0 && port < 65536 ? null : t.portRange,
     jump: d.proxyType === "jump" && !d.jumpHostId ? t.chooseHost : null,
     proxy: d.proxyType === "proxy" && !d.proxyId ? t.chooseProxy : null,
@@ -143,11 +148,11 @@ export function HostFields({ draft, set, keys, groups, showErrors, passwordSaved
         </Field>
       </div>
       <div className="row">
-        <Field label={t.hosts.form.user}>
-          <input className="input mono" value={draft.user} onChange={(e) => set({ user: e.target.value })} autoComplete="off" spellCheck={false} />
+        <Field label={t.hosts.form.user} error={err(errors.user)}>
+          <input className={`input mono ${err(errors.user) ? "invalid" : ""}`} value={draft.user} onChange={(e) => set({ user: e.target.value })} autoComplete="off" spellCheck={false} />
         </Field>
-        <Field label={t.hosts.form.label}>
-          <input className="input" value={draft.label} onChange={(e) => set({ label: e.target.value })} placeholder={draft.address || "web-1"} />
+        <Field label={t.hosts.form.label} error={err(errors.label)}>
+          <input className={`input ${err(errors.label) ? "invalid" : ""}`} value={draft.label} onChange={(e) => set({ label: e.target.value })} placeholder={draft.address || "web-1"} />
         </Field>
       </div>
       <Field label={t.hosts.form.auth}>
@@ -227,8 +232,8 @@ export function HostFields({ draft, set, keys, groups, showErrors, passwordSaved
         {draft.forwardAgent && <span className="small warn-text">{t.hosts.form.forwardAgentRisk}</span>}
       </div>
       <div className="row">
-        <Field label={t.hosts.form.group}>
-          <input className="input" list="host-groups" value={draft.group} onChange={(e) => set({ group: e.target.value })} placeholder={t.hosts.form.noGroup} />
+        <Field label={t.hosts.form.group} error={err(errors.group)}>
+          <input className={`input ${err(errors.group) ? "invalid" : ""}`} list="host-groups" value={draft.group} onChange={(e) => set({ group: e.target.value })} placeholder={t.hosts.form.noGroup} />
           <datalist id="host-groups">
             {groups.map((g) => <option key={g} value={g} />)}
           </datalist>

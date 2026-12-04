@@ -141,7 +141,9 @@ export function HostsView() {
   };
 
   const copyCmd = async (h: Host) => {
-    const ok = await copyText(sshCommand(asLoggedIn(ws, h), ws.hosts.map((x) => asLoggedIn(ws, x))));
+    const cmd = sshCommand(asLoggedIn(ws, h), ws.hosts.map((x) => asLoggedIn(ws, x)));
+    if (cmd === null) return toast({ text: t.hosts.sshCommandUnsafe, tone: "error" });
+    const ok = await copyText(cmd);
     toast(ok ? { text: t.hosts.sshCommandCopied, tone: "success" } : { text: t.common.copyFailed, tone: "error" });
   };
 

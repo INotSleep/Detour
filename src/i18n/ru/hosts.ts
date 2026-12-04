@@ -42,6 +42,7 @@ const ru: typeof en = {
   restore: "Вернуть",
   duplicated: (name: string) => `Создана копия «${name}»`,
   sshCommandCopied: "Команда ssh скопирована",
+  sshCommandUnsafe: "В адресе или имени пользователя есть символы, которые оболочка поймёт не так",
   panel: {
     saved: "Сохранено",
     passwordForgotten: "Пароль удалён из vault",

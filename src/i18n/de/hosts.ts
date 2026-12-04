@@ -42,6 +42,7 @@ const de: typeof en = {
   restore: "Rückgängig",
   duplicated: (name: string) => `„${name}“ dupliziert`,
   sshCommandCopied: "ssh-Befehl kopiert",
+  sshCommandUnsafe: "Adresse oder Benutzername enthält Zeichen, die eine Shell falsch liest",
   panel: {
     saved: "Gespeichert",
     passwordForgotten: "Passwort aus dem Tresor entfernt",

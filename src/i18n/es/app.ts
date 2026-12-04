@@ -79,6 +79,8 @@ const es: typeof en = {
     noRecovery: "Una contraseña maestra olvidada no se puede recuperar.",
     create: "Crear bóveda",
     unlock: "Desbloquear",
+    coreUnknown: "El núcleo de Detour no reconoce esta ventana",
+    coreUnknownHint: "Reinícialo para desbloquear aquí.",
   },
 };
 
