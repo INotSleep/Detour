@@ -244,6 +244,8 @@ export interface TeamChange {
   secrets: string[];
   member: string | null;
   level: Level | null;
+  /** Written but not accepted: it changed nothing, and its values are not given. */
+  rejected?: boolean;
 }
 
 /** detour_core::team::history::LogEntryView */

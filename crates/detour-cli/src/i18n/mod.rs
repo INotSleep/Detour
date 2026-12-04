@@ -130,6 +130,8 @@ pub struct T {
     pub headers_deleted: [&'static str; 4],
     pub colls: [&'static str; 6],
     pub restored_mark: &'static str,
+    /// After a change of the log that was not accepted.
+    pub rejected_mark: &'static str,
     pub log_team_created: &'static str,
     pub team_renamed: &'static str,
     pub member_added: &'static str,

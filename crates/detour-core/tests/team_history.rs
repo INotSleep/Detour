@@ -192,3 +192,51 @@ fn the_log_names_who_changed_what() {
     assert!(last.is_you && last.this_device && last.author_name == "Alice");
     assert_eq!(last.changes[0].name, "web");
 }
+
+#[test]
+fn the_log_marks_changes_that_did_not_count() {
+    use detour_core::team::log::{self, Body, Folder, Hlc, Part};
+    use detour_core::team::state::{Payload, RecordOp, Section};
+    let path = temp_dir().join("vault");
+    let alice = Identity::generate();
+    let mut a = TeamVault::create(&path, "Acme", &alice, "Alice", "alice-pc", &Identity::generate()).unwrap();
+    a.put(hosts(vec![host("h1", "prod", "10.0.0.1")])).unwrap();
+    let bob = Identity::generate();
+    a.add_member(&bob.public().detour_id(), "Bob", Role::Member, Level::View).unwrap();
+
+    // Bob, who may only look at the host, writes a change of its address past his client.
+    let scan = Folder::new(&path).scan().unwrap();
+    let mut keys = vec![];
+    let mut seen = BTreeMap::new();
+    for (d, files) in &scan.logs {
+        for (seq, bytes) in files {
+            let e = log::verify(bytes).unwrap();
+            seen.insert(d.clone(), log::Head { seq: *seq, hash: e.hash.clone() });
+            for p in e.body.parts {
+                if let Part::Drop { ct } = p {
+                    keys.extend(log::open_drop(&ct, &bob).unwrap_or_default());
+                }
+            }
+        }
+    }
+    let opens_h1 = |k: &log::Key| {
+        scan.logs.values().flatten().flat_map(|(_, b)| log::verify(b).unwrap().body.parts).any(|p| match p {
+            Part::Data { kid, ct } => log::open_data(k, &kid, &ct).and_then(|x| serde_json::from_slice::<Payload>(&x).ok()).is_some_and(|p| matches!(p, Payload::Record { record, .. } if record == "h1")),
+            Part::Drop { .. } => false,
+        })
+    };
+    let km = *keys.iter().find(|k| opens_h1(k)).unwrap();
+    let op = RecordOp::Set { coll: Coll::Host, fields: BTreeMap::from([("address".into(), json!("evil.example"))]) };
+    let part = log::seal_data(&km, &serde_json::to_vec(&Payload::Record { record: "h1".into(), section: Section::Meta, ops: vec![op] }).unwrap()).unwrap();
+    let body = Body { v: log::FORMAT, vault: a.id().into(), device: "bob-pc".into(), author: bob.public().key_id(), seq: 1, prev: None, hlc: Hlc::tick(Hlc::default()), seen, parts: vec![part] };
+    Folder::new(&path).write_log("bob-pc", 1, &log::sign(&body, &bob).unwrap()).unwrap();
+    a.reload().unwrap();
+    assert_eq!(a.host("h1").unwrap().address, "10.0.0.1");
+
+    let history = a.history("h1").unwrap();
+    let last = history.last().unwrap();
+    assert_eq!(last.author_name, "Bob");
+    assert!(last.changes.iter().all(|c| c.rejected && c.fields.is_empty()), "{:?}", last.changes);
+    assert!(history.iter().flat_map(|e| &e.changes).all(|c| c.fields.get("address").is_none_or(|v| v != "evil.example")));
+    assert!(history.iter().take(history.len() - 1).flat_map(|e| &e.changes).all(|c| !c.rejected));
+}

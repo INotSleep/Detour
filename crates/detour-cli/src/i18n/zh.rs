@@ -129,6 +129,7 @@ pub const LANG: T = T {
     headers_deleted: ["名称", "类型", "删除者", "时间"],
     colls: ["主机", "密钥", "代码片段", "隧道", "代理", "分组"],
     restored_mark: "（已从删除中恢复）",
+    rejected_mark: "（已拒绝）",
     log_team_created: "团队已创建",
     team_renamed: "团队已重命名",
     member_added: "成员已添加",

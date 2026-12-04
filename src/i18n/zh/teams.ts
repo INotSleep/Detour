@@ -39,6 +39,7 @@ const zh: typeof en = {
     useVersion: "恢复此版本",
     restored: (what: string, name: string) => `${what}“${name}”已恢复`,
     secretSet: "已更改",
+    rejected: "已拒绝",
     plan: { undo: "撤销更改", at: "回退", without: "撤销设备的更改", record: "恢复版本", restore: "恢复" },
     nothing: "没有需要更改的内容",
     noAccess: "无编辑权限：保持不变",

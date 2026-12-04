@@ -1523,6 +1523,11 @@ fn coll_word(coll: &Value) -> &'static str {
 
 /// One change of a log entry, in a line.
 fn change_line(c: &Value) -> String {
+    let line = change_words(c);
+    if c["rejected"] == true { format!("{line} {}", t().rejected_mark) } else { line }
+}
+
+fn change_words(c: &Value) -> String {
     let what = format!("{} {}", coll_word(&c["coll"]), s(&c["name"])).trim().to_string();
     let fields: Vec<String> = c["fields"].as_object().into_iter().flatten().map(|(k, v)| if v.is_string() || v.is_number() { format!("{k}={}", s(v)) } else { k.clone() }).chain(c["secrets"].as_array().into_iter().flatten().map(s)).collect();
     match c["kind"].as_str().unwrap_or("") {

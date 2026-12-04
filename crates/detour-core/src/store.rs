@@ -546,7 +546,9 @@ impl Store {
         let Ok((me, device)) = self.member() else { return };
         let refs = self.state.as_ref().map(|s| s.vault.teams.clone()).unwrap_or_default();
         for r in refs {
-            match TeamVault::open_cached(&r.path, &r.root, &me, &device, self.known_heads(&r.id), self.load_cache(&r.id)) {
+            // A team is the vault it was joined as: another one put in its place is refused.
+            let opened = TeamVault::open_cached(&r.path, &r.root, &me, &device, self.known_heads(&r.id), self.load_cache(&r.id)).and_then(|t| if t.id() == r.id && !t.is_personal() { Ok(t) } else { Err(Error::NotATeamVault) });
+            match opened {
                 Ok(t) => {
                     self.team_errors.remove(&r.id);
                     self.save_cache(&r.id, &t);
@@ -992,10 +994,12 @@ impl Store {
         Ok((host, key, prefs))
     }
 
-    /// The proxy a group's hosts share when they have none of their own.
-    fn shared_proxy(&self, vault: &str, group: &str) -> Option<String> {
-        let groups = if vault == PERSONAL { self.unlocked().ok()?.vault.groups.clone() } else { self.team(vault).ok()?.data().groups };
-        groups.into_iter().find(|g| g.name == group).and_then(|g| g.proxy_id)
+    /// The proxy a host's group shares when the host has none of its own.
+    fn shared_proxy(&self, vault: &str, host: &Host) -> Option<String> {
+        if vault != PERSONAL {
+            return self.team(vault).ok()?.shared_proxy(&host.id, &host.group);
+        }
+        self.unlocked().ok()?.vault.groups.iter().find(|g| g.name == host.group).and_then(|g| g.proxy_id.clone())
     }
 
     /// Everything a connection to a host needs: its login, its pinned key, and the way
@@ -1019,7 +1023,7 @@ impl Store {
         let (host, key, prefs) = self.login_in(vault, host_id)?;
         let ep = endpoint(&host);
         let known = self.unlocked()?.vault.known_hosts.iter().find(|k| k.endpoint == ep).cloned();
-        let shared = || self.shared_proxy(vault, &host.group);
+        let shared = || self.shared_proxy(vault, &host);
         let route = match (prefs.proxy.clone(), &host.proxy_id, host.proxy.clone()) {
             (Some(r), _, _) => ssh::Route::Proxy(Box::new(self.proxy_for_connect(&r.vault, &r.id)?)),
             (None, Some(id), _) => ssh::Route::Proxy(Box::new(self.proxy_for_connect(vault, id)?)),
@@ -1146,7 +1150,11 @@ impl Store {
 
     fn open_sync(&mut self) {
         let Some(r) = self.sync_ref() else { return };
-        let opened = self.member().and_then(|(me, device)| TeamVault::open_cached(&r.path, &r.root, &me, &device, self.known_heads(&r.id), self.load_cache(&r.id)));
+        // The synced vault is the one sync was set up with, and one person's vault, never a team.
+        let opened = self
+            .member()
+            .and_then(|(me, device)| TeamVault::open_cached(&r.path, &r.root, &me, &device, self.known_heads(&r.id), self.load_cache(&r.id)))
+            .and_then(|t| if t.id() == r.id && t.is_personal() { Ok(t) } else { Err(Error::NotASyncVault) });
         match opened {
             Ok(t) => {
                 self.save_cache(&r.id, &t);
@@ -2183,7 +2191,7 @@ impl Store {
             let proxy = match (&prefs.proxy, &host.proxy_id, &host.proxy) {
                 (Some(r), _, _) => self.proxy_for_connect(&r.vault, &r.id).ok(),
                 (None, Some(p), _) => self.proxy_for_connect(vault, p).ok(),
-                (None, None, None) => self.shared_proxy(vault, &host.group).and_then(|p| self.proxy_for_connect(vault, &p).ok()),
+                (None, None, None) => self.shared_proxy(vault, &host).and_then(|p| self.proxy_for_connect(vault, &p).ok()),
                 _ => None,
             };
             host.proxy_id = None;
