@@ -40,9 +40,9 @@ impl server::Handler for TestServer {
         Ok(if user == "u" && password == "pw" { server::Auth::Accept } else { server::Auth::reject() })
     }
 
-    async fn auth_publickey(&mut self, _: &str, key: &PublicKey) -> Result<server::Auth, Self::Error> {
+    async fn auth_publickey(&mut self, _: &str, key: server::VerifiedPublicKey<'_>) -> Result<server::Auth, Self::Error> {
         Ok(match &self.allowed_key {
-            Some(k) if k.key_data() == key.key_data() => server::Auth::Accept,
+            Some(k) if k.key_data() == key.public_key.key_data() => server::Auth::Accept,
             _ => server::Auth::reject(),
         })
     }

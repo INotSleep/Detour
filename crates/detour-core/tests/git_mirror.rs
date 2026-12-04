@@ -293,7 +293,7 @@ mod over_ssh {
             Ok(if user == "git" && password == "pw" { server::Auth::Accept } else { server::Auth::reject() })
         }
 
-        async fn auth_publickey(&mut self, user: &str, _: &russh::keys::PublicKey) -> Result<server::Auth, Self::Error> {
+        async fn auth_publickey(&mut self, user: &str, _: server::VerifiedPublicKey<'_>) -> Result<server::Auth, Self::Error> {
             Ok(if user == "git" { server::Auth::Accept } else { server::Auth::reject() })
         }
 

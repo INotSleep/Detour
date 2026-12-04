@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use russh::keys::{Algorithm, PrivateKey, PublicKey};
+use russh::keys::{Algorithm, PrivateKey};
 use russh::server::{self, Msg, Server as _, Session};
 use russh::{Channel, ChannelId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -54,7 +54,7 @@ impl server::Handler for Srv {
         Ok(if user == "demo" && password == self.password { server::Auth::Accept } else { server::Auth::reject() })
     }
 
-    async fn auth_publickey(&mut self, user: &str, _: &PublicKey) -> Result<server::Auth, Self::Error> {
+    async fn auth_publickey(&mut self, user: &str, _: server::VerifiedPublicKey<'_>) -> Result<server::Auth, Self::Error> {
         Ok(if user == "demo" || user == "git" { server::Auth::Accept } else { server::Auth::reject() })
     }
 
