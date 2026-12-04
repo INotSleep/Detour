@@ -195,6 +195,56 @@ async fn unsafe_paths_are_refused() {
     assert!(!bob.mirror.files().join("ops/x y").exists());
 }
 
+/// `git` with `input` on its standard input.
+fn git_in(dir: &Path, args: &[&str], input: &str) -> String {
+    use std::io::Write;
+    let mut child = Command::new("git").current_dir(dir).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Makes `main` a commit of `ops/<dir>/00000001.json` files, one per (dir, contents), built
+/// from trees directly so that names a checkout couldn't hold are possible.
+fn commit_ops(repo: &Path, dirs: &[(&str, &str)]) {
+    let mut ops = String::new();
+    for (dir, contents) in dirs {
+        let blob = git_in(repo, &["hash-object", "-w", "--stdin"], contents);
+        let tree = git_in(repo, &["mktree"], &format!("100644 blob {blob}	00000001.json
+"));
+        ops.push_str(&format!("040000 tree {tree}	{dir}
+"));
+    }
+    let ops = git_in(repo, &["mktree"], &ops);
+    let root = git_in(repo, &["mktree"], &format!("040000 tree {ops}	ops
+"));
+    let commit = git_in(repo, &["-c", "user.name=x", "-c", "user.email=x@x", "commit-tree", &root, "-m", "x"], "");
+    git(repo, &["update-ref", "refs/heads/main", &commit]);
+}
+
+#[tokio::test]
+async fn names_that_would_be_one_file_elsewhere_are_refused() {
+    if !git_available() {
+        return;
+    }
+    for other in ["DEV1", "dev1.", "Dev1"] {
+        let (repo, remote) = bare_repo();
+        commit_ops(&repo, &[("dev1", "first")]);
+        let m = Mirror::new(temp_dir("fold"));
+        m.pull(&remote).await.unwrap();
+        let file = m.files().join("ops/dev1/00000001.json");
+        commit_ops(&repo, &[(other, "second"), ("dev1", "first")]);
+        assert!(m.pull(&remote).await.is_err(), "{other}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "first", "{other}");
+    }
+    for bad in ["CON", "nul.json", "x.", "x "] {
+        let (repo, remote) = bare_repo();
+        commit_ops(&repo, &[(bad, "x")]);
+        assert!(Mirror::new(temp_dir("names")).pull(&remote).await.is_err(), "{bad}");
+    }
+}
+
 #[tokio::test]
 async fn an_empty_repository_is_recognised() {
     if !git_available() {
