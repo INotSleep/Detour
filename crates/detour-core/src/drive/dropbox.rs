@@ -11,11 +11,11 @@ use crate::{Error, Result};
 const P: Provider = Provider::Dropbox;
 
 fn api() -> String {
-    std::env::var("DETOUR_DROPBOX_API").unwrap_or_else(|_| "https://api.dropboxapi.com".into())
+    crate::drive::endpoint("DETOUR_DROPBOX_API", "https://api.dropboxapi.com")
 }
 
 fn content() -> String {
-    std::env::var("DETOUR_DROPBOX_CONTENT").unwrap_or_else(|_| "https://content.dropboxapi.com".into())
+    crate::drive::endpoint("DETOUR_DROPBOX_CONTENT", "https://content.dropboxapi.com")
 }
 
 #[derive(Deserialize)]
@@ -116,6 +116,20 @@ impl Folder {
     }
 }
 
+/// An entry's path under the vault's folder (`root`, lowercase), in the case it was written
+/// with when Dropbox's shown path is the same path in another case. Lowercasing can change a
+/// name's length, so anything else falls back to the lowercase path.
+fn relative(root: &str, e: &Entry) -> Option<String> {
+    let lower = e.path_lower.as_deref()?;
+    let rel = lower.strip_prefix(root)?.strip_prefix('/')?;
+    if rel.is_empty() {
+        return None;
+    }
+    let display = e.path_display.as_deref().unwrap_or(lower);
+    let shown = display.len().checked_sub(rel.len()).and_then(|at| display.get(at..)).filter(|d| d.to_lowercase() == rel);
+    Some(shown.unwrap_or(rel).to_string())
+}
+
 fn item_of(e: &Entry) -> Item {
     Item { id: e.id.clone(), version: e.rev.clone().unwrap_or_default() }
 }
@@ -125,14 +139,9 @@ impl Storage for Folder {
         let mut out = Listing::default();
         let root = self.root.to_lowercase();
         for e in list(&self.token, &self.root, true)? {
-            let lower = e.path_lower.clone().unwrap_or_default();
-            let Some(rel) = lower.strip_prefix(&root).map(|r| r.trim_start_matches('/')) else { continue };
-            if rel.is_empty() {
-                continue;
-            }
-            // Keep the case the files were written with.
-            let display = e.path_display.clone().unwrap_or_else(|| lower.clone());
-            let rel = &display[display.len() - rel.len()..];
+            let Some(rel) = relative(&root, &e) else { continue };
+            let rel = rel.as_str();
+            let display = e.path_display.clone().or_else(|| e.path_lower.clone()).unwrap_or_default();
             match e.tag.as_str() {
                 "folder" => {
                     out.folders.insert(rel.to_string(), display.clone());
@@ -282,5 +291,18 @@ mod tests {
         ],"cursor":"c","has_more":false}"#)
         .unwrap();
         assert_eq!(item_of(&p.entries[1]), Item { id: "id:2".into(), version: "015f".into() });
+        assert_eq!(relative("/team", &p.entries[1]).as_deref(), Some("vault.json"));
+    }
+
+    #[test]
+    fn paths_keep_their_case_only_when_it_is_the_same_path() {
+        let entry = |lower: &str, display: &str| Entry { tag: "file".into(), name: String::new(), id: String::new(), path_display: Some(display.into()), path_lower: Some(lower.into()), rev: None, shared_folder_id: None, sharing_info: None };
+        assert_eq!(relative("/team", &entry("/team/ops/a.json", "/Team/OPS/a.json")).as_deref(), Some("OPS/a.json"));
+        // Lowercasing changed the length: the shown path is not taken apart by bytes.
+        assert_eq!(relative("/team", &entry("/team/i̇x", "/Team/İx")).as_deref(), Some("i̇x"));
+        assert_eq!(relative("/team", &entry("/team/x", "/T")).as_deref(), Some("x"));
+        assert_eq!(relative("/team", &entry("/team/ab", "/Team/é")).as_deref(), Some("ab"));
+        assert_eq!(relative("/team", &entry("/teamother/x", "/teamother/x")), None);
+        assert_eq!(relative("/team", &entry("/team", "/Team")), None);
     }
 }

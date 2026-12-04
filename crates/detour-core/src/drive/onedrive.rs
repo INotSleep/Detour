@@ -11,7 +11,7 @@ use crate::{Error, Result};
 const P: Provider = Provider::OneDrive;
 
 fn api() -> String {
-    std::env::var("DETOUR_ONEDRIVE_API").unwrap_or_else(|_| "https://graph.microsoft.com/v1.0".into())
+    crate::drive::endpoint("DETOUR_ONEDRIVE_API", "https://graph.microsoft.com/v1.0")
 }
 
 #[derive(Deserialize)]
@@ -58,11 +58,16 @@ fn get(url: &str, token: &str) -> Result<super::http::Reply> {
     reply(P, AGENT.get(url).header("Authorization", &bearer(token)).call())
 }
 
-/// Every page of a listing.
+/// Every page of a listing. The next page's address comes in the answer: it is followed only
+/// to Graph itself, which the token is for.
 fn pages(first: String, token: &str) -> Result<Vec<DriveItem>> {
     let mut out = Vec::new();
     let mut url = Some(first);
+    let base = format!("{}/", api());
     while let Some(u) = url {
+        if !u.starts_with(&base) {
+            return Err(Error::Drive { provider: P.id().into(), message: "unexpected answer: a page elsewhere".into() });
+        }
         let page: Page = get(&u, token)?.expect(P)?;
         out.extend(page.value);
         url = page.next;
@@ -95,13 +100,16 @@ impl Folder {
 impl Storage for Folder {
     fn list(&self) -> Result<Listing> {
         let mut out = Listing::default();
-        let mut todo = vec![(String::new(), self.root.clone())];
-        while let Some((dir, id)) = todo.pop() {
+        let mut todo = vec![(String::new(), self.root.clone(), 1)];
+        while let Some((dir, id, depth)) = todo.pop() {
             for c in self.children(&id)? {
                 let path = if dir.is_empty() { c.name.clone() } else { format!("{dir}/{}", c.name) };
                 if c.folder.is_some() {
-                    out.folders.insert(path.clone(), c.id.clone());
-                    todo.push((path, c.id));
+                    // Deeper than a vault goes: nothing in it would be taken.
+                    if depth < super::mirror::MAX_DEPTH {
+                        out.folders.insert(path.clone(), c.id.clone());
+                        todo.push((path, c.id, depth + 1));
+                    }
                 } else {
                     out.files.insert(path, c.item());
                 }

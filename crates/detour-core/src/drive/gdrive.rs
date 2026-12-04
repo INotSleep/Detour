@@ -13,7 +13,7 @@ const P: Provider = Provider::GoogleDrive;
 const FOLDER: &str = "application/vnd.google-apps.folder";
 
 fn api() -> String {
-    std::env::var("DETOUR_GDRIVE_API").unwrap_or_else(|_| "https://www.googleapis.com".into())
+    crate::drive::endpoint("DETOUR_GDRIVE_API", "https://www.googleapis.com")
 }
 
 #[derive(Deserialize)]
@@ -111,15 +111,18 @@ fn multipart(meta: &serde_json::Value, data: &[u8]) -> (String, Vec<u8>) {
 impl Storage for Folder {
     fn list(&self) -> Result<Listing> {
         let mut out = Listing::default();
-        let mut todo = vec![(String::new(), self.root.clone())];
-        while let Some((dir, id)) = todo.pop() {
+        let mut todo = vec![(String::new(), self.root.clone(), 1)];
+        while let Some((dir, id, depth)) = todo.pop() {
             // Drive lets two files share a name: the later ones count as other versions.
             let mut seen: BTreeMap<String, ()> = BTreeMap::new();
             for f in children(&self.token, &id)? {
                 let path = if dir.is_empty() { f.name.clone() } else { format!("{dir}/{}", f.name) };
                 if f.is_folder() {
-                    out.folders.entry(path.clone()).or_insert_with(|| f.id.clone());
-                    todo.push((path, f.id));
+                    // Deeper than a vault goes: nothing in it would be taken.
+                    if depth < super::mirror::MAX_DEPTH {
+                        out.folders.entry(path.clone()).or_insert_with(|| f.id.clone());
+                        todo.push((path, f.id, depth + 1));
+                    }
                 } else if seen.insert(path.clone(), ()).is_some() {
                     out.files.insert(conflict_name(&path, &f.id), f.item());
                 } else {

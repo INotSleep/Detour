@@ -139,6 +139,17 @@ pub struct DriveListing {
     pub folders: Vec<DriveFolder>,
 }
 
+/// A provider's or sign-in's address. A debug build takes another from the environment variable
+/// `var` (a stand-in on this machine, for tests); a release talks only to the provider.
+pub(crate) fn endpoint(var: &str, default: &str) -> String {
+    if cfg!(debug_assertions)
+        && let Ok(v) = std::env::var(var)
+    {
+        return v;
+    }
+    default.to_string()
+}
+
 /// Folders served from memory instead of a real drive, by folder id (tests only).
 #[doc(hidden)]
 pub static FAKES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, fake::FakeDrive>>> = std::sync::LazyLock::new(Default::default);
