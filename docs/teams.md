@@ -61,6 +61,7 @@ Limits that follow from the cryptography rather than from rules:
 
 - You can only grant or revoke up to the level you hold yourself: granting means handing over keys you have.
 - A record's access list is readable by everyone who can view the record, because every reader must check that an edit's author was allowed to make it.
+- A host's address and user name are written into ssh configs and commands, so a client writes and connects to only what ssh reads as such (`valid.rs`); a host another member's client wrote otherwise stays in the history but is not connected to or exported.
 - Where a host's connections go is decided only by people who may edit it: its own proxy or jump host, or the proxy of a group of the name it lists whose editors may all edit the host. A group someone else makes with the same name changes nothing.
 
 Detour never changes accounts on servers (no user creation, no `authorized_keys` edits): commands differ per system and the result can't be predicted. "Own credentials" are whatever the member already has on that server.
@@ -196,7 +197,7 @@ What syncs: hosts with their passwords, keys with private parts and passphrases,
 
 **Teams on other devices.** Each joined team is a record with its id, name, creator and, for a team in Git, its repository, login and token (secret). Another device of the same person joins a team in Git by itself (it is the same member, and the creator was confirmed when the team was first joined); a team in a folder waits for its folder on that device, which must hold that very team. Leaving a team on one device leaves it on all of them; its storage is untouched. Pinned server keys and own logins have no ids of their own; their record ids are keyed with the identity, so the storage can't guess endpoints from them.
 
-Each device keeps its own vault file. A sync is a three-way merge against the records as of the last sync: what this device changed since then is written to the synced vault field by field, then the synced records become this device's records. Concurrent edits of different fields both survive; the same field resolves to the later change.
+Each device keeps its own vault file. A sync is a three-way merge against the records as of the last sync: what this device changed since then is written to the synced vault field by field, then the synced records become this device's records. Concurrent edits of different fields both survive; the same field resolves to the later change. A host or saved proxy another device pointed at another server comes without the passwords and proxy secrets this device had saved for it, unless they were typed in again there.
 
 A device takes nothing from a synced vault with integrity problems (a gap, a second version of an entry, an entry that doesn't check out, or less of a device's log than it read before): its records would delete good ones here and leave teams. Syncing pauses, nothing is written either, and the status says why. Many deletions from another device at once (ten records, or three and at least half of this device's) wait until the person agrees on this device.
 
