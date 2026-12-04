@@ -305,7 +305,12 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             };
             ok(pushed(core, PERSONAL, r))
         }
-        "ssh_import_preview" => ok(s!().ssh_import_preview()),
+        // Imports read and parse the files first, outside the store's lock: they may come from
+        // anyone and take a while.
+        "ssh_import_preview" => {
+            let files = blocking(|| detour_core::store::SshImportFiles::read_home(&[])).await.map_err(err)?;
+            ok(s!().ssh_import_preview_of(&files))
+        }
         // Detour files (see `bundle`): sealing and opening take a while, outside the store's lock.
         "hosts_file_counts" => {
             let a = args!(method, p, { vault_id: String, host_ids: Vec<String> });
@@ -332,17 +337,22 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
         }
         "ssh_import" => {
             let a = args!(method, p, { aliases: Vec<String>, known_hosts: bool });
-            let r = s!().ssh_import(&a.aliases, a.known_hosts);
+            let aliases = a.aliases.clone();
+            let files = blocking(move || detour_core::store::SshImportFiles::read_home(&aliases)).await.map_err(err)?;
+            let r = s!().ssh_import_files(files, &a.aliases, a.known_hosts);
             ok(pushed(core, PERSONAL, r))
         }
         // Hosts of another SSH client: from its file or folder, or where it keeps them.
         "foreign_preview" => {
             let a = args!(method, p, { client: detour_core::foreign::Client, path: Option<String> });
-            ok(s!().foreign_preview(a.client, a.path.as_deref().map(std::path::Path::new)))
+            let files = blocking(move || detour_core::store::ForeignFiles::read(a.client, a.path.as_deref().map(std::path::Path::new), &[])).await.map_err(err)?;
+            ok(s!().foreign_preview_of(files))
         }
         "foreign_import" => {
             let a = args!(method, p, { client: detour_core::foreign::Client, path: Option<String>, keys: Vec<String> });
-            let r = s!().foreign_import(a.client, a.path.as_deref().map(std::path::Path::new), &a.keys);
+            let keys = a.keys.clone();
+            let files = blocking(move || detour_core::store::ForeignFiles::read(a.client, a.path.as_deref().map(std::path::Path::new), &keys)).await.map_err(err)?;
+            let r = s!().foreign_import_files(files, &a.keys);
             ok(pushed(core, PERSONAL, r))
         }
 
