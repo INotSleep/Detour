@@ -169,6 +169,8 @@ pub const LANG: T = T {
     recovery_keep: "Guarde em local seguro: ela abre o cofre sincronizado sem nenhum dos seus dispositivos.",
     sync_enabled: "A sincronização está ativada",
     sync_joined: "Este dispositivo agora tem seu cofre e o sincroniza",
+    sync_add_mine: "Este dispositivo tem hosts, chaves ou outros dados próprios. Adicioná-los ao cofre sincronizado? [y/N] ",
+    sync_delete_here: "Excluí-los também neste dispositivo? [y/N] ",
     sync_disabled: "A sincronização está desativada neste dispositivo; a cópia sincronizada fica onde está",
     code_prompt: "Código do seu outro dispositivo (ou a chave de recuperação): ",
     device_code: "Código de uso único para seu novo dispositivo (válido por uma hora):",
@@ -450,5 +452,8 @@ pub const LANG: T = T {
         ("unreachable", "Não foi possível acessar"),
         ("ambiguousHost", "Vários hosts têm esse nome"),
         ("driveSignIn", "Entre no drive novamente: detour drive login"),
+        ("syncHasRecords", "Este dispositivo tem dados próprios: ele entra no cofre sincronizado só se você aceitar adicioná-los"),
+        ("syncDamaged", "Faltam no cofre sincronizado alterações que este dispositivo viu, ou há alterações que não conferem: a sincronização está pausada e nada mudou aqui"),
+        ("syncDeletes", "Registros excluídos em outro dispositivo aguardam sua resposta (detour sync --now)"),
     ],
 };

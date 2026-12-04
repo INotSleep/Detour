@@ -403,15 +403,18 @@ fn settle(store: &Mutex<Store>, staged: &Path) -> Result<String> {
 }
 
 /// Joins the personal vault this person syncs through a folder, with a pairing code or recovery key.
-pub async fn join_folder_sync(store: &Mutex<Store>, path: String, code: String) -> Result<()> {
+/// `merge`: the person agreed to add this device's own records to it (see `Store::sync_join_check`).
+pub async fn join_folder_sync(store: &Mutex<Store>, path: String, code: String, merge: bool) -> Result<()> {
     let meta = TeamVault::inspect_personal(&path)?;
-    let p = path.clone();
-    let identity = blocking(move || personal::redeem(Path::new(&p), &meta, &code)).await?;
-    locked(store)?.sync_join(&path, &identity, None)
+    let (p, c) = (path.clone(), code.clone());
+    let identity = blocking(move || personal::redeem(Path::new(&p), &meta, &c)).await?;
+    locked(store)?.sync_join(&path, &identity, None, merge)?;
+    personal::spend(Path::new(&path), &code);
+    Ok(())
 }
 
 /// Joins the personal vault this person syncs through a repository or drive, with a pairing code or recovery key.
-pub async fn join_remote_sync(store: &Mutex<Store>, place: Place, code: String, trust_fingerprint: Option<String>) -> Result<()> {
+pub async fn join_remote_sync(store: &Mutex<Store>, place: Place, code: String, merge: bool, trust_fingerprint: Option<String>) -> Result<()> {
     fresh(store).await;
     let (_, staged) = locked(store)?.staging_dir();
     let opened = async {
@@ -419,8 +422,10 @@ pub async fn join_remote_sync(store: &Mutex<Store>, place: Place, code: String, 
         let k = clone(&job).await.map_err(|e| if matches!(e, Error::NotATeamVault) { Error::NotASyncVault } else { e })?;
         locked(store)?.pin_known_host(k)?;
         let meta = TeamVault::inspect_personal(job.files())?;
-        let files = job.files();
-        blocking(move || personal::redeem(&files, &meta, &code)).await
+        let (files, c) = (job.files(), code.clone());
+        let identity = blocking(move || personal::redeem(&files, &meta, &c)).await?;
+        locked(store)?.sync_join_check(&identity, merge)?;
+        Ok(identity)
     }
     .await;
     let identity = match opened {
@@ -431,18 +436,19 @@ pub async fn join_remote_sync(store: &Mutex<Store>, place: Place, code: String, 
         }
     };
     let files = settle(store, &staged)?;
-    let joined = locked(store)?.sync_join(&files, &identity, Some(place));
+    let joined = locked(store)?.sync_join(&files, &identity, Some(place), merge);
     if let Err(e) = joined {
         let _ = std::fs::remove_dir_all(locked(store)?.sync_dir());
         return Err(e);
     }
+    personal::spend(Path::new(&files), &code);
     let _ = push_personal(store).await;
     Ok(())
 }
 
 /// Joins the personal vault this person syncs through a repository.
-pub async fn join_git_sync(store: &Mutex<Store>, remote: GitRemote, code: String, trust_fingerprint: Option<String>) -> Result<()> {
-    join_remote_sync(store, Place::Git(remote), code, trust_fingerprint).await
+pub async fn join_git_sync(store: &Mutex<Store>, remote: GitRemote, code: String, merge: bool, trust_fingerprint: Option<String>) -> Result<()> {
+    join_remote_sync(store, Place::Git(remote), code, merge, trust_fingerprint).await
 }
 
 /// Makes a pairing code for another device of this person, and sends it where that device will look.

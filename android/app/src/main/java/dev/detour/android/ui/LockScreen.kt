@@ -62,6 +62,8 @@ fun LockScreen(setup: Boolean) {
         scope.launch {
             try {
                 if (setup) AppModel.create(password) else AppModel.unlock(password)
+                password = ""
+                repeat = ""
             } catch (f: CoreFailure) {
                 error = if (f.kind == "wrongMasterPassword") t("Wrong master password") else f["message"] ?: f.kind
                 password = ""

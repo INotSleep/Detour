@@ -169,6 +169,8 @@ pub const LANG: T = T {
     recovery_keep: "Keep it somewhere safe: it opens the synced vault without any of your devices.",
     sync_enabled: "Sync is on",
     sync_joined: "This device now has your vault and syncs it",
+    sync_add_mine: "This device has hosts, keys or other data of its own. Add them to the synced vault? [y/N] ",
+    sync_delete_here: "Delete them on this device too? [y/N] ",
     sync_disabled: "Sync is off on this device; the synced copy stays where it is",
     code_prompt: "Code from your other device (or the recovery key): ",
     device_code: "One-time code for your new device (valid for an hour):",
@@ -450,5 +452,8 @@ pub const LANG: T = T {
         ("unreachable", "Can't reach"),
         ("ambiguousHost", "Several hosts are called that"),
         ("driveSignIn", "Sign in to the drive again: detour drive login"),
+        ("syncHasRecords", "This device has data of its own: it joins the synced vault only if you agree to add it"),
+        ("syncDamaged", "The synced vault lacks changes this device saw, or has changes that don't check out: syncing is paused and nothing here changed"),
+        ("syncDeletes", "Records deleted on another device wait for your answer (detour sync --now)"),
     ],
 };

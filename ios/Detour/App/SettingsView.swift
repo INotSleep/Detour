@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var password = ""
     @State private var error: String?
     @AppStorage("haptics") private var haptics = true
+    @AppStorage("lockAfterMinutes") private var lockAfter = 1
 
     var body: some View {
         NavigationStack {
@@ -49,6 +50,13 @@ struct SettingsView: View {
                             if on { askPassword = true } else { Keychain.delete(); biometry = false }
                         }))
                         if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+                    }
+                    Picker("Lock in the background", selection: $lockAfter) {
+                        Text("After 1 minute").tag(1)
+                        Text("After 5 minutes").tag(5)
+                        Text("After 15 minutes").tag(15)
+                        Text("After 1 hour").tag(60)
+                        Text("Never").tag(0)
                     }
                     Button { Task { await app.lock() } } label: { Label("Lock", systemImage: "lock") }
                 }

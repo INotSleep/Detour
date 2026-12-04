@@ -47,6 +47,9 @@ const de: typeof en = {
   replaceKey: "Schlüssel ersetzen",
   was: "Vorher",
   now: "Jetzt",
+  addMineTitle: "Hosts und Schlüssel dieses Geräts zum synchronisierten Tresor hinzufügen?",
+  addMine: "Hinzufügen und verbinden",
+  deleteHere: "Auch hier löschen",
 };
 
 export default de;

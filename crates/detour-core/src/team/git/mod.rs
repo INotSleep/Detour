@@ -269,6 +269,10 @@ mod http {
     });
 
     fn auth(r: &HttpRemote) -> Option<String> {
+        // A GitHub sign-in goes to GitHub only, however this remote was made.
+        if r.github && !crate::github::is_github_host(&r.url.host) {
+            return None;
+        }
         // The name hardly matters with a token; some hosts want a real one, given in the address.
         let fallback = if r.github { "x-access-token" } else { "detour" };
         let user = r.url.user.clone().unwrap_or_else(|| fallback.into());

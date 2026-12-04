@@ -140,12 +140,16 @@ async fn place(c: &Client, arg: &str, login: &GitLogin) -> Res<Place> {
 
 /// Calls the core with the place's fields and a server key the person trusts, asking them
 /// about a key seen for the first time.
-async fn trusting(c: &Client, method: &str, mut params: Value) -> Res<Value> {
+async fn trusting(c: &Client, method: &str, params: Value) -> Res<Value> {
+    Ok(trusting_call(c, method, params).await??)
+}
+
+/// As `trusting`, with the core's error kept as it came, to react to its kind.
+async fn trusting_call(c: &Client, method: &str, mut params: Value) -> Res<Result<Value, Value>> {
     let mut trust: Option<String> = None;
     loop {
         params["trustFingerprint"] = json!(trust);
         match c.call(method, params.clone()).await {
-            Ok(v) => return Ok(v),
             Err(e) if e["kind"] == "hostKeyUnknown" && trust.is_none() => {
                 eprintln!("{} {}", t().new_host_key, s(&e["fingerprint"]));
                 if !confirm(t().trust_it) {
@@ -153,7 +157,7 @@ async fn trusting(c: &Client, method: &str, mut params: Value) -> Res<Value> {
                 }
                 trust = Some(s(&e["fingerprint"]));
             }
-            Err(e) => return Err(e.into()),
+            other => return Ok(other),
         }
     }
 }
@@ -310,11 +314,28 @@ pub async fn sync_join(ctx: &Ctx, arg: &str, code: Option<String>, login: &GitLo
         Some(c) => c,
         None => line(t().code_prompt)?,
     };
-    match place {
-        Place::Folder(path) => ctx.c.call("sync_join_folder", json!({ "path": path, "code": code.trim() })).await?,
-        Place::Git(p) => trusting(&ctx.c, "sync_join_git", with_place(&p, json!({ "code": code.trim() }))).await?,
-        Place::Drive(d) => ctx.c.call("sync_join_drive", json!({ "drive": d, "code": code.trim() })).await?,
+    let join = |merge: bool| {
+        let (place, code) = (&place, code.trim());
+        async move {
+            Ok::<_, Fail>(match place {
+                Place::Folder(path) => ctx.c.call("sync_join_folder", json!({ "path": path, "code": code, "merge": merge })).await,
+                Place::Git(p) => trusting_call(&ctx.c, "sync_join_git", with_place(p, json!({ "code": code, "merge": merge }))).await?,
+                Place::Drive(d) => ctx.c.call("sync_join_drive", json!({ "drive": d, "code": code, "merge": merge })).await,
+            })
+        }
     };
+    match join(false).await? {
+        // This device's own records go to that vault only if the person says so.
+        Err(e) if e["kind"] == "syncHasRecords" => {
+            if !confirm(t().sync_add_mine) {
+                return fail(t().cancelled);
+            }
+            join(true).await??;
+        }
+        other => {
+            other?;
+        }
+    }
     eprintln!("{}", t().sync_joined);
     Ok(())
 }
@@ -356,7 +377,22 @@ pub async fn sync_token(ctx: &Ctx, github: bool) -> Res<()> {
 
 /// The sync's state; syncing first with `now`, when a changed server key is asked about.
 pub async fn sync(ctx: &Ctx, now: bool) -> Res<()> {
-    let mut st = if now { ctx.c.call("sync_now", json!({})).await?["status"].clone() } else { ctx.c.call("sync_status", json!({})).await? };
+    let mut st = if now {
+        match ctx.c.call("sync_now", json!({})).await {
+            Ok(r) => r["status"].clone(),
+            // Paused for the person: the status says why.
+            Err(e) if e["kind"] == "syncDeletes" || e["kind"] == "syncDamaged" => ctx.c.call("sync_status", json!({})).await?,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        ctx.c.call("sync_status", json!({})).await?
+    };
+    if now && st["error"]["kind"] == "syncDeletes" {
+        eprintln!("{}", error_text(&st["error"]));
+        if confirm(t().sync_delete_here) {
+            st = ctx.c.call("sync_allow_deletions", json!({})).await?["status"].clone();
+        }
+    }
     if now && st["error"]["kind"] == "hostKeyChanged" {
         let e = &st["error"];
         eprintln!("{} {}, {}", t().changed_host_key, s(&e["expected"]), s(&e["actual"]));

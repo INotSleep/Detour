@@ -45,6 +45,9 @@ const en = {
   replaceKey: "Replace key",
   was: "Was",
   now: "Now",
+  addMineTitle: "Add this device's hosts and keys to the synced vault?",
+  addMine: "Add and connect",
+  deleteHere: "Delete here too",
 };
 
 export default en;

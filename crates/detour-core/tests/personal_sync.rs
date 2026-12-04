@@ -69,7 +69,12 @@ async fn a_new_device_joins_with_a_code_and_both_merge() {
     desktop.lock().unwrap().record_connection("h2", vec![KnownHost { endpoint: "10.0.0.7:22".into(), key: "ssh-ed25519 AAAA".into(), fingerprint: "SHA256:x".into(), added_at: 1 }]).unwrap();
     assert_ne!(desktop.lock().unwrap().my_id().unwrap().detour_id, my_id);
 
-    sync::join_folder_sync(&desktop, folder.clone(), code.code.to_lowercase().replace('-', " ")).await.unwrap();
+    // Its own records go to the synced vault only when the person agrees.
+    let r = sync::join_folder_sync(&desktop, folder.clone(), code.code.clone(), false).await;
+    assert!(matches!(r, Err(Error::SyncHasRecords)), "{r:?}");
+    assert!(!desktop.lock().unwrap().sync_status().unwrap().enabled);
+    assert_ne!(desktop.lock().unwrap().my_id().unwrap().detour_id, my_id);
+    sync::join_folder_sync(&desktop, folder.clone(), code.code.to_lowercase().replace('-', " "), true).await.unwrap();
     // The desktop is now the same person: same Detour ID, both hosts, the password and the key.
     assert_eq!(desktop.lock().unwrap().my_id().unwrap().detour_id, my_id);
     assert_eq!(labels(&desktop), ["db", "web"]);
@@ -92,7 +97,7 @@ async fn edits_and_deletes_travel_both_ways() {
     let (laptop, folder) = laptop_in_sync();
     let code = sync::add_device(&laptop).await.unwrap();
     let desktop = device("desktop");
-    sync::join_folder_sync(&desktop, folder, code.code).await.unwrap();
+    sync::join_folder_sync(&desktop, folder, code.code, false).await.unwrap();
 
     // Different fields of one host changed on both, before either synced: both survive.
     edit(&laptop, |u| u.hosts[0].label = "db-main".into());
@@ -171,9 +176,9 @@ async fn wrong_codes_and_wrong_folders_are_refused() {
     let mut wrong = code.code.clone().into_bytes();
     let last = wrong.len() - 1;
     wrong[last] = if wrong[last] == b'A' { b'B' } else { b'A' };
-    let r = sync::join_folder_sync(&desktop, folder.clone(), String::from_utf8(wrong).unwrap()).await;
+    let r = sync::join_folder_sync(&desktop, folder.clone(), String::from_utf8(wrong).unwrap(), false).await;
     assert!(matches!(r, Err(Error::InvalidCode)), "{r:?}");
-    assert!(matches!(sync::join_folder_sync(&desktop, folder.clone(), "ABCD".into()).await, Err(Error::InvalidCode)));
+    assert!(matches!(sync::join_folder_sync(&desktop, folder.clone(), "ABCD".into(), false).await, Err(Error::InvalidCode)));
     assert!(!desktop.lock().unwrap().sync_status().unwrap().enabled);
 
     // A team vault is not a personal one, and the other way round.
@@ -181,7 +186,7 @@ async fn wrong_codes_and_wrong_folders_are_refused() {
     let t = team.display().to_string();
     let recovery = Store::new_recovery_key();
     laptop.lock().unwrap().create_team(&t, "Acme", "Me", &recovery).unwrap();
-    assert!(matches!(sync::join_folder_sync(&desktop, t, code.code.clone()).await, Err(Error::NotASyncVault)));
+    assert!(matches!(sync::join_folder_sync(&desktop, t, code.code.clone(), false).await, Err(Error::NotASyncVault)));
     assert!(matches!(Store::inspect_team(&folder), Err(Error::NotATeamVault)));
 }
 
@@ -204,7 +209,7 @@ async fn the_recovery_key_joins_without_another_device() {
     drop(laptop); // lost
 
     let fresh = device("fresh");
-    sync::join_folder_sync(&fresh, folder, recovery).await.unwrap();
+    sync::join_folder_sync(&fresh, folder, recovery, false).await.unwrap();
     assert_eq!(labels(&fresh), ["db"]);
 }
 
@@ -215,7 +220,7 @@ async fn a_device_in_teams_keeps_its_own_identity() {
     let desktop = device("desktop");
     let t = temp_dir("team").join("t").display().to_string();
     desktop.lock().unwrap().create_team(&t, "Acme", "Me", &Store::new_recovery_key()).unwrap();
-    assert!(matches!(sync::join_folder_sync(&desktop, folder, code.code).await, Err(Error::SyncHasTeams)));
+    assert!(matches!(sync::join_folder_sync(&desktop, folder, code.code, false).await, Err(Error::SyncHasTeams)));
 }
 
 #[tokio::test]
@@ -223,7 +228,7 @@ async fn sync_survives_locking_and_can_be_turned_off() {
     let (laptop, folder) = laptop_in_sync();
     let code = sync::add_device(&laptop).await.unwrap();
     let desktop = device("desktop");
-    sync::join_folder_sync(&desktop, folder, code.code).await.unwrap();
+    sync::join_folder_sync(&desktop, folder, code.code, false).await.unwrap();
 
     desktop.lock().unwrap().lock();
     desktop.lock().unwrap().unlock("m").unwrap();
@@ -247,7 +252,7 @@ async fn teams_follow_their_person_to_other_devices() {
     let team = laptop.lock().unwrap().create_team(&team_dir, "Acme", "Me", &Store::new_recovery_key()).unwrap();
     let code = sync::add_device(&laptop).await.unwrap();
     let desktop = device("desktop");
-    sync::join_folder_sync(&desktop, folder, code.code).await.unwrap();
+    sync::join_folder_sync(&desktop, folder, code.code, false).await.unwrap();
 
     // A team in a folder: the desktop knows of it and asks for its folder.
     let pending = desktop.lock().unwrap().pending_teams().unwrap();
@@ -331,4 +336,115 @@ async fn a_team_put_in_place_of_the_synced_vault_is_refused() {
     std::fs::write(copy.join("vault.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
     let root = meta["root"].as_str().unwrap().to_string();
     assert!(matches!(other.lock().unwrap().join_team(&copy.display().to_string(), &root), Err(Error::NotATeamVault)));
+}
+
+/// Deletes from a synced folder every entry but each device's first.
+fn keep_first_entries(folder: &str) {
+    for d in std::fs::read_dir(std::path::Path::new(folder).join("ops")).unwrap() {
+        for f in std::fs::read_dir(d.unwrap().path()).unwrap() {
+            let f = f.unwrap();
+            if f.file_name() != "00000001.json" {
+                std::fs::remove_file(f.path()).unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_synced_vault_that_lost_changes_changes_nothing_here() {
+    let (laptop, folder) = laptop_in_sync();
+    let team = temp_dir("team").join("t").display().to_string();
+    laptop.lock().unwrap().create_team(&team, "Acme", "Me", &Store::new_recovery_key()).unwrap();
+    laptop.lock().unwrap().sync_personal().unwrap();
+    edit(&laptop, |u| u.hosts.push(host("h2", "web", Auth::Agent)));
+
+    keep_first_entries(&folder);
+    let r = laptop.lock().unwrap().sync_personal();
+    assert!(matches!(r, Err(Error::SyncDamaged)), "{r:?}");
+    // Everything here stays, the team too, and the status says why syncing stopped.
+    assert_eq!(labels(&laptop), ["db", "web"]);
+    assert_eq!(laptop.lock().unwrap().view().unwrap().keys.len(), 1);
+    assert_eq!(laptop.lock().unwrap().teams().len(), 1);
+    let st = laptop.lock().unwrap().sync_status().unwrap();
+    assert_eq!(st.error.as_ref().and_then(|e| e["kind"].as_str()), Some("syncDamaged"));
+    assert!(!st.problems.is_empty());
+    // Nothing was written to it either: the folder still holds just the first entries.
+    let ops = std::path::Path::new(&folder).join("ops");
+    for d in std::fs::read_dir(&ops).unwrap() {
+        assert_eq!(std::fs::read_dir(d.unwrap().path()).unwrap().count(), 1);
+    }
+    // After locking (heads come from the saved vault) it stays paused.
+    laptop.lock().unwrap().lock();
+    laptop.lock().unwrap().unlock("m").unwrap();
+    assert!(matches!(laptop.lock().unwrap().sync_personal(), Err(Error::SyncDamaged)));
+    assert_eq!(labels(&laptop), ["db", "web"]);
+}
+
+#[tokio::test]
+async fn many_deletions_from_another_device_wait_for_the_person() {
+    let (laptop, folder) = laptop_in_sync();
+    edit(&laptop, |u| {
+        for i in 2..=4 {
+            u.hosts.push(host(&format!("h{i}"), &format!("web{i}"), Auth::Agent));
+        }
+    });
+    laptop.lock().unwrap().sync_personal().unwrap();
+    let code = sync::add_device(&laptop).await.unwrap();
+    let desktop = device("desktop");
+    sync::join_folder_sync(&desktop, folder, code.code, false).await.unwrap();
+    assert_eq!(labels(&desktop).len(), 4);
+
+    // One deletion goes through by itself.
+    edit(&desktop, |u| u.hosts.retain(|h| h.id != "h4"));
+    desktop.lock().unwrap().sync_personal().unwrap();
+    laptop.lock().unwrap().sync_personal().unwrap();
+    assert_eq!(labels(&laptop), ["db", "web2", "web3"]);
+
+    // All hosts at once wait: nothing is deleted or sent until the person agrees.
+    edit(&desktop, |u| u.hosts.clear());
+    desktop.lock().unwrap().sync_personal().unwrap();
+    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df".into() }));
+    let r = laptop.lock().unwrap().sync_personal();
+    assert!(matches!(r, Err(Error::SyncDeletes { count: 3 })), "{r:?}");
+    assert_eq!(labels(&laptop), ["db", "web2", "web3"]);
+    let r = laptop.lock().unwrap().sync_personal();
+    assert!(matches!(r, Err(Error::SyncDeletes { count: 3 })), "asked again until answered: {r:?}");
+
+    laptop.lock().unwrap().sync_allow_deletions().unwrap();
+    laptop.lock().unwrap().sync_personal().unwrap();
+    assert!(labels(&laptop).is_empty());
+    assert_eq!(laptop.lock().unwrap().view().unwrap().snippets.len(), 1, "what was made here meanwhile went out");
+    desktop.lock().unwrap().sync_personal().unwrap();
+    assert_eq!(desktop.lock().unwrap().view().unwrap().snippets.len(), 1);
+    // Agreeing counts once.
+    assert!(laptop.lock().unwrap().sync_allow_deletions().is_err());
+}
+
+#[tokio::test]
+async fn a_pairing_code_works_once() {
+    let (laptop, folder) = laptop_in_sync();
+    let code = sync::add_device(&laptop).await.unwrap();
+    sync::join_folder_sync(&device("desktop"), folder.clone(), code.code.clone(), false).await.unwrap();
+    let r = sync::join_folder_sync(&device("tablet"), folder.clone(), code.code.clone(), false).await;
+    assert!(matches!(r, Err(Error::InvalidCode)), "{r:?}");
+    // The offer is gone from the folder once a device that had it syncs.
+    laptop.lock().unwrap().sync_personal().unwrap();
+    let pair = std::path::Path::new(&folder).join("pair");
+    assert!(std::fs::read_dir(pair).unwrap().flatten().all(|e| e.path().extension().is_some_and(|x| x == "used")));
+    // A new code still works.
+    let code = sync::add_device(&laptop).await.unwrap();
+    sync::join_folder_sync(&device("tablet"), folder, code.code, false).await.unwrap();
+}
+
+#[test]
+fn a_github_sign_in_goes_only_to_github() {
+    use detour_core::team::git::GitRemote;
+    let mut s = Store::open(temp_dir("gh"));
+    s.create("m").unwrap();
+    let remote = |url: &str| GitRemote { url: url.into(), auth: Auth::Password, token: None, github: true };
+    for other in ["https://example.com/me/vault.git", "https://github.com.example.com/me/vault.git", "https://x@evil.example/github.com/vault.git"] {
+        let r = s.git_remote(&remote(other), None);
+        assert!(matches!(&r, Err(Error::Git { message }) if message.contains("only for github.com")), "{other}: {:?}", r.is_ok());
+    }
+    assert!(s.git_remote(&remote("https://github.com/me/vault.git"), None).is_ok());
 }

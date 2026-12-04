@@ -28,8 +28,8 @@ import kotlin.coroutines.resume
 /**
  * The master password kept on this device behind the fingerprint, only if the person turns it
  * on. It is encrypted to a key of the Android Keystore whose private half opens only after a
- * strong biometric check; a new finger enrolled takes the key away. The public half needs no
- * check, so a password changed elsewhere is saved again without asking.
+ * strong biometric check; a new finger enrolled takes the key away. It is saved only when the
+ * person turns it on: a saved one that stopped working is deleted and offered again.
  */
 object Biometry {
     private const val ALIAS = "detour-master"

@@ -61,6 +61,9 @@ enum Keychain {
                 if status == errSecSuccess, let data = out as? Data {
                     cont.resume(returning: String(data: data, encoding: .utf8))
                 } else {
+                    // Gone or no longer opening (a face or finger enrolled since): forgotten, so
+                    // it is offered again after the typed password rather than saved silently.
+                    if status != errSecUserCanceled && status != errSecInteractionNotAllowed { delete() }
                     cont.resume(returning: nil)
                 }
             }

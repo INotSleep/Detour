@@ -16,7 +16,7 @@ use age::secrecy::{ExposeSecret, SecretString};
 
 use crate::identity::{Identity, PublicIdentity};
 use crate::model::*;
-use crate::personal::{self, SyncRecord};
+use crate::personal;
 use crate::team::log::Head;
 use crate::team::state::{Coll, Level, Role};
 use crate::sync::Place;
@@ -55,6 +55,8 @@ pub struct Store {
     cached: HashMap<String, usize>,
     /// How syncing the personal vault last went: failure (a serialized `Error`) and last success.
     sync_state: (Option<serde_json::Value>, Option<Millis>),
+    /// How many deletions from another device the person agreed to have here at the next sync.
+    sync_deletions_allowed: usize,
 }
 
 /// Where the personal vault syncs and how that goes, for the UI.
@@ -159,6 +161,7 @@ impl Store {
             git_status: BTreeMap::new(),
             personal: None,
             sync_state: (None, None),
+            sync_deletions_allowed: 0,
             link_errors: BTreeMap::new(),
             cached: HashMap::new(),
         }
@@ -1172,16 +1175,29 @@ impl Store {
 
     /// Writes what this device changed to the synced copy, then takes the synced
     /// records as this device's own. Returns true if changes came from elsewhere.
+    ///
+    /// Nothing is taken from a synced copy that shows less than this device read before or
+    /// holds entries that don't check out: its records would delete good ones here. Many
+    /// deletions at once wait for the person (`sync_allow_deletions`).
     fn merge_personal(&mut self) -> Result<bool> {
         let me = self.member()?.0;
+        let allowed = std::mem::take(&mut self.sync_deletions_allowed);
         let sv = self.personal.as_mut().ok_or_else(|| not_found("sync"))?;
         let s = self.state.as_mut().ok_or(Error::Locked)?;
         sv.reload()?;
+        if sv.view().problems.iter().any(|p| personal::breaks_sync(&p.problem)) {
+            return Err(Error::SyncDamaged);
+        }
         let local = personal::records_of(&s.vault, &me);
+        let before = personal::synced_records(sv);
+        let (removed, total) = personal::deleted_elsewhere(&s.vault.sync_base, &local, &before);
+        if personal::needs_confirmation(removed, total) && removed > allowed {
+            return Err(Error::SyncDeletes { count: removed });
+        }
         sv.apply(personal::changes(&s.vault.sync_base, &local))?;
         // Acknowledgements are best effort.
         let _ = sv.maintain();
-        let synced: BTreeMap<String, SyncRecord> = sv.all_records().into_iter().map(|(id, (coll, fields))| (id, SyncRecord { coll, fields })).collect();
+        let synced = personal::synced_records(sv);
         let came_in = synced != local;
         // The key this device reaches its repositories with stays, even deleted elsewhere: without
         // it, this device can't sync again. It goes back to the others with the next sync.
@@ -1206,6 +1222,13 @@ impl Store {
         }
         self.write_vault()?;
         Ok(came_in)
+    }
+
+    /// The person agreed to the deletions the last sync held back: the next sync makes them here.
+    pub fn sync_allow_deletions(&mut self) -> Result<()> {
+        let held = self.sync_state.0.as_ref().filter(|e| e["kind"] == "syncDeletes").and_then(|e| e["count"].as_u64()).ok_or_else(|| not_found("deletions"))?;
+        self.sync_deletions_allowed = held as usize;
+        Ok(())
     }
 
     /// Remembers how the last sync went.
@@ -1280,20 +1303,35 @@ impl Store {
         Ok(())
     }
 
-    /// Starts syncing with a vault this person's other devices use. `identity`
-    /// came from a pairing code or the recovery key and is the vault's creator.
-    /// This device's records join the ones already there.
-    pub fn sync_join(&mut self, path: &str, identity: &Identity, place: Option<Place>) -> Result<()> {
+    /// Whether this device may take `identity` and sync with its vault. Teams know this device
+    /// by its identity, so taking another one would lock it out of them. This device's own
+    /// records go to a vault of another identity only when the person said so (`merge`): a
+    /// code or link can lead to anyone's vault.
+    pub fn sync_join_check(&self, identity: &Identity, merge: bool) -> Result<()> {
         let v = &self.unlocked()?.vault;
         if v.sync.is_some() {
             return Err(Error::AlreadyInitialized);
         }
         let current = v.member_identity.as_ref().map(Identity::from_stored).transpose()?;
-        // Teams know this device by its identity: taking another one would lock it out of them.
-        if current.is_none_or(|c| c.public() != identity.public()) && !v.teams.is_empty() {
+        if current.is_some_and(|c| c.public() == identity.public()) {
+            return Ok(());
+        }
+        if !v.teams.is_empty() {
             return Err(Error::SyncHasTeams);
         }
-        let device = v.device_id.clone().ok_or(Error::Locked)?;
+        if !merge && !personal::records_of(v, identity).is_empty() {
+            return Err(Error::SyncHasRecords);
+        }
+        Ok(())
+    }
+
+    /// Starts syncing with a vault this person's other devices use. `identity`
+    /// came from a pairing code or the recovery key and is the vault's creator.
+    /// This device's records join the ones already there (with another identity, only
+    /// with `merge`: see `sync_join_check`).
+    pub fn sync_join(&mut self, path: &str, identity: &Identity, place: Option<Place>, merge: bool) -> Result<()> {
+        self.sync_join_check(identity, merge)?;
+        let device = self.unlocked()?.vault.device_id.clone().ok_or(Error::Locked)?;
         let meta = TeamVault::inspect_personal(path)?;
         let t = TeamVault::open(path, &meta.root, identity, &device, self.known_heads(&meta.id))?;
         self.vault_mut()?.member_identity = Some(identity.to_stored());
@@ -1303,7 +1341,7 @@ impl Store {
     /// Starts syncing with a vault this device just created elsewhere (a repository's or drive's staging copy).
     pub fn sync_open(&mut self, path: &str, place: Place) -> Result<()> {
         let me = self.member()?.0;
-        self.sync_join(path, &me, Some(place))
+        self.sync_join(path, &me, Some(place), false)
     }
 
     fn attach(&mut self, t: TeamVault, place: Option<Place>) -> Result<()> {
@@ -1481,6 +1519,10 @@ impl Store {
         if remote.is_https() {
             let url = HttpUrl::parse(&remote.url)?;
             let token = if remote.github {
+                // The GitHub sign-in is for GitHub: any other server given it could use it there.
+                if !crate::github::is_github_host(&url.host) {
+                    return Err(Error::Git { message: "github sign-in is only for github.com".into() });
+                }
                 self.unlocked()?.vault.github.as_ref().map(|l| l.access_token.clone()).filter(|t| !t.is_empty())
             } else {
                 remote.token.clone().filter(|t| !t.trim().is_empty()).map(|t| t.trim().to_string())
@@ -2599,7 +2641,7 @@ mod repo_key_tests {
         let code = crate::sync::add_device(&laptop).await.unwrap();
         let desktop = device("desktop");
         let git = desktop.lock().unwrap().generate_key("git", KeyAlgorithm::Ed25519, None, false).unwrap();
-        crate::sync::join_folder_sync(&desktop, folder.display().to_string(), code.code).await.unwrap();
+        crate::sync::join_folder_sync(&desktop, folder.display().to_string(), code.code, true).await.unwrap();
         laptop.lock().unwrap().sync_personal().unwrap();
         reach_with(&desktop, &git.id);
 

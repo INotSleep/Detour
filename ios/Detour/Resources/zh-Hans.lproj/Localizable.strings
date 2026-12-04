@@ -286,6 +286,24 @@
 "Run" = "运行";
 "The history needs the host's password" = "读取历史需要主机密码";
 
+/* Sync, locking and links */
+"Open this link?" = "打开此链接？";
+"Sync this device's vault with %@?" = "将此设备的保险库与 %@ 同步？";
+"Add this device's hosts and keys to the synced vault?" = "要把此设备的主机和密钥加入同步的保险库吗？";
+"Add and connect" = "加入并连接";
+"Delete here too" = "在此处也删除";
+"Paused: the storage lost or altered changes" = "已暂停：存储丢失或篡改了更改";
+"Deleted on another device: %@" = "在另一台设备上删除：%@";
+"Show the recovery key" = "显示恢复密钥";
+"Make a code for another device" = "为另一台设备生成代码";
+"Continue" = "继续";
+"Lock in the background" = "在后台时锁定";
+"After 1 minute" = "1 分钟后";
+"After 5 minutes" = "5 分钟后";
+"After 15 minutes" = "15 分钟后";
+"After 1 hour" = "1 小时后";
+"Never" = "从不";
+
 /* Android */
 "Address from the server, host:port" = "从服务器访问的地址，主机:端口";
 "Address on the phone, host:port" = "手机上的地址，主机:端口";

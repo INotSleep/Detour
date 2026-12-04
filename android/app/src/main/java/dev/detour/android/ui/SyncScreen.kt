@@ -35,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +49,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import android.view.WindowManager
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +62,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import dev.detour.android.AppModel
+import dev.detour.android.core.Biometry
 import dev.detour.android.core.Core
 import dev.detour.android.core.DriveSignInNeed
 import dev.detour.android.core.ErrorDetail
@@ -88,6 +92,8 @@ fun SyncPage(back: String, onBack: () -> Unit) {
     var replaceKey by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    /** A secret to show once the person proved it is them: "device" or "key". */
+    var checking by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     suspend fun syncNow() {
@@ -104,6 +110,18 @@ fun SyncPage(back: String, onBack: () -> Unit) {
         } catch (e: Exception) {
             error = coreErrorText(e)
         }
+    }
+
+    // The person agreed to the deletions another device made.
+    fun allowDeletions() = scope.launch {
+        syncing = true
+        try {
+            Core.call("sync_allow_deletions")
+        } catch (e: Exception) {
+            error = coreErrorText(e)
+        }
+        AppModel.reload()
+        syncing = false
     }
 
     fun replaceServerKey() = scope.launch {
@@ -137,14 +155,15 @@ fun SyncPage(back: String, onBack: () -> Unit) {
                     e?.kind == "driveSignIn" && e.provider != null ->
                         DriveSignInAgainRows(DriveSignInNeed(e.provider, e.account), last = true) { scope.launch { AppModel.driveSignedIn() } }
                     e?.kind == "hostKeyChanged" -> ButtonCell(t("Replace server key"), last = true) { replaceKey = true }
+                    e?.kind == "syncDeletes" -> ButtonCell(t("Delete here too"), busy = syncing, destructive = true, last = true) { allowDeletions() }
                     e?.kind == "git" && ("token rejected" in m || "github sign-in needed" in m || "github app has no access" in m) ->
                         ButtonCell(t("Sign in to the repository again"), last = true) { newLogin = true }
                     else -> ButtonCell(t("Sync now"), busy = syncing, last = true) { scope.launch { syncNow() } }
                 }
             }
             section(key = "device") {
-                ButtonCell(t("Add another device"), icon = Icons.Outlined.Devices) { addingDevice = true }
-                ButtonCell(t("Recovery key"), icon = Icons.Outlined.Key, last = true) { showingKey = true }
+                ButtonCell(t("Add another device"), icon = Icons.Outlined.Devices) { checking = "device" }
+                ButtonCell(t("Recovery key"), icon = Icons.Outlined.Key, last = true) { checking = "key" }
             }
             section(key = "off") {
                 ButtonCell(t("Turn off on this device"), icon = Icons.Outlined.Cancel, destructive = true, last = true) { confirmOff = true }
@@ -158,6 +177,12 @@ fun SyncPage(back: String, onBack: () -> Unit) {
         errorItem(error)
     }
 
+    checking?.let { what ->
+        IdentityCheck(if (what == "key") t("Show the recovery key") else t("Make a code for another device"), cancel = { checking = null }) {
+            if (what == "key") showingKey = true else addingDevice = true
+            checking = null
+        }
+    }
     setup?.let { m -> SyncJoinSheet(m) { setup = null } }
     if (addingDevice) AddDeviceSheet { addingDevice = false }
     if (showingKey) {
@@ -173,6 +198,59 @@ fun SyncPage(back: String, onBack: () -> Unit) {
     if (replaceKey) {
         Confirm(t("Replace the server key?"), null, t("Replace key"), { replaceKey = false }) { replaceServerKey() }
     }
+}
+
+/** Keeps the window out of screenshots, screen recordings and the recent apps while shown. */
+@Composable
+fun SecureScreen() {
+    val activity = LocalContext.current.fragmentActivity()
+    DisposableEffect(activity) {
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
+/** Asks for the fingerprint (or the master password without it) before a secret is shown or made. */
+@Composable
+fun IdentityCheck(reason: String, cancel: () -> Unit, confirmed: () -> Unit) {
+    val context = LocalContext.current
+    var askPassword by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        val activity = context.fragmentActivity()
+        if (Biometry.isSaved && activity != null && Biometry.load(activity, reason) != null) confirmed() else askPassword = true
+    }
+    fun check() {
+        val pw = password
+        password = ""
+        scope.launch {
+            try {
+                // Checked by the core: the vault is open already.
+                Core.call("vault_unlock", mapOf("masterPassword" to pw))
+                askPassword = false
+                confirmed()
+            } catch (_: Exception) {
+                wrong = true
+            }
+        }
+    }
+    if (!askPassword) return
+    AlertDialog(
+        onDismissRequest = cancel,
+        title = { Text(t("Master password")) },
+        text = {
+            Column {
+                Field(password, { password = it; wrong = false }, t("Master password"), secure = true, ime = ImeAction.Go, onDone = { if (password.isNotEmpty()) check() })
+                if (wrong) Text(t("Wrong master password"), color = colors.red, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = { TextButton({ check() }, enabled = password.isNotEmpty()) { Text(t("Continue")) } },
+        dismissButton = { TextButton(cancel) { Text(t("Cancel")) } },
+        containerColor = colors.background,
+        titleContentColor = colors.label,
+    )
 }
 
 /** iOS's confirmation dialog: the question, a destructive button, Cancel. */
@@ -206,6 +284,8 @@ fun syncErrorText(e: ErrorDetail): String = when (e.kind) {
     }
     "driveNoAccess" -> t("The %@ account has no access to the folder", e.provider?.title ?: "")
     "hostKeyChanged" -> t("The server's key has changed")
+    "syncDamaged" -> t("Paused: the storage lost or altered changes")
+    "syncDeletes" -> t("Deleted on another device: %@", (e.count ?: 0).toString())
     "unreachable", "io" -> t("No connection")
     else -> e.message ?: e.kind
 }
@@ -229,6 +309,7 @@ fun AddDeviceSheet(close: () -> Unit) {
         }
     }
 
+    SecureScreen()
     Sheet(close) {
         SheetBar(t("New device"), right = { BarButton(t("Done"), bold = true, onClick = close) })
         Column(
@@ -247,7 +328,7 @@ fun AddDeviceSheet(close: () -> Unit) {
                     Text(t("Valid until %@", DateFormat.getTimeFormat(context).format(Date(expiresAt.toLong()))), color = colors.secondary, fontSize = 13.sp)
                     Row(
                         Modifier.clip(RoundedCornerShape(8.dp)).background(colors.accent.copy(alpha = 0.15f))
-                            .clickable { Clipboard.copy(c); copies++ }.padding(horizontal = 16.dp, vertical = 8.dp),
+                            .clickable { Clipboard.copySecret(c); copies++ }.padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CopyIcon(copies > 0)

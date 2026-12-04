@@ -37,6 +37,8 @@ class MainActivity : FragmentActivity() {
             ) notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
         enableEdgeToEdge(SystemBarStyle.auto(0, 0), SystemBarStyle.auto(0, 0))
+        // The recent apps' list shows no picture of hosts, terminals or secrets.
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         Biometry.init(applicationContext)
         AppAppearance.load(applicationContext)
         AppModel.start()
@@ -79,6 +81,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        // The clipboard can be read only with the focus: a secret copied earlier goes now if its time is up.
+        if (hasFocus) dev.detour.android.terminal.Clipboard.clearExpired()
         if (!hasFocus || !restoreKeyboard) return
         restoreKeyboard = false
         val terminal = (AppModel.sessions.firstOrNull { it.id == AppModel.current } as? OpenSession.Terminal)?.session
@@ -86,6 +90,11 @@ class MainActivity : FragmentActivity() {
             // After the window applies its own keyboard state for the focus it just got.
             terminal.view?.let { v -> v.postDelayed({ dev.detour.android.terminal.showKeyboard(v) }, 120) }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        AppModel.backgrounded()
     }
 
     override fun onResume() {

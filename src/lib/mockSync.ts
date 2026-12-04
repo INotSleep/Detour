@@ -33,9 +33,11 @@ export const demoSync = {
     state = placed(place);
     return state;
   },
-  async join(place: SyncPlace, code: string) {
+  async join(place: SyncPlace, code: string, merge: boolean) {
     await wait(900);
     if (!/^[0-9A-Z]{4}(-?[0-9A-Z]{4}){3}$/i.test(code.trim()) && !/^DETOUR-RECOVERY/i.test(code.trim())) throw { kind: "invalidCode" } satisfies CoreError;
+    // The demo has hosts of its own: they go to the vault only once the person agrees.
+    if (!merge) throw { kind: "syncHasRecords" } satisfies CoreError;
     state = placed(place);
     return state;
   },

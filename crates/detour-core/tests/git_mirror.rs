@@ -559,7 +559,7 @@ mod stores {
 
         let code = sync::add_device(&laptop).await.unwrap();
         let (desktop, _) = store("desktop");
-        sync::join_git_sync(&desktop, remote.clone(), code.code, None).await.unwrap();
+        sync::join_git_sync(&desktop, remote.clone(), code.code, true, None).await.unwrap();
         let hosts = desktop.lock().unwrap().view().unwrap().hosts;
         assert!(hosts.iter().any(|h| h.label == "in-git"), "{hosts:?}");
 
@@ -593,7 +593,7 @@ mod stores {
 
         let (desktop, _) = store("desktop");
         // A fresh device has its own identity but no teams yet.
-        sync::join_folder_sync(&desktop, sync_dir, code.code).await.unwrap();
+        sync::join_folder_sync(&desktop, sync_dir, code.code, true).await.unwrap();
         assert!(desktop.lock().unwrap().pending_teams().unwrap()[0].url.is_some());
         assert!(sync::join_linked_teams(&desktop).await, "the repository, token and creator came with the link");
         let teams = desktop.lock().unwrap().teams();

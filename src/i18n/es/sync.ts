@@ -47,6 +47,9 @@ const es: typeof en = {
   replaceKey: "Reemplazar clave",
   was: "Antes",
   now: "Ahora",
+  addMineTitle: "¿Añadir los hosts y claves de este dispositivo a la bóveda sincronizada?",
+  addMine: "Añadir y conectar",
+  deleteHere: "Eliminar también aquí",
 };
 
 export default es;

@@ -121,7 +121,7 @@ async fn a_personal_vault_syncs_through_a_drive_and_its_teams_follow() {
 
     let code = sync::add_device(&laptop).await.unwrap();
     let phone = store("phone");
-    sync::join_remote_sync(&phone, Place::Drive(sync_folder), code.code, None).await.unwrap();
+    sync::join_remote_sync(&phone, Place::Drive(sync_folder), code.code, false, None).await.unwrap();
     assert!(phone.lock().unwrap().view().unwrap().hosts.iter().any(|h| h.label == "mine"));
 
     // The team's drive folder came with its link: signed in to the drive, the phone joins it by itself.
@@ -146,7 +146,7 @@ async fn a_folder_team_from_another_device_opens_through_the_drive() {
     copy_into(&drive, &local, "");
 
     let phone = store("phone");
-    sync::join_folder_sync(&phone, sync_dir, code.code).await.unwrap();
+    sync::join_folder_sync(&phone, sync_dir, code.code, false).await.unwrap();
     let pending = phone.lock().unwrap().pending_teams().unwrap();
     assert!(pending[0].url.is_none() && pending[0].drive.is_none());
     let view = sync::join_linked_drive_team(&phone, &team.id, remote).await.unwrap();

@@ -70,10 +70,10 @@ data class DriveAccount(val provider: DriveProvider, val account: String, val si
  * A refusal of the core as it reports it in a status (`driveSignIn`, `driveNoAccess`,
  * `hostKeyChanged`...), with the fields the screens act on.
  */
-data class ErrorDetail(val kind: String, val provider: DriveProvider?, val account: String?, val message: String?, val actual: String?) {
+data class ErrorDetail(val kind: String, val provider: DriveProvider?, val account: String?, val message: String?, val actual: String?, val count: Int? = null) {
     companion object {
         fun from(v: Any?): ErrorDetail? = v?.obj()?.takeIf { it.isNotEmpty() }?.let {
-            ErrorDetail(it.str("kind") ?: "internal", DriveProvider.of(it.str("provider")), it.str("account"), it.str("message"), it.str("actual"))
+            ErrorDetail(it.str("kind") ?: "internal", DriveProvider.of(it.str("provider")), it.str("account"), it.str("message"), it.str("actual"), it.double("count")?.toInt())
         }
     }
 }

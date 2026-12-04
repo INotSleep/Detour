@@ -20,6 +20,11 @@ struct SyncJoinView: View {
     @State private var found = false
     /// Turned on: the recovery key to keep.
     @State private var recovery = false
+    /// The repository or drive folder came from a link: where it leads is confirmed before connecting.
+    @State private var fromLink = false
+    @State private var confirmPlace = false
+    /// The vault is someone's other than this phone's: its own hosts and keys go there only if the person says so.
+    @State private var askMerge = false
 
     var body: some View {
         NavigationStack {
@@ -74,6 +79,14 @@ struct SyncJoinView: View {
             }
         }
         .sheet(isPresented: $scanning) { JoinScanSheet { apply($0) } }
+        .alert(String(localized: "Sync this device's vault with \(placeName)?"), isPresented: $confirmPlace) {
+            Button("Cancel", role: .cancel) {}
+            Button("Connect") { Task { await submit(placeConfirmed: true) } }
+        }
+        .alert("Add this device's hosts and keys to the synced vault?", isPresented: $askMerge) {
+            Button("Cancel", role: .cancel) {}
+            Button("Add and connect") { Task { await submit(placeConfirmed: true, merge: true) } }
+        }
         .onAppear { apply(app.pendingJoin) }
         .onChange(of: app.pendingJoin) { _, link in apply(link) }
         .onChange(of: storage.kind) { error = nil; found = false }
@@ -87,21 +100,35 @@ struct SyncJoinView: View {
         if let repo = link.repo {
             storage.url = repo
             storage.kind = .git
+            fromLink = true
         }
         if let drive = link.drive {
             storage.kind = .drive
             storage.provider = drive.provider
             storage.folder = drive
             storage.driveAccount = drive.account
+            fromLink = true
         }
         app.pendingJoin = nil
+    }
+
+    /// Where the vault would sync: the repository's server and path, or the drive and its folder.
+    private var placeName: String {
+        if storage.kind == .drive { return "\(storage.provider.name): \(storage.folder?.title ?? "")" }
+        let url = storage.trimmedURL
+        return URLComponents(string: url).flatMap { c in c.host.map { $0 + c.path } } ?? url
     }
 
     private var ready: Bool {
         storage.ready && (mode == .create || !code.trimmingCharacters(in: .whitespaces).isEmpty)
     }
 
-    private func submit() async {
+    private func submit(placeConfirmed: Bool = false, merge: Bool = false) async {
+        // A link chose where this phone's vault goes: the person sees where first.
+        if mode == .connect && fromLink && !placeConfirmed {
+            confirmPlace = true
+            return
+        }
         busy = true
         error = nil
         defer { busy = false }
@@ -109,10 +136,11 @@ struct SyncJoinView: View {
         do {
             switch (mode, storage.kind) {
             case (.connect, .drive):
-                _ = try await Core.shared.call("sync_join_drive", ["drive": storage.drive, "code": code])
+                _ = try await Core.shared.call("sync_join_drive", ["drive": storage.drive, "code": code, "merge": merge])
             case (.connect, .git):
                 var params = storage.git
                 params["code"] = code
+                params["merge"] = merge
                 _ = try await Core.shared.call("sync_join_git", params)
             case (.create, .drive):
                 _ = try await Core.shared.call("sync_enable_drive", ["drive": storage.drive])
@@ -121,6 +149,8 @@ struct SyncJoinView: View {
             }
             await app.reload()
             if mode == .create { recovery = true } else { dismiss() }
+        } catch let f as CoreFailure where f.kind == "syncHasRecords" {
+            askMerge = true
         } catch let f as CoreFailure where f.kind == "syncExists" {
             // The person's vault is there already: this phone joins it.
             mode = .connect
@@ -145,7 +175,7 @@ struct RecoveryKeyView: View {
             }
             Section {
                 Button {
-                    UIPasteboard.general.string = key
+                    SecretClipboard.copy(key)
                     Haptics.success()
                     copies += 1
                 } label: {

@@ -169,6 +169,8 @@ pub const LANG: T = T {
     recovery_keep: "Bewahre ihn sicher auf: er öffnet den synchronisierten Tresor ohne eines deiner Geräte.",
     sync_enabled: "Sync ist an",
     sync_joined: "Dieses Gerät hat jetzt deinen Tresor und synchronisiert ihn",
+    sync_add_mine: "Dieses Gerät hat eigene Hosts, Schlüssel oder andere Daten. Zum synchronisierten Tresor hinzufügen? [y/N] ",
+    sync_delete_here: "Auch auf diesem Gerät löschen? [y/N] ",
     sync_disabled: "Sync ist auf diesem Gerät aus; die synchronisierte Kopie bleibt, wo sie ist",
     code_prompt: "Code von deinem anderen Gerät (oder der Wiederherstellungsschlüssel): ",
     device_code: "Einmalcode für dein neues Gerät (eine Stunde gültig):",
@@ -450,5 +452,8 @@ pub const LANG: T = T {
         ("unreachable", "Nicht erreichbar"),
         ("ambiguousHost", "Mehrere Hosts heißen so"),
         ("driveSignIn", "Melde dich erneut beim Cloud-Speicher an: detour drive login"),
+        ("syncHasRecords", "Dieses Gerät hat eigene Daten: Es tritt dem synchronisierten Tresor nur bei, wenn du zustimmst, sie hinzuzufügen"),
+        ("syncDamaged", "Dem synchronisierten Tresor fehlen Änderungen, die dieses Gerät gesehen hat, oder er enthält Änderungen, die nicht stimmen: Die Synchronisierung ist angehalten, hier hat sich nichts geändert"),
+        ("syncDeletes", "Auf einem anderen Gerät gelöschte Einträge warten auf deine Antwort (detour sync --now)"),
     ],
 };
