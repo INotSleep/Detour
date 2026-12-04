@@ -84,7 +84,12 @@ struct ProxiesView: View {
                 }
             }
             .sheet(isPresented: $adding) { AddProxyView { await load() } }
-            .task { await load() }
+            .task {
+                await load()
+                #if DEBUG
+                if Shots.at("proxy-add") { adding = true }
+                #endif
+            }
             .refreshable { await load() }
         }
     }

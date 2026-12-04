@@ -25,7 +25,11 @@ final class Core: @unchecked Sendable {
     private let lock = NSLock()
 
     private init() {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Detour", isDirectory: true)
+        var dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Detour", isDirectory: true)
+        #if DEBUG
+        // Screenshots keep a vault of their own.
+        if let shots = Shots.dataDir { dir = shots }
+        #endif
         // The vault and its logs aren't backed up to iCloud: they are synced on their own.
         var url = dir
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

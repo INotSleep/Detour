@@ -8,6 +8,8 @@ struct TeamsView: View {
     @State private var joining = false
     @State private var copies = 0
     @State private var folderTeam: PendingTeam?
+    /// A team opened by the screenshots.
+    @State private var shown: TeamEntry.TeamView?
 
     var body: some View {
         List {
@@ -70,7 +72,17 @@ struct TeamsView: View {
             await app.syncNow()
             await load()
         }
-        .task { await load() }
+        .task {
+            await load()
+            #if DEBUG
+            if Shots.at("team", "team-history", "team-rollback"), shown == nil {
+                shown = teams.compactMap(\.view).first { $0.name == Shots.teamName }
+            }
+            #endif
+        }
+        .navigationDestination(isPresented: Binding(get: { shown != nil }, set: { if !$0 { shown = nil } })) {
+            if let shown { TeamDetailView(team: shown, reload: load) }
+        }
         .onChange(of: app.teamsVersion) { Task { await load() } }
         // A team joined by itself (from another device's link, a drive signed in to) shows too.
         .onChange(of: app.vaults.map(\.id)) { Task { await load() } }
@@ -117,6 +129,8 @@ struct TeamDetailView: View {
     @State private var syncing = false
     @State private var confirmRemove = false
     @State private var error: String?
+    /// The history, opened by the screenshots.
+    @State private var history = false
 
     private var t: TeamEntry.TeamView { current ?? team }
 
@@ -173,6 +187,10 @@ struct TeamDetailView: View {
             }
         }
         .navigationTitle(t.name)
+        .navigationDestination(isPresented: $history) { TeamHistoryView(vault: t.id) }
+        #if DEBUG
+        .task { if Shots.at("team-history", "team-rollback") { history = true } }
+        #endif
         .refreshable { await sync() }
         .confirmationDialog("Remove \"\(t.name)\" from all your devices?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) { Task { await remove() } }

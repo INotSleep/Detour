@@ -11,17 +11,22 @@ on:
         type: boolean
         default: false
       screenshots:
-        description: App Store screenshots from the simulator
+        description: Screenshots from the simulator (App Store ones, or every screen to look at the UI)
         type: boolean
         default: false
       screens:
-        description: "Screens to shoot (default: the App Store ones), e.g. hosts keyskb editor sessions settings"
+        description: "Screens to shoot (default: the App Store ones; all: every screen), e.g. hosts keyskb editor sessions settings"
         type: string
         default: ""
       language:
         description: "Language of the shots (en, ru, uk, de, es, pt-BR, zh-Hans)"
         type: string
         default: en
+      appearance:
+        description: Light or dark
+        type: choice
+        options: [dark, light]
+        default: dark
       uitest:
         description: Drag tests in the simulator
         type: boolean
@@ -94,11 +99,12 @@ jobs:
           path: ios/build/uitest/
           retention-days: 7
 
-      - name: App Store screenshots
+      - name: Screenshots
         if: inputs.screenshots
         env:
           DETOUR_SHOT_SCREENS: ${{ inputs.screens }}
           DETOUR_SHOT_LANG: ${{ inputs.language }}
+          DETOUR_SHOT_APPEARANCE: ${{ inputs.appearance }}
         run: ios/scripts/screenshots.sh
 
       - uses: actions/upload-artifact@v7

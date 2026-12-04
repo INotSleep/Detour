@@ -1,8 +1,16 @@
 #!/bin/bash
-# App Store screenshots from the simulator (a 6.9" iPhone, dark): the debug app fills a vault
-# of its own with sample hosts (`-shot`, see App/Shots.swift) and opens each screen; the
-# terminal and the files are real, over SSH to this Mac. Needs the core built and the project
-# made (build-core.sh, xcodegen). Out: build/screenshots/*.png
+# Screenshots from the simulator (a 6.9" iPhone and a 13" iPad): the debug app fills a vault of
+# its own with sample hosts, keys and a team (`-shot`, see App/Shots.swift) and opens each
+# screen; the terminal and the files are real, over SSH to this Mac. Needs the core built and
+# the project made (build-core.sh, xcodegen). Out: build/screenshots/<device>-<n>-<screen>.png
+#
+#   DETOUR_SHOT_SCREENS  the App Store screens when empty; `all` for every screen (to look the
+#                        whole UI over), or names from the list below
+#   DETOUR_SHOT_LANG     en (default), ru, uk, de, es, pt-BR, zh-Hans
+#   DETOUR_SHOT_APPEARANCE  dark (default) or light
+#
+# In CI: the iOS workflow run by hand with `screenshots` (and `screens`, `language`,
+# `appearance`); the images are its artifact Detour-ios-screenshots.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$PWD/build/screenshots"
@@ -65,7 +73,7 @@ defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
 boot() {
   xcrun simctl boot "$1" 2>/dev/null || true
   xcrun simctl bootstatus "$1" -b
-  xcrun simctl ui "$1" appearance dark
+  xcrun simctl ui "$1" appearance "${DETOUR_SHOT_APPEARANCE:-dark}"
   # No keyboard tips over the shots.
   xcrun simctl spawn "$1" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool true
   xcrun simctl spawn "$1" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
@@ -81,11 +89,23 @@ echo "app: $app"
 
 export SIMCTL_CHILD_DETOUR_SHOTS_KEY="$(cat "$key")"
 export SIMCTL_CHILD_DETOUR_SHOTS_USER="$user"
-# The App Store's screens in English, unless the run asks for others (to look at the UI).
+# Every screen, in the app's order (android/scripts/screenshots.sh has the same names).
+all="setup lock hosts host-new host-edit host-cert host-route terminal keyskb editor files sessions
+  keys key key-soon key-future key-expired key-addcert key-import key-new snippets snippet-new
+  proxies proxy-add teams team team-hosts team-history team-record team-restore team-rollback
+  sync sync-setup sync-connect settings settings-theme settings-keyboard"
+# The App Store's screens in English, unless the run asks for others (to look at the UI). Those
+# look over the keys' certificates too: made today, valid, expiring soon, not yet valid, expired.
 screens=${DETOUR_SHOT_SCREENS:-hosts terminal files snippets keys}
+[ "$screens" = all ] && screens=$all
+if [ -n "${DETOUR_SHOT_SCREENS:-}" ]; then
+  bash ../scripts/shot-certs.sh "$PWD/build/shot_certs"
+  export SIMCTL_CHILD_DETOUR_SHOTS_CERTS="$(cat "$PWD/build/shot_certs")"
+fi
 lang=${DETOUR_SHOT_LANG:-en}
 shoot() {
   local dev=$1 kind=$2 n=1
+  team_made=
   xcrun simctl install "$dev" "$app"
   # A launch before the shots: the vault is made, and the banners a new simulator shows once
   # (Apple Intelligence on the iPad) come and go before the first shot.
@@ -96,8 +116,10 @@ shoot() {
     xcrun simctl launch "$dev" dev.detour.ios -shot "$screen" -AppleLanguages "($lang)" -AppleLocale "${lang/-/_}"
     # The first launch makes the vault (and its key) first.
     case $screen in
-      history*) sleep 15 ;;
-      *) sleep $([ $n = 1 ] && echo 15 || echo 9) ;;
+      history*|terminal|keyskb|editor|files|sessions) sleep 15 ;;
+      # The team is made on the first of its screens.
+      team*) sleep $([ -n "${team_made:-}" ] && echo 11 || echo 25); team_made=1 ;;
+      *) sleep $([ $n = 1 ] && echo 15 || echo 10) ;;
     esac
     xcrun simctl io "$dev" screenshot "$out/$kind-$n-$screen.png"
     # What the debug screens wrote down (the terminal's text).
