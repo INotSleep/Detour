@@ -117,6 +117,11 @@ async fn server() -> Option<(PathBuf, ConnectRequest)> {
     Some((root, ConnectRequest { host, key: None, secret: None, known: Some(known), trust_fingerprint: None, route: Default::default() }))
 }
 
+/// Nothing a transfer writes first (`*.part`) is left in `dir`.
+fn no_parts(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part"))
+}
+
 fn sample(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 31 % 251) as u8).collect()
 }
@@ -196,7 +201,7 @@ async fn a_cancelled_download_leaves_nothing_behind() {
     canceller.await.unwrap();
     assert!(matches!(res, Err(Error::Cancelled)), "{res:?}");
     assert!(!local.exists());
-    assert!(!local.with_file_name("huge.bin.part").exists());
+    assert!(no_parts(local.parent().unwrap()));
 }
 
 #[tokio::test]
@@ -218,7 +223,7 @@ async fn an_upload_replaces_a_file_only_when_it_completes() {
     canceller.await.unwrap();
     assert!(matches!(res, Err(Error::Cancelled)), "{res:?}");
     assert_eq!(std::fs::read(root.join("notes.txt")).unwrap(), b"old", "the old file is untouched");
-    assert!(!root.join("notes.txt.part").exists());
+    assert!(no_parts(&root));
 
     files.upload(&id, &local.join("notes.txt"), &join(&home, "notes.txt"), true, "up2", |_, _| {}).await.unwrap();
     assert_eq!(std::fs::read(root.join("notes.txt")).unwrap(), b"new");
@@ -261,7 +266,7 @@ async fn folders_go_up_and_come_back_whole() {
     assert_eq!(seen.lock().unwrap().last().copied(), Some((total, total)), "one progress for the whole folder");
     assert_eq!(std::fs::read(root.join("site/css/a.css")).unwrap(), sample(300 * 1024));
     assert!(root.join("site/empty").is_dir());
-    assert!(!root.join("site.part").exists());
+    assert!(no_parts(&root));
     // Without replace, an existing folder is not touched.
     assert!(files.upload(&id, &site, &join(&home, "site"), false, "up2", |_, _| {}).await.is_err());
 
@@ -299,7 +304,7 @@ async fn replacing_a_folder_happens_only_when_the_upload_is_complete() {
     canceller.await.unwrap();
     assert!(matches!(res, Err(Error::Cancelled)), "{res:?}");
     assert_eq!(std::fs::read(root.join("site/old.txt")).unwrap(), b"old", "the old folder is untouched");
-    assert!(!root.join("site.part").exists());
+    assert!(no_parts(&root));
 
     std::fs::remove_file(site.join("big.bin")).unwrap();
     files.upload(&id, &site, &join(&home, "site"), true, "up2", |_, _| {}).await.unwrap();
@@ -322,4 +327,39 @@ async fn permissions_can_be_changed() {
         assert_eq!(list.iter().find(|e| e.name == "run.sh").unwrap().permissions, Some(0o750));
     }
     assert!(matches!(files.chmod(&id, &join(&home, "nope"), 0o600).await, Err(Error::NotFound { .. })));
+}
+
+#[tokio::test]
+async fn names_from_the_server_stay_inside_the_folder() {
+    let Some((root, req)) = server().await else { return };
+    let files = Files::new();
+    let (id, home, _) = files.open(&req).await.unwrap();
+    let local = temp_dir("local");
+    std::fs::create_dir_all(local.join("f/sub")).unwrap();
+    std::fs::write(local.join("f/sub/a.txt"), b"a").unwrap();
+    files.upload(&id, &local.join("f"), &join(&home, "f"), false, "up", |_, _| {}).await.unwrap();
+    // A name with a colon: a drive or a stream on Windows, refused everywhere.
+    files.rename(&id, &join(&home, "f/sub/a.txt"), &join(&home, "f/sub/C:a.txt")).await.unwrap();
+    let back = temp_dir("back");
+    let err = files.download_into(&id, &join(&home, "f"), &back, "d1", |_, _| {}).await.unwrap_err();
+    assert!(err.to_string().contains("can't be a file"), "{err}");
+    assert_eq!(std::fs::read_dir(&back).unwrap().count(), 0, "nothing is left behind");
+    let err = files.download_into(&id, &join(&home, "f/sub/C:a.txt"), &back, "d2", |_, _| {}).await.unwrap_err();
+    assert!(err.to_string().contains("can't be a file"), "{err}");
+    assert_eq!(std::fs::read_dir(&back).unwrap().count(), 0);
+    let _ = root;
+}
+
+#[tokio::test]
+async fn an_upload_leaves_files_it_did_not_make() {
+    let Some((root, req)) = server().await else { return };
+    let files = Files::new();
+    let (id, home, _) = files.open(&req).await.unwrap();
+    // Something of the person's own with the name an older Detour wrote first.
+    std::fs::write(root.join("notes.txt.part"), b"mine").unwrap();
+    let local = temp_dir("local");
+    std::fs::write(local.join("notes.txt"), b"new").unwrap();
+    files.upload(&id, &local.join("notes.txt"), &join(&home, "notes.txt"), false, "up", |_, _| {}).await.unwrap();
+    assert_eq!(std::fs::read(root.join("notes.txt")).unwrap(), b"new");
+    assert_eq!(std::fs::read(root.join("notes.txt.part")).unwrap(), b"mine");
 }
