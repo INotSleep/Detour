@@ -70,6 +70,8 @@ struct CoreErrorInfo: Decodable, Hashable {
     let message: String?
     /// The server key now (`hostKeyChanged`).
     let actual: String?
+    /// The key of a server seen for the first time (`hostKeyUnknown`).
+    let fingerprint: String?
     /// How many records wait to be deleted (`syncDeletes`).
     let count: Int?
 

@@ -25,6 +25,9 @@ struct SyncJoinView: View {
     @State private var confirmPlace = false
     /// The vault is someone's other than this phone's: its own hosts and keys go there only if the person says so.
     @State private var askMerge = false
+    /// The repository's server is new: its key, to trust before going on.
+    @State private var newServerKey: String?
+    @State private var trusted: String?
 
     var body: some View {
         NavigationStack {
@@ -87,9 +90,11 @@ struct SyncJoinView: View {
             Button("Cancel", role: .cancel) {}
             Button("Add and connect") { Task { await submit(placeConfirmed: true, merge: true) } }
         }
+        .newServerKeyAlert($newServerKey) { fp in Task { await submit(placeConfirmed: true, trust: fp) } }
         .onAppear { apply(app.pendingJoin) }
         .onChange(of: app.pendingJoin) { _, link in apply(link) }
         .onChange(of: storage.kind) { error = nil; found = false }
+        .onChange(of: storage.url) { trusted = nil }
     }
 
     /// Fills the form from the other device's QR.
@@ -123,7 +128,8 @@ struct SyncJoinView: View {
         storage.ready && (mode == .create || !code.trimmingCharacters(in: .whitespaces).isEmpty)
     }
 
-    private func submit(placeConfirmed: Bool = false, merge: Bool = false) async {
+    private func submit(placeConfirmed: Bool = false, merge: Bool = false, trust: String? = nil) async {
+        if let trust { trusted = trust }
         // A link chose where this phone's vault goes: the person sees where first.
         if mode == .connect && fromLink && !placeConfirmed {
             confirmPlace = true
@@ -141,14 +147,19 @@ struct SyncJoinView: View {
                 var params = storage.git
                 params["code"] = code
                 params["merge"] = merge
+                if let trusted { params["trustFingerprint"] = trusted }
                 _ = try await Core.shared.call("sync_join_git", params)
             case (.create, .drive):
                 _ = try await Core.shared.call("sync_enable_drive", ["drive": storage.drive])
             case (.create, .git):
-                _ = try await Core.shared.call("sync_enable_git", storage.git)
+                var params = storage.git
+                if let trusted { params["trustFingerprint"] = trusted }
+                _ = try await Core.shared.call("sync_enable_git", params)
             }
             await app.reload()
             if mode == .create { recovery = true } else { dismiss() }
+        } catch let f as CoreFailure where f.kind == "hostKeyUnknown" && f["fingerprint"] != nil {
+            newServerKey = f["fingerprint"]
         } catch let f as CoreFailure where f.kind == "syncHasRecords" {
             askMerge = true
         } catch let f as CoreFailure where f.kind == "syncExists" {
@@ -157,6 +168,18 @@ struct SyncJoinView: View {
             found = true
         } catch {
             self.error = coreErrorText(error, folder: storage.kind == .drive)
+        }
+    }
+}
+
+extension View {
+    /// Asks whether to trust the key of a repository's server seen for the first time.
+    func newServerKeyAlert(_ fingerprint: Binding<String?>, trust: @escaping (String) -> Void) -> some View {
+        alert("New server key", isPresented: Binding(get: { fingerprint.wrappedValue != nil }, set: { if !$0 { fingerprint.wrappedValue = nil } }), presenting: fingerprint.wrappedValue) { fp in
+            Button("Cancel", role: .cancel) {}
+            Button("Trust and connect") { trust(fp) }
+        } message: { fp in
+            Text(fp)
         }
     }
 }

@@ -298,9 +298,9 @@ final class AppModel: ObservableObject {
         UIApplication.shared.endBackgroundTask(t)
     }
 
-    /// Pulls what changed on other devices.
-    func syncNow() async {
-        if sync?.enabled == true { _ = try? await Core.shared.call("sync_now") }
+    /// Pulls what changed on other devices; `trust` is the repository's new server key, agreed to.
+    func syncNow(trust: String? = nil) async {
+        if sync?.enabled == true { _ = try? await Core.shared.call("sync_now", ["trustFingerprint": trust]) }
         await reload()
     }
 

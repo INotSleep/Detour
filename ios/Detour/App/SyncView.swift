@@ -73,6 +73,8 @@ struct SyncView: View {
         }
         .confirmationDialog("Replace the server key?", isPresented: $replaceKey, titleVisibility: .visible) {
             Button("Replace key", role: .destructive) { Task { await replaceServerKey() } }
+        } message: {
+            if let actual = app.sync?.error?.actual { Text(actual) }
         }
     }
 
@@ -81,6 +83,18 @@ struct SyncView: View {
         let e = s.error
         if e?.kind == "driveSignIn", let p = e?.drive {
             DriveSignInAgainRow(need: DriveSignInNeed(provider: p, account: e?.account)) { Task { await app.driveSignedIn() } }
+        } else if e?.kind == "hostKeyUnknown", let fp = e?.fingerprint {
+            Text(fp).font(.footnote.monospaced()).foregroundStyle(.secondary)
+            Button { Task { await syncNow(trust: fp) } } label: {
+                HStack {
+                    Text("Trust and connect")
+                    if syncing {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(syncing)
         } else if e?.kind == "hostKeyChanged" {
             Button("Replace server key") { replaceKey = true }
         } else if e?.kind == "syncDeletes" {
@@ -110,10 +124,11 @@ struct SyncView: View {
         return String(localized: "Synced \(ago)")
     }
 
-    private func syncNow() async {
+    /// `trust`: the repository's new server key, which the person agreed to.
+    private func syncNow(trust: String? = nil) async {
         syncing = true
         error = nil
-        await app.syncNow()
+        await app.syncNow(trust: trust)
         syncing = false
     }
 
@@ -158,6 +173,8 @@ func syncErrorText(_ e: CoreErrorInfo) -> String {
         return String(localized: "Sign in to \(name) again")
     case "driveNoAccess": return String(localized: "The \(e.drive?.name ?? "") account has no access to the folder")
     case "hostKeyChanged": return String(localized: "The server's key has changed")
+    case "hostKeyUnknown": return String(localized: "New server key")
+    case "authFailed": return String(localized: "The server didn't accept the login")
     case "syncDamaged": return String(localized: "Paused: the storage lost or altered changes")
     case "syncDeletes": return String(localized: "Deleted on another device: \(String(e.count ?? 0))")
     case "unreachable", "io": return String(localized: "No connection")

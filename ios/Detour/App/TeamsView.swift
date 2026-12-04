@@ -116,6 +116,8 @@ struct TeamDetailView: View {
     @State private var current: TeamEntry.TeamView?
     @State private var syncing = false
     @State private var confirmRemove = false
+    /// The repository's server key now, to replace the one kept.
+    @State private var replaceKey: String?
     @State private var error: String?
 
     private var t: TeamEntry.TeamView { current ?? team }
@@ -130,17 +132,13 @@ struct TeamDetailView: View {
                     }
                     if r.error?.kind == "driveSignIn", let p = r.error?.drive {
                         DriveSignInAgainRow(need: DriveSignInNeed(provider: p, account: r.error?.account)) { Task { await sync() } }
+                    } else if r.error?.kind == "hostKeyUnknown", let fp = r.error?.fingerprint {
+                        Text(fp).font(.footnote.monospaced()).foregroundStyle(.secondary)
+                        syncButton("Trust and connect") { await sync(trust: fp) }
+                    } else if r.error?.kind == "hostKeyChanged", let actual = r.error?.actual {
+                        Button("Replace server key") { replaceKey = actual }.disabled(syncing)
                     } else {
-                        Button { Task { await sync() } } label: {
-                            HStack {
-                                Text("Sync now")
-                                if syncing {
-                                    Spacer()
-                                    ProgressView()
-                                }
-                            }
-                        }
-                        .disabled(syncing)
+                        syncButton("Sync now") { await sync() }
                     }
                 }
             }
@@ -173,6 +171,11 @@ struct TeamDetailView: View {
         }
         .navigationTitle(t.name)
         .refreshable { await sync() }
+        .confirmationDialog("Replace the server key?", isPresented: Binding(get: { replaceKey != nil }, set: { if !$0 { replaceKey = nil } }), titleVisibility: .visible, presenting: replaceKey) { fp in
+            Button("Replace key", role: .destructive) { Task { await replaceServerKey(fp) } }
+        } message: { fp in
+            Text(fp)
+        }
         .confirmationDialog("Remove \"\(t.name)\" from all your devices?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) { Task { await remove() } }
         } message: {
@@ -197,11 +200,35 @@ struct TeamDetailView: View {
         }
     }
 
-    private func sync() async {
+    /// A button that syncs, with a spinner while it goes.
+    private func syncButton(_ title: LocalizedStringKey, action: @escaping () async -> Void) -> some View {
+        Button { Task { await action() } } label: {
+            HStack {
+                Text(title)
+                if syncing {
+                    Spacer()
+                    ProgressView()
+                }
+            }
+        }
+        .disabled(syncing)
+    }
+
+    /// `trust`: the repository's new server key, which the person agreed to.
+    private func sync(trust: String? = nil) async {
+        await syncWith { try await Core.shared.call("team_sync", ["id": t.id, "trustFingerprint": trust], as: TeamEntry.TeamView.self) }
+    }
+
+    private func replaceServerKey(_ fingerprint: String) async {
+        await syncWith { try await Core.shared.call("team_replace_server_key", ["id": t.id, "fingerprint": fingerprint], as: TeamEntry.TeamView.self) }
+    }
+
+    /// A call that syncs the team and gives it back.
+    private func syncWith(_ call: () async throws -> TeamEntry.TeamView) async {
         syncing = true
         error = nil
         do {
-            current = try await Core.shared.call("team_sync", ["id": t.id], as: TeamEntry.TeamView.self)
+            current = try await call()
         } catch {
             self.error = coreErrorText(error)
         }
@@ -232,6 +259,9 @@ struct JoinTeamView: View {
     @State private var me: MyId?
     @State private var busy = false
     @State private var error: String?
+    /// The repository's server is new: its key, to trust before going on.
+    @State private var newServerKey: String?
+    @State private var trusted: String?
 
     struct Found {
         let root: String
@@ -277,13 +307,15 @@ struct JoinTeamView: View {
                 }
             }
             .onChange(of: storage.kind) { found = nil; error = nil }
-            .onChange(of: storage.url) { found = nil }
+            .onChange(of: storage.url) { found = nil; trusted = nil }
+            .newServerKeyAlert($newServerKey) { fp in Task { await submit(trust: fp) } }
             .onChange(of: storage.folder) { found = nil }
             .task { me = try? await Core.shared.call("my_id", as: MyId.self) }
         }
     }
 
-    private func submit() async {
+    private func submit(trust: String? = nil) async {
+        if let trust { trusted = trust }
         busy = true
         error = nil
         defer { busy = false }
@@ -300,11 +332,15 @@ struct JoinTeamView: View {
                 await app.reload()
                 dismiss()
             } else {
+                var git = storage.git
+                if let trusted { git["trustFingerprint"] = trusted }
                 let r: Inspected = storage.kind == .drive
                     ? try await Core.shared.call("team_inspect_drive", ["drive": storage.drive], as: Inspected.self)
-                    : try await Core.shared.call("team_inspect_git", storage.git, as: Inspected.self)
+                    : try await Core.shared.call("team_inspect_git", git, as: Inspected.self)
                 found = Found(root: r.info.root, rootFingerprint: r.info.rootFingerprint, clone: r.clone)
             }
+        } catch let f as CoreFailure where f.kind == "hostKeyUnknown" && f["fingerprint"] != nil {
+            newServerKey = f["fingerprint"]
         } catch {
             self.error = coreErrorText(error, folder: storage.kind == .drive)
         }

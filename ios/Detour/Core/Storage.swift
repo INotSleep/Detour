@@ -259,6 +259,9 @@ func coreErrorText(_ e: Error, folder: Bool = false) -> String {
     case "folderNotEmpty": return folder ? String(localized: "This folder is not empty") : String(localized: "This repository is not empty")
     case "notATeamVault": return folder ? String(localized: "This folder has a different team") : String(localized: "This repository has no team vault")
     case "io", "unreachable": return String(localized: "No connection")
+    case "hostKeyUnknown": return String(localized: "New server key")
+    case "hostKeyChanged": return String(localized: "The server's key has changed")
+    case "authFailed": return String(localized: "The server didn't accept the login")
     default: return Drives.errorText(f)
     }
 }
