@@ -11,14 +11,14 @@ ios="$PWD/ios"
 
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 for target in aarch64-apple-ios aarch64-apple-ios-sim; do
-  cargo build -p detour-mobile --lib $flag --target "$target"
+  cargo build --locked -p detour-mobile --lib $flag --target "$target"
 done
 
 # The Swift side comes from the library's own description of itself.
-cargo build -p detour-mobile --lib $flag
+cargo build --locked -p detour-mobile --lib $flag
 rm -rf "$ios/Generated" "$ios/build/include"
 mkdir -p "$ios/Generated" "$ios/build/include"
-cargo run -p detour-mobile --features bindgen --bin uniffi-bindgen -- \
+cargo run --locked -p detour-mobile --features bindgen --bin uniffi-bindgen -- \
   generate --library "target/$profile/libdetour_mobile.dylib" --language swift --out-dir "$ios/build/bindings"
 mv "$ios/build/bindings/detour_mobile.swift" "$ios/Generated/"
 cp "$ios/build/bindings/detour_mobileFFI.h" "$ios/build/include/"

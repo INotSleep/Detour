@@ -18,13 +18,13 @@ fi
 
 targets=()
 for abi in ${abis[@]}; do targets+=(-t "$abi"); done
-cargo ndk "${targets[@]}" -P 26 -o "$android/app/src/main/jniLibs" build -p detour-mobile --lib $flag
+cargo ndk "${targets[@]}" -P 26 -o "$android/app/src/main/jniLibs" build --locked -p detour-mobile --lib $flag
 # cargo-ndk copies every dylib of the build; the core is all in one library.
 rm -f "$android"/app/src/main/jniLibs/*/libboringtun-*.so
 
 # The Kotlin side comes from the library's own description of itself.
 lib=$(ls "$android"/app/src/main/jniLibs/*/libdetour_mobile.so | head -1)
 rm -rf "$android/app/src/main/java/uniffi"
-cargo run -p detour-mobile --features bindgen --bin uniffi-bindgen -- \
+cargo run --locked -p detour-mobile --features bindgen --bin uniffi-bindgen -- \
   generate --library "$lib" --language kotlin --no-format --out-dir "$android/app/src/main/java"
 echo "core: $android/app/src/main/jniLibs"
