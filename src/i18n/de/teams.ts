@@ -291,6 +291,9 @@ const de: typeof en = {
       viaHostId: "Über Host",
       kind: "Typ",
       passphrase: "Passphrase",
+      algorithm: "Typ",
+      fingerprint: "Fingerabdruck",
+      privateKey: "Privater Schlüssel",
     },
   },
 };

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Code, Download, Ellipsis, Heart, Lock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Code, Download, Ellipsis, Heart, History, Lock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { languages, locale, useT } from "../i18n";
 import { api, errorText, isCoreError } from "../lib/api";
 import { uid, useStore } from "../lib/store";
@@ -12,6 +12,7 @@ import { SyncSettings } from "./SyncSettings";
 import { useEditors } from "./Editors";
 import { ThemeSetting } from "./Themes";
 import { isNoReleases } from "../lib/updates";
+import { RecordHistoryDialog } from "./TeamHistory";
 
 /** Where people can support the project. */
 const KOFI = "https://ko-fi.com/inotsleep";
@@ -24,6 +25,9 @@ export function SnippetsView() {
   const t = all.settings.snippets;
   const canCreate = writable(vault);
   const [editing, setEditing] = useState<Snippet | "new" | null>(null);
+  const [historyOf, setHistoryOf] = useState<Snippet | null>(null);
+  // A team keeps every version; the demo has no team history to show.
+  const history = vault.kind === "team" && api.real;
   const snippets = ws.snippets.filter((s) => s.vaultId === vault.id);
   const hosts = ws.hosts.filter((h) => h.vaultId === vault.id);
 
@@ -58,12 +62,13 @@ export function SnippetsView() {
                   items={hosts.map((h) => ({ label: h.label, hint: h.online === false ? t.unavailable : undefined, onSelect: () => connect(h.id, s.command) }))}
                 />
               )}
-              {canEdit && (
+              {(canEdit || history) && (
                 <Menu
                   trigger={(toggle, open) => <IconButton icon={Ellipsis} label={t.more} className={open ? "pressed" : ""} onClick={toggle} />}
                   items={[
-                    { label: all.common.edit, icon: Pencil, onSelect: () => setEditing(s) },
-                    { label: all.common.delete, icon: Trash2, danger: true, onSelect: () => remove(s) },
+                    ...(canEdit ? [{ label: all.common.edit, icon: Pencil, onSelect: () => setEditing(s) }] : []),
+                    ...(history ? [{ label: all.teams.history.history, icon: History, onSelect: () => setHistoryOf(s) }] : []),
+                    ...(canEdit ? [{ label: all.common.delete, icon: Trash2, danger: true, onSelect: () => remove(s) }] : []),
                   ]}
                 />
               )}
@@ -74,6 +79,7 @@ export function SnippetsView() {
       </div>
 
       {editing && <SnippetDialog snippet={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {historyOf && <RecordHistoryDialog vault={vault} record={historyOf.id} name={historyOf.name} onClose={() => setHistoryOf(null)} />}
     </div>
   );
 }

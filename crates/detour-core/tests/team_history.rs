@@ -240,3 +240,46 @@ fn the_log_marks_changes_that_did_not_count() {
     assert!(history.iter().flat_map(|e| &e.changes).all(|c| c.fields.get("address").is_none_or(|v| v != "evil.example")));
     assert!(history.iter().take(history.len() - 1).flat_map(|e| &e.changes).all(|c| !c.rejected));
 }
+
+#[test]
+fn keys_snippets_and_tunnels_go_back_to_a_version_and_come_back_deleted() {
+    use detour_core::model::{KeyAlgorithm, KeyEntry, KeyView, Snippet, Tunnel, TunnelKind};
+    let (_p, mut a) = team();
+    let snippet = |command: &str| Snippet { id: "s1".into(), name: "disk".into(), command: command.into() };
+    let tunnel = |port: u16| Tunnel { id: "t1".into(), name: "db".into(), kind: TunnelKind::Local, bind_port: port, via_host_id: "h1".into(), target: Some("localhost:5432".into()) };
+    let update = |keys: Vec<KeyView>, snippets: Vec<Snippet>, tunnels: Vec<Tunnel>| VaultUpdate { hosts: vec![host("h1", "web", "10.0.0.1")], keys, snippets, tunnels, proxies: None, groups: None };
+    a.put(update(vec![], vec![snippet("df -h")], vec![tunnel(5432)])).unwrap();
+    let key = KeyEntry { id: "k1".into(), name: "deploy".into(), algorithm: KeyAlgorithm::Ed25519, bits: None, fingerprint: "SHA256:x".into(), public_key: "ssh-ed25519 AAAA".into(), private_key: "PRIVATE".into(), has_passphrase: false, passphrase: None, created_at: 1 };
+    let mut renamed = a.add_key(key).unwrap();
+    tick();
+    renamed.name = "deploy-old".into();
+    a.put(update(vec![renamed.clone()], vec![snippet("du -sh")], vec![tunnel(6543)])).unwrap();
+
+    // A new key names its private part, never shows it; a later version says only what changed.
+    let created = &a.history("k1").unwrap()[0].changes[0];
+    assert_eq!((created.kind, created.coll), (ChangeKind::Created, Some(Coll::Key)));
+    assert!(created.secrets.contains(&"privateKey".to_string()) && !created.fields.contains_key("privateKey"));
+    let changed = &a.history("s1").unwrap()[1].changes[0];
+    assert_eq!(changed.fields, BTreeMap::from([("command".to_string(), json!("du -sh"))]));
+
+    for record in ["k1", "s1", "t1"] {
+        let first = a.history(record).unwrap()[0].entry.clone();
+        a.rollback(&Rollback::Record { record: record.into(), entry: first }).unwrap();
+    }
+    a.reload().unwrap();
+    let data = a.data();
+    assert_eq!((data.keys[0].name.as_str(), data.snippets[0].command.as_str(), data.tunnels[0].bind_port), ("deploy", "df -h", 5432));
+
+    a.put(update(vec![], vec![], vec![])).unwrap();
+    let mut gone: Vec<(String, Coll)> = a.deleted().into_iter().map(|d| (d.record, d.coll)).collect();
+    gone.sort();
+    assert_eq!(gone, vec![("k1".into(), Coll::Key), ("s1".into(), Coll::Snippet), ("t1".into(), Coll::Tunnel)]);
+    for record in ["k1", "s1", "t1"] {
+        a.rollback(&Rollback::Restore { record: record.into() }).unwrap();
+    }
+    assert!(a.deleted().is_empty());
+    a.reload().unwrap();
+    assert_eq!(a.secret_key("k1").unwrap().private_key, "PRIVATE");
+    assert_eq!(a.tunnel("t1").unwrap().bind_port, 5432);
+    assert_eq!(a.data().snippets[0].command, "df -h");
+}

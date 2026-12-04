@@ -297,6 +297,9 @@ const en = {
       viaHostId: "Via host",
       kind: "Type",
       passphrase: "Key passphrase",
+      algorithm: "Type",
+      fingerprint: "Fingerprint",
+      privateKey: "Private key",
     },
   },
 };

@@ -291,6 +291,9 @@ const ru: typeof en = {
       viaHostId: "Через хост",
       kind: "Тип",
       passphrase: "Пароль ключа",
+      algorithm: "Тип",
+      fingerprint: "Отпечаток",
+      privateKey: "Приватный ключ",
     },
   },
 };
