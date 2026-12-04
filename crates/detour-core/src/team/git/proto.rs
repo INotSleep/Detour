@@ -11,21 +11,44 @@ const AGENT: &str = concat!("agent=detour/", env!("CARGO_PKG_VERSION"));
 /// A pushed or fetched pack bigger than this is refused.
 const MAX_PACK: usize = 512 << 20;
 
+/// Refs a server may advertise; a team's repository has a branch or two.
+const MAX_REFS: usize = 10_000;
+/// ACK/NAK lines before the pack.
+const MAX_ACKS: usize = 1_000;
+/// A server that sends or takes nothing for this long is given up on.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Waits for a read or write of the server's, up to `IDLE`.
+async fn timed<T>(f: impl std::future::Future<Output = std::io::Result<T>>) -> Result<T> {
+    match tokio::time::timeout(IDLE, f).await {
+        Ok(r) => r.map_err(|_| bad("connection closed")),
+        Err(_) => Err(bad("the server stopped answering")),
+    }
+}
+
+/// Writes a request a piece at a time, so a large pack on a slow link isn't cut off, only a
+/// server that stops taking it.
+async fn send(s: &mut (impl AsyncWrite + Unpin), data: &[u8]) -> Result<()> {
+    for piece in data.chunks(64 << 10) {
+        timed(s.write_all(piece)).await?;
+    }
+    timed(s.flush()).await
+}
+
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /* ---------- pkt-line ---------- */
 
 async fn flush(s: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
-    s.write_all(b"0000").await?;
-    s.flush().await?;
-    Ok(())
+    timed(s.write_all(b"0000")).await?;
+    timed(s.flush()).await
 }
 
 /// One packet; `None` for a flush packet.
 async fn read_pkt(s: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<u8>>> {
     let mut len = [0u8; 4];
-    s.read_exact(&mut len).await.map_err(|_| bad("connection closed"))?;
+    timed(s.read_exact(&mut len)).await?;
     let len = usize::from_str_radix(std::str::from_utf8(&len).map_err(|_| bad("pkt-line"))?, 16).map_err(|_| bad("pkt-line"))?;
     if len == 0 {
         return Ok(None);
@@ -34,7 +57,7 @@ async fn read_pkt(s: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<u8>>> {
         return Err(bad("pkt-line length"));
     }
     let mut data = vec![0u8; len - 4];
-    s.read_exact(&mut data).await.map_err(|_| bad("connection closed"))?;
+    timed(s.read_exact(&mut data)).await?;
     Ok(Some(data))
 }
 
@@ -92,6 +115,9 @@ pub async fn read_advert(s: &mut (impl AsyncRead + Unpin)) -> Result<Advert> {
         let id = Oid::from_hex(id).ok_or_else(|| bad("ref advertisement"))?;
         // An empty repository advertises only its capabilities.
         if name != "capabilities^{}" && !name.ends_with("^{}") {
+            if a.refs.len() >= MAX_REFS {
+                return Err(bad("too many refs"));
+            }
             a.refs.push((name.to_string(), id));
         }
     }
@@ -104,6 +130,8 @@ pub async fn read_advert(s: &mut (impl AsyncRead + Unpin)) -> Result<Advert> {
 async fn read_sideband(s: &mut (impl AsyncRead + Unpin), first: Option<Vec<u8>>) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut next = first;
+    // Progress messages count too, or a server could send them forever.
+    let mut received = 0usize;
     loop {
         let pkt = match next.take() {
             Some(p) => p,
@@ -112,6 +140,10 @@ async fn read_sideband(s: &mut (impl AsyncRead + Unpin), first: Option<Vec<u8>>)
                 None => return Ok(out),
             },
         };
+        received += pkt.len();
+        if received > MAX_PACK + (64 << 20) {
+            return Err(bad("pack too large"));
+        }
         match pkt.first() {
             Some(1) => {
                 out.extend_from_slice(&pkt[1..]);
@@ -169,9 +201,10 @@ pub fn plan_fetch(advert: &Advert, haves: &[Oid]) -> Result<FetchPlan> {
 
 /// ACK / NAK lines, then the pack on side band 1.
 pub async fn read_fetch_response(s: &mut (impl AsyncRead + Unpin)) -> Result<pack::Objects> {
+    let mut acks = 0;
     let first = loop {
         match read_pkt(s).await? {
-            Some(p) if p.starts_with(b"ACK ") || p.starts_with(b"NAK") => continue,
+            Some(p) if (p.starts_with(b"ACK ") || p.starts_with(b"NAK")) && acks < MAX_ACKS => acks += 1,
             Some(p) if p.starts_with(b"ERR ") => return Err(Error::Git { message: String::from_utf8_lossy(trim_nl(&p[4..])).into() }),
             Some(p) => break p,
             None => return Err(bad("no pack from server")),
@@ -189,8 +222,7 @@ pub async fn fetch(s: &mut impl Stream, haves: &[Oid]) -> Result<Fetched> {
         flush(s).await?;
         return Ok(Fetched { branch: plan.branch, head: plan.head, objects: Default::default() });
     };
-    s.write_all(&req).await?;
-    s.flush().await?;
+    send(s, &req).await?;
     Ok(Fetched { branch: plan.branch, head: plan.head, objects: read_fetch_response(s).await? })
 }
 
@@ -244,6 +276,9 @@ pub async fn read_push_response(s: &mut (impl AsyncRead + Unpin), sideband: bool
         while let Some(p) = read_pkt(s).await? {
             all.extend_from_slice(format!("{:04x}", p.len() + 4).as_bytes());
             all.extend_from_slice(&p);
+            if all.len() > 1 << 20 {
+                return Err(bad("push report too long"));
+            }
         }
         all
     };
@@ -273,8 +308,7 @@ pub async fn push(s: &mut impl Stream, branch: &str, old: Oid, new: Oid, pack: &
             Ok(Pushed::Stale)
         }
         PushPlan::Send(req, sideband) => {
-            s.write_all(&req).await?;
-            s.flush().await?;
+            send(s, &req).await?;
             read_push_response(s, sideband).await
         }
     }
