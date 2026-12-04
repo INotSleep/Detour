@@ -194,6 +194,14 @@ object HistoryText {
             }
         }
         if (coll == "tunnel" && field == "viaHostId" && v is String) return hosts[v] ?: "?"
+        // A host's login by the words its editor uses, not the stored type.
+        if (field == "auth" && v is Map<*, *>) {
+            when (v["type"]) {
+                "password" -> return t("Password")
+                "key" -> return t("Key")
+                "agent" -> return "ssh-agent"
+            }
+        }
         if (coll == "key" && field == "algorithm" && v is String) {
             return when (v) {
                 "ed25519" -> "Ed25519"

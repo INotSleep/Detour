@@ -111,7 +111,11 @@ fun SheetBar(title: String, left: (@Composable () -> Unit)? = null, right: (@Com
     androidx.compose.ui.layout.Layout(
         content = {
             Box { left?.invoke() }
-            Text(title, color = colors.label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // A long title (a language with longer words) gets smaller before it is cut short.
+            androidx.compose.foundation.text.BasicText(
+                title, style = androidx.compose.ui.text.TextStyle(color = colors.label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 13.sp, maxFontSize = 17.sp, stepSize = 0.5.sp),
+            )
             Box { right?.invoke() }
         },
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),

@@ -66,7 +66,9 @@ data class TeamEntry(val id: String, val path: String, val view: TeamView?, val 
         companion object {
             fun from(m: Map<String, Any?>) = TeamView(
                 m.str("id") ?: "", m.str("name") ?: "", m.bool("joined") ?: false,
-                m["members"].list().map { it.obj() }.map { Member(it.str("id") ?: "", it.str("name") ?: "", it.str("role") ?: "member", it.str("fingerprint") ?: "", it.bool("isYou") ?: false) },
+                m["members"].list().map { it.obj() }.map {
+                    Member(it.str("id") ?: "", it.str("name") ?: "", it.str("role") ?: "member", it.str("fingerprint") ?: "", it.bool("isYou") ?: false, it.bool("recovery") ?: false)
+                }.sortedBy { it.recovery },
                 m["data"].obj()["hosts"].list().size,
                 m["remote"]?.obj()?.let { Remote(it.str("url") ?: "", it.str("kind") ?: "", it.bool("pending") ?: false, ErrorDetail.from(it["error"]), it.double("syncedAt")) },
             )
@@ -74,7 +76,8 @@ data class TeamEntry(val id: String, val path: String, val view: TeamView?, val 
     }
 
     /** `role`: `owner`, `admin` or `member`. */
-    data class Member(val id: String, val name: String, val role: String, val fingerprint: String, val isYou: Boolean)
+    /** `recovery`: the team's recovery key, kept as a member (an owner) of its own. */
+    data class Member(val id: String, val name: String, val role: String, val fingerprint: String, val isYou: Boolean, val recovery: Boolean = false)
 
     /** Where the team is kept, how syncing it goes, and why reaching it failed. */
     data class Remote(val url: String, val kind: String, val pending: Boolean, val error: ErrorDetail?, val syncedAt: Double?)
@@ -179,7 +182,7 @@ fun TeamsScreen() {
 private fun androidx.compose.foundation.layout.RowScope.TeamRow(team: TeamEntry.TeamView) {
     Column(Modifier.weight(1f)) {
         Text(team.name, color = colors.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (team.joined) Text(tCount("%lld members · %lld hosts", team.members.size, team.hosts), color = colors.secondary, fontSize = 13.sp)
+        if (team.joined) Text(tCount("%lld members · %lld hosts", team.members.count { !it.recovery }, team.hosts), color = colors.secondary, fontSize = 13.sp)
         else Text(t("Waiting for an admin to add your Detour ID"), color = colors.orange, fontSize = 13.sp)
     }
     androidx.compose.material3.Icon(Icons.Outlined.ChevronRight, null, tint = colors.tertiary, modifier = Modifier.size(20.dp))
@@ -256,7 +259,7 @@ private fun TeamDetailPage(team: TeamEntry.TeamView, active: Boolean, reload: su
                 tv.members.forEachIndexed { i, m ->
                     Cell(last = i == tv.members.lastIndex) {
                         Column(Modifier.weight(1f)) {
-                            Text(if (m.isYou) t("%@ (you)", m.name) else m.name, color = colors.label, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (m.recovery) t("Recovery key") else if (m.isYou) t("%@ (you)", m.name) else m.name, color = colors.label, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(m.fingerprint, color = colors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         }
                         Spacer(Modifier.width(8.dp))
