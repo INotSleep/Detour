@@ -467,26 +467,32 @@ mod tests {
         (core, Ctx { id, out })
     }
 
-    fn away_for_an_hour(core: &Core) {
-        *core.last_activity.lock().unwrap() = clock::since_boot().saturating_sub(std::time::Duration::from_secs(3600));
+    /// The person was last seen when the computer started, however long ago that was.
+    fn away_since_boot(core: &Core) {
+        *core.last_activity.lock().unwrap() = std::time::Duration::ZERO;
+    }
+
+    fn still_away(core: &Core) -> bool {
+        *core.last_activity.lock().unwrap() == std::time::Duration::ZERO
     }
 
     #[tokio::test]
     async fn only_what_the_person_does_keeps_the_vault_unlocked() {
         let (core, stranger) = core_with(false);
-        away_for_an_hour(&core);
+        away_since_boot(&core);
         // A client nobody trusts, and an agent with a made-up token, are no one using Detour.
         let _ = rpc::call(&core, &stranger, "vault_status", Value::Null).await;
         let _ = rpc::call(&core, &stranger, "vault_unlock", json!({ "masterPassword": "guess" })).await;
         let _ = rpc::call(&core, &stranger, "agent_whoami", json!({ "token": "made-up" })).await;
-        assert!(core.idle_for() > std::time::Duration::from_secs(3000));
+        assert!(still_away(&core));
 
         let (core, person) = core_with(true);
-        away_for_an_hour(&core);
+        away_since_boot(&core);
         // Reading what changed (a window refreshing) isn't use either; the window saying the person is at it is.
         let _ = rpc::call(&core, &person, "vault_status", Value::Null).await;
-        assert!(core.idle_for() > std::time::Duration::from_secs(3000));
+        assert!(still_away(&core));
         rpc::call(&core, &person, "activity", Value::Null).await.unwrap();
+        assert!(!still_away(&core));
         assert!(core.idle_for() < std::time::Duration::from_secs(60));
     }
 
