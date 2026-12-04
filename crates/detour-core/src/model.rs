@@ -292,7 +292,7 @@ impl ProxyEntry {
         }
     }
 
-    fn secret_mut(&mut self, field: &str) -> Option<&mut Option<String>> {
+    pub(crate) fn secret_mut(&mut self, field: &str) -> Option<&mut Option<String>> {
         match field {
             "password" => Some(&mut self.password),
             "privateKey" => Some(&mut self.private_key),

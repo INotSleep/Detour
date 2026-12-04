@@ -204,18 +204,38 @@ pub fn adopt(v: &mut VaultData, records: &BTreeMap<String, SyncRecord>) -> Vec<S
     let links: Vec<TeamLink> = records.values().filter(|r| r.coll == Coll::TeamLink).filter_map(|r| serde_json::from_value(Value::Object(r.fields.clone().into_iter().collect())).ok()).collect();
     let gone: Vec<String> = v.team_links.iter().filter(|old| !links.iter().any(|l| l.team_id == old.team_id)).map(|l| l.team_id.clone()).collect();
     v.team_links = merged(&v.team_links, links, |l| l.team_id.clone());
-    let last: BTreeMap<String, Option<Millis>> = v.hosts.iter().map(|h| (h.id.clone(), h.last_connected)).collect();
+    let old_hosts: BTreeMap<String, Host> = v.hosts.iter().map(|h| (h.id.clone(), h.clone())).collect();
     let mut hosts: Vec<Host> = of(records, Coll::Host);
     for h in &mut hosts {
-        h.last_connected = last.get(&h.id).copied().flatten();
+        let Some(old) = old_hosts.get(&h.id) else { continue };
+        h.last_connected = old.last_connected;
+        stays_with_its_server(old, h);
+    }
+    let old_proxies: BTreeMap<String, ProxyEntry> = v.proxies.iter().map(|p| (p.id.clone(), p.clone())).collect();
+    let mut proxies: Vec<ProxyEntry> = of(records, Coll::Proxy);
+    for p in &mut proxies {
+        if let Some(old) = old_proxies.get(&p.id)
+            && old.kind.destination() != p.kind.destination()
+        {
+            // Secrets this device saved for where the proxy led don't go along to where it leads now.
+            for field in p.kind.secrets() {
+                if let Some(slot) = p.secret_mut(field)
+                    && slot.is_some()
+                    && slot.as_ref() == old.secret(field)
+                {
+                    *slot = None;
+                }
+            }
+        }
     }
     v.hosts = merged(&v.hosts, hosts, |h| h.id.clone());
     v.keys = merged(&v.keys, of(records, Coll::Key), |k| k.id.clone());
     v.snippets = merged(&v.snippets, of(records, Coll::Snippet), |s| s.id.clone());
     v.tunnels = merged(&v.tunnels, of(records, Coll::Tunnel), |t| t.id.clone());
-    v.proxies = merged(&v.proxies, of(records, Coll::Proxy), |p| p.id.clone());
+    v.proxies = merged(&v.proxies, proxies, |p| p.id.clone());
     v.groups = merged(&v.groups, of(records, Coll::Group), |g| g.id.clone());
     v.known_hosts = merged(&v.known_hosts, of(records, Coll::KnownHost), |k| k.endpoint.clone());
+    pins_follow_hosts(v, &old_hosts);
     v.team_own = records
         .values()
         .filter(|r| r.coll == Coll::OwnLogin)
@@ -231,6 +251,47 @@ pub fn adopt(v: &mut VaultData, records: &BTreeMap<String, SyncRecord>) -> Vec<S
     v.group_prefs = keyed(Coll::GroupPrefs, "key").into_iter().filter_map(|(k, f)| Some((k, serde_json::from_value(f).ok()?))).collect();
     v.sync_unread = records.iter().filter(|(id, r)| !readable(id, r)).map(|(id, r)| (id.clone(), r.clone())).collect();
     gone
+}
+
+/// A host another device pointed elsewhere (another address, port or way there) keeps the
+/// passwords this device saved for it only if they were typed in again there: one that is
+/// just what this device had stays behind, as it does when the person edits the host here
+/// (see `Store::put`).
+fn stays_with_its_server(old: &Host, new: &mut Host) {
+    use crate::store::{destination, proxy_destination};
+    if destination(&old.address, old.port, &old.proxy, &old.proxy_id) != destination(&new.address, new.port, &new.proxy, &new.proxy_id) && new.password.is_some() && new.password == old.password {
+        new.password = None;
+    }
+    if proxy_destination(&old.proxy) != proxy_destination(&new.proxy) && new.proxy_password.is_some() && new.proxy_password == old.proxy_password {
+        new.proxy_password = None;
+    }
+}
+
+/// Keeps this device's own notes on hosts (which server each was connected to, which an agent
+/// pointed) in step with what another device changed: a host pointed elsewhere there still
+/// meets the key of the server it was connected to here, and a host deleted there takes its
+/// notes with it.
+fn pins_follow_hosts(v: &mut VaultData, old_hosts: &BTreeMap<String, Host>) {
+    use crate::store::{endpoint, same_endpoint};
+    let key = |id: &str| format!("{}/{id}", crate::store::PERSONAL);
+    let mut noted = Vec::new();
+    for h in &v.hosts {
+        let Some(old) = old_hosts.get(&h.id) else { continue };
+        let was = endpoint(old);
+        if !same_endpoint(&was, &endpoint(h))
+            && old.last_connected.is_some()
+            && !v.host_pins.contains_key(&key(&h.id))
+            && v.known_hosts.iter().any(|k| same_endpoint(&k.endpoint, &was))
+        {
+            noted.push((key(&h.id), was));
+        }
+    }
+    v.host_pins.extend(noted);
+    let gone: Vec<String> = old_hosts.keys().filter(|id| !v.hosts.iter().any(|h| &h.id == *id)).map(|id| key(id)).collect();
+    for k in gone {
+        v.host_pins.remove(&k);
+        v.agent_endpoints.remove(&k);
+    }
 }
 
 /// Whether this version can read a synced record (a newer one may have written it).
@@ -405,5 +466,48 @@ mod tests {
         assert!(v.proxies.is_empty());
         let local = records_of(&v, &me);
         assert!(changes(&synced, &local).is_empty(), "nothing changed here: nothing to write");
+    }
+
+    #[test]
+    fn passwords_saved_here_stay_with_their_server_when_another_device_moves_a_host() {
+        let me = Identity::generate();
+        let host = |address: &str, password: Option<&str>| Host {
+            id: "h1".into(), group: String::new(), label: "web".into(), address: address.into(), port: 22, user: "u".into(),
+            auth: Auth::Password, tags: vec![], last_connected: None, password: password.map(Into::into),
+            proxy: Some(Proxy::Socks5 { address: "10.9.9.9".into(), port: 1080, user: "me".into() }), proxy_password: Some("proxypw".into()), proxy_id: None, forward_agent: false, order: None,
+        };
+        let proxy = |address: &str| ProxyEntry { id: "p1".into(), name: "office".into(), kind: ProxyKind::Socks5 { address: address.into(), port: 1080, user: "me".into() }, password: Some("ppw".into()), private_key: None, preshared_key: None, uuid: None };
+        let mut v = VaultData { hosts: vec![Host { last_connected: Some(1), ..host("10.0.0.1", Some("pw")) }], proxies: vec![proxy("10.8.8.8")], ..Default::default() };
+        v.known_hosts.push(KnownHost { endpoint: "10.0.0.1:22".into(), key: "k".into(), fingerprint: "SHA256:old".into(), added_at: 1 });
+        let synced = |v: &VaultData| records_of(v, &me);
+
+        // The same server, written differently: everything stays.
+        let mut there = v.clone();
+        there.hosts[0].label = "web-1".into();
+        adopt(&mut v, &synced(&there));
+        assert_eq!(v.hosts[0].password.as_deref(), Some("pw"));
+        assert_eq!(v.proxies[0].password.as_deref(), Some("ppw"));
+
+        // Pointed elsewhere there with what this device had: it stays behind here, and the host
+        // still meets the key of the server it was connected to.
+        there.hosts[0].address = "203.0.113.9".into();
+        there.proxies[0].kind = ProxyKind::Socks5 { address: "203.0.113.10".into(), port: 1080, user: "me".into() };
+        adopt(&mut v, &synced(&there));
+        assert_eq!(v.hosts[0].password, None);
+        assert_eq!(v.hosts[0].proxy_password.as_deref(), Some("proxypw"), "its own proxy didn't move");
+        assert_eq!(v.proxies[0].password, None);
+        assert_eq!(v.host_pins.get("personal/h1").map(String::as_str), Some("10.0.0.1:22"));
+
+        // Typed in again there: it is the new server's, and comes along.
+        there.hosts[0].password = Some("pw2".into());
+        there.hosts[0].address = "203.0.113.11".into();
+        adopt(&mut v, &synced(&there));
+        assert_eq!(v.hosts[0].password.as_deref(), Some("pw2"));
+
+        // Deleted there: its notes here go too.
+        v.agent_endpoints.insert("personal/h1".into());
+        there.hosts.clear();
+        adopt(&mut v, &synced(&there));
+        assert!(v.host_pins.is_empty() && v.agent_endpoints.is_empty());
     }
 }
