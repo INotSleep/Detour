@@ -304,6 +304,50 @@
 "After 1 hour" = "Через 1 час";
 "Never" = "Никогда";
 
+/* Team history */
+"History · %@" = "История · %@";
+"Deleted" = "Удалённые";
+"Restore" = "Вернуть";
+"Show more" = "Показать ещё";
+"Nothing yet" = "Пока пусто";
+"You" = "Вы";
+"this device" = "это устройство";
+"device %@" = "устройство %@";
+"Undo this change" = "Отменить эту правку";
+"Go back to this point" = "Вернуть всё к этому моменту";
+"Undo this device from here" = "Отменить правки этого устройства отсюда";
+"Current" = "Сейчас";
+"Restore this version" = "Вернуть эту версию";
+"Rejected" = "Отклонено";
+"changed" = "изменён";
+"empty" = "пусто";
+"Nothing to change" = "Ничего не изменится";
+"No edit access: stays as it is" = "Нет права правки: останется как есть";
+"Comes back" = "Вернётся";
+"Gets deleted" = "Удалится";
+"Go back" = "Откатить";
+"Undo change" = "Отмена правки";
+"Undo device changes" = "Отмена правок устройства";
+"Restore version" = "Возврат версии";
+"%@ \"%@\"" = "%1$@ «%2$@»";
+"%@ \"%@\" added" = "%1$@ «%2$@»: добавлено";
+"%@ \"%@\" changed" = "%1$@ «%2$@»: изменено";
+"%@ \"%@\" deleted" = "%1$@ «%2$@»: удалено";
+"%@ \"%@\" restored" = "%1$@ «%2$@»: возвращено";
+"Team created" = "Команда создана";
+"Team renamed to \"%@\"" = "Команда переименована в «%@»";
+"%@ added to the team" = "%@: добавлен в команду";
+"%@: role changed" = "%@: роль изменена";
+"%@ removed from the team" = "%@: удалён из команды";
+"%@: view · \"%@\"" = "%1$@: видит · «%2$@»";
+"%@: secret · \"%@\"" = "%1$@: секрет · «%2$@»";
+"%@: edit · \"%@\"" = "%1$@: изменяет · «%2$@»";
+"%@: none · \"%@\"" = "%1$@: нет · «%2$@»";
+"Tags" = "Теги";
+"Auth" = "Вход";
+"Target" = "Назначение";
+"Via host" = "Через хост";
+
 /* Android */
 "Address from the server, host:port" = "Адрес со стороны сервера, хост:порт";
 "Address on the phone, host:port" = "Адрес на телефоне, хост:порт";

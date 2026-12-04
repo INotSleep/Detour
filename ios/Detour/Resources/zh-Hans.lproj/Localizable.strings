@@ -304,6 +304,50 @@
 "After 1 hour" = "1 小时后";
 "Never" = "从不";
 
+/* Team history */
+"History · %@" = "历史 · %@";
+"Deleted" = "已删除";
+"Restore" = "恢复";
+"Show more" = "显示更多";
+"Nothing yet" = "暂无内容";
+"You" = "你";
+"this device" = "此设备";
+"device %@" = "设备 %@";
+"Undo this change" = "撤销此更改";
+"Go back to this point" = "回到此时间点";
+"Undo this device from here" = "从此处起撤销该设备的更改";
+"Current" = "当前";
+"Restore this version" = "恢复此版本";
+"Rejected" = "已拒绝";
+"changed" = "已更改";
+"empty" = "空";
+"Nothing to change" = "没有需要更改的内容";
+"No edit access: stays as it is" = "无编辑权限：保持不变";
+"Comes back" = "将恢复";
+"Gets deleted" = "将删除";
+"Go back" = "回退";
+"Undo change" = "撤销更改";
+"Undo device changes" = "撤销设备的更改";
+"Restore version" = "恢复版本";
+"%@ \"%@\"" = "%1$@“%2$@”";
+"%@ \"%@\" added" = "%1$@“%2$@”已添加";
+"%@ \"%@\" changed" = "%1$@“%2$@”已更改";
+"%@ \"%@\" deleted" = "%1$@“%2$@”已删除";
+"%@ \"%@\" restored" = "%1$@“%2$@”已恢复";
+"Team created" = "团队已创建";
+"Team renamed to \"%@\"" = "团队已重命名为“%@”";
+"%@ added to the team" = "%@ 已加入团队";
+"%@: role changed" = "%@：角色已更改";
+"%@ removed from the team" = "%@ 已被移出团队";
+"%@: view · \"%@\"" = "%1$@：查看 · “%2$@”";
+"%@: secret · \"%@\"" = "%1$@：机密 · “%2$@”";
+"%@: edit · \"%@\"" = "%1$@：编辑 · “%2$@”";
+"%@: none · \"%@\"" = "%1$@：无 · “%2$@”";
+"Tags" = "标签";
+"Auth" = "认证";
+"Target" = "目标";
+"Via host" = "经由主机";
+
 /* Android */
 "Address from the server, host:port" = "从服务器访问的地址，主机:端口";
 "Address on the phone, host:port" = "手机上的地址，主机:端口";

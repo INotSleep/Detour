@@ -107,6 +107,8 @@ fun HostsScreen() {
     var editing by remember { mutableStateOf<String?>(null) }
     var deleted by remember { mutableStateOf<Deleted?>(null) }
     var ownLogin by remember { mutableStateOf<Host?>(null) }
+    /** A team host whose versions are shown. */
+    var historyOf by remember { mutableStateOf<Host?>(null) }
     var folderTeam by remember { mutableStateOf<PendingTeam?>(null) }
     var joining by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf<Naming?>(null) }
@@ -265,7 +267,7 @@ fun HostsScreen() {
                             HostRow(
                                 h, g.key, drag, last = i == g.hosts.lastIndex,
                                 canDrag = canArrange && (mine || h.editable) && q.isEmpty(),
-                                edit = { editing = h.id }, delete = { deleteHost(h) }, ownLogin = { ownLogin = h },
+                                edit = { editing = h.id }, delete = { deleteHost(h) }, ownLogin = { ownLogin = h }, history = { historyOf = h },
                             )
                         }
                     }
@@ -319,6 +321,7 @@ fun HostsScreen() {
     }
     editing?.let { id -> HostEditor(id.ifEmpty { null }, vault?.id ?: VaultData.PERSONAL) { editing = null } }
     ownLogin?.let { h -> OwnLoginEditor(h) { ownLogin = null } }
+    historyOf?.let { h -> RecordHistorySheet(h.vaultId, h.id, h.label) { historyOf = null } }
     folderTeam?.let { t -> TeamFromDriveSheet(t) { folderTeam = null } }
     if (joining) SyncJoinSheet { joining = false }
     groupSettings?.let { g -> vault?.let { v -> GroupSettingsSheet(v, g) { groupSettings = null } } }
@@ -443,7 +446,7 @@ private fun RowScope.HostText(host: Host) {
 }
 
 @Composable
-private fun HostRow(host: Host, group: String, drag: HostDrag, last: Boolean, canDrag: Boolean, edit: () -> Unit, delete: () -> Unit, ownLogin: () -> Unit) {
+private fun HostRow(host: Host, group: String, drag: HostDrag, last: Boolean, canDrag: Boolean, edit: () -> Unit, delete: () -> Unit, ownLogin: () -> Unit, history: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val highlight = rememberTapHighlight(interaction)
@@ -485,6 +488,7 @@ private fun HostRow(host: Host, group: String, drag: HostDrag, last: Boolean, ca
                 })
                 if (host.vaultId != VaultData.PERSONAL) {
                     DropdownMenuItem(leadingIcon = menuIcon("My login"), text = { Text(t("My login")) }, onClick = { menu = false; ownLogin() })
+                    DropdownMenuItem(leadingIcon = menuIcon("History"), text = { Text(t("History")) }, onClick = { menu = false; history() })
                 }
                 if (host.editable) {
                     DropdownMenuItem(leadingIcon = menuIcon("Edit"), text = { Text(t("Edit")) }, onClick = { menu = false; edit() })

@@ -159,6 +159,11 @@ struct TeamDetailView: View {
                     }
                 }
             }
+            if t.joined {
+                Section {
+                    NavigationLink { TeamHistoryView(vault: t.id) } label: { Label("History", systemImage: "clock.arrow.circlepath") }
+                }
+            }
             Section {
                 Button(role: .destructive) { confirmRemove = true } label: { Label("Remove from all devices", systemImage: "trash") }
             }

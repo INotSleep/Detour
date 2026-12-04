@@ -22,6 +22,9 @@ import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Tune
@@ -138,6 +141,9 @@ fun menuIcon(action: String): (@Composable () -> Unit)? {
         "Move down" -> Icons.Outlined.ArrowDownward
         "My login" -> Icons.Outlined.ManageAccounts
         "Settings" -> Icons.Outlined.Tune
+        "History", "Go back to this point" -> Icons.Outlined.History
+        "Undo this change", "Restore this version" -> Icons.AutoMirrored.Outlined.Undo
+        "Undo this device from here" -> Icons.Outlined.Restore
         else -> return null
     }
     val red = action == "Delete" || action == "Remove" || action == "Close"

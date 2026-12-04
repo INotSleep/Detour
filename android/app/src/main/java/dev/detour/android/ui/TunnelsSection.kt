@@ -45,17 +45,17 @@ private sealed interface Ask {
     data class Key(val tunnel: Tunnel, val fingerprint: String) : Ask
 }
 
-/** The tunnels in the Sessions tab: a switch opens or closes each one. */
-fun LazyListScope.tunnelsSection(edit: (Tunnel?) -> Unit) {
+/** The tunnels in the Sessions tab: a switch opens or closes each one. A team's has its versions. */
+fun LazyListScope.tunnelsSection(edit: (Tunnel?) -> Unit, history: (Tunnel) -> Unit) {
     if (Tunnels.list.isEmpty()) return
     section(t("Tunnels"), key = "tunnels") {
         val list = Tunnels.list
-        list.forEachIndexed { i, tunnel -> TunnelRow(tunnel, i == list.lastIndex, edit) }
+        list.forEachIndexed { i, tunnel -> TunnelRow(tunnel, i == list.lastIndex, edit, history) }
     }
 }
 
 @Composable
-private fun TunnelRow(tunnel: Tunnel, last: Boolean, edit: (Tunnel?) -> Unit) {
+private fun TunnelRow(tunnel: Tunnel, last: Boolean, edit: (Tunnel?) -> Unit, history: (Tunnel) -> Unit) {
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf<Ask?>(null) }
@@ -101,6 +101,8 @@ private fun TunnelRow(tunnel: Tunnel, last: Boolean, edit: (Tunnel?) -> Unit) {
                     menu = false
                     remove()
                 })
+            } else {
+                DropdownMenuItem(leadingIcon = menuIcon("History"), text = { Text(t("History")) }, onClick = { menu = false; history(tunnel) })
             }
         }
     }

@@ -35,6 +35,8 @@ fun SessionsScreen() {
     var menu by remember { mutableStateOf(false) }
     var tunnel by remember { mutableStateOf<dev.detour.android.Tunnel?>(null) }
     var newTunnel by remember { mutableStateOf(false) }
+    /** A team's tunnel whose versions are shown. */
+    var historyOf by remember { mutableStateOf<dev.detour.android.Tunnel?>(null) }
     androidx.compose.runtime.LaunchedEffect(AppModel.sections) { dev.detour.android.Tunnels.load() }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize()) {
@@ -54,7 +56,7 @@ fun SessionsScreen() {
                     list.forEachIndexed { i, s -> SessionRow(s, i == list.lastIndex) }
                 }
             }
-            tunnelsSection { tunnel = it }
+            tunnelsSection(edit = { tunnel = it }, history = { historyOf = it })
             item { Spacer(Modifier.height(40.dp)) }
         }
         TitleBar()
@@ -68,6 +70,7 @@ fun SessionsScreen() {
         if (dev.detour.android.Tunnels.deleted != null) { kotlinx.coroutines.delay(6000); dev.detour.android.Tunnels.deleted = null }
     }
     if (newTunnel || tunnel != null) TunnelEditor(tunnel) { newTunnel = false; tunnel = null }
+    historyOf?.let { tn -> RecordHistorySheet(tn.vaultId, tn.id, tn.name) { historyOf = null } }
     picking?.let { kind -> HostPicker(t("New session"), { picking = null }) { if (kind == NewKind.Files) AppModel.openFiles(it) else AppModel.open(it) } }
 }
 
