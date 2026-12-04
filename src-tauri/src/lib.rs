@@ -361,20 +361,11 @@ fn open_with(path: String, program: String) -> Result<()> {
 
 /* ---------- copies of a server's files being edited here ---------- */
 
-/// A server's file name as a name on this computer: one plain name that shows as what it is.
-/// Hidden characters (a right-to-left mark can make `txt.exe` read as `exe.txt`) go, and so
-/// do path separators and what Windows doesn't allow in a name or reads as a device.
-fn plain_name(name: &str) -> String {
-    let kept: String = name.chars().filter(|c| !detour_core::valid::is_hidden(*c)).map(|c| if r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
-    // Windows drops dots and spaces at the end of a name.
-    let kept = kept.trim().trim_end_matches(['.', ' ']).to_string();
-    let stem = kept.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
-    match kept.as_str() {
-        "" | "." | ".." => "file".into(),
-        _ if device => format!("_{kept}"),
-        _ => kept,
-    }
+/// A server's file name as this computer offers it to the person: one plain name that shows as
+/// what it is (`untrusted::plain_name_from`), for a download's suggested name.
+#[tauri::command]
+fn plain_name(name: String) -> String {
+    detour_core::untrusted::plain_name_from(&name)
 }
 
 /// The folder copies being edited are kept in, only this user's. Not the shared /tmp: other
@@ -428,7 +419,7 @@ fn edit_copy_path(name: String) -> Result<String> {
     }
     let dir = base.join(detour_core::new_id());
     detour_core::localfs::new_private_dir(&dir)?;
-    Ok(dir.join(plain_name(&name)).display().to_string())
+    Ok(dir.join(detour_core::untrusted::plain_name_from(&name)).display().to_string())
 }
 
 /// A copy from `edit_copy_path`: inside its folder, one level down, and a file itself, not a
@@ -805,6 +796,7 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             edit_copy_path,
             edit_copy_modified,
             edit_copy_done,
+            plain_name,
             mark_downloaded,
             mcp_clients,
             mcp_client_set,
@@ -885,24 +877,4 @@ pub fn run() {
                 detour_core::logfile::stop("closed");
             }
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::plain_name;
-
-    #[test]
-    fn a_servers_file_name_is_one_plain_name_here() {
-        assert_eq!(plain_name("notes.txt"), "notes.txt");
-        // A right-to-left mark would show `invoice\u{202e}txt.exe` as `invoiceexe.txt`.
-        assert_eq!(plain_name("invoice\u{202e}txt.exe"), "invoicetxt.exe");
-        assert_eq!(plain_name("a\u{200b}b\u{2028}c\u{feff}"), "abc");
-        assert_eq!(plain_name("../../x"), ".._.._x");
-        assert_eq!(plain_name(r"C:\Windows\x"), "C__Windows_x");
-        assert_eq!(plain_name("report.txt. . "), "report.txt");
-        assert_eq!(plain_name("CON.txt"), "_CON.txt");
-        assert_eq!(plain_name("com1"), "_com1");
-        assert_eq!(plain_name(".."), "file");
-        assert_eq!(plain_name("\u{1b}[31m"), "[31m");
-    }
 }

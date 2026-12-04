@@ -191,7 +191,7 @@ impl Store {
             match std::fs::symlink_metadata(d) {
                 Ok(m) if m.file_type().is_symlink() || !m.is_dir() => return Err(Error::Forbidden),
                 Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(d)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::localfs::new_private_dir(d)?,
                 Err(e) => return Err(e.into()),
             }
         }
@@ -209,9 +209,10 @@ impl Store {
             Err(_) => name.to_string(),
         };
         let parts: Vec<&str> = rel.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
-        // `..` leaves the folder; a colon is a drive or a stream on Windows, and a trailing dot or
-        // space is dropped there, naming another file than the one checked.
-        let plain = |p: &&str| *p != ".." && !p.contains(':') && !p.chars().any(|c| c.is_control()) && !p.ends_with(['.', ' ']);
+        // Each part one plain name (no `..`, drive or stream colon, hidden characters), as names
+        // from servers are held to; a trailing dot or space is dropped on Windows, naming another
+        // file than the one checked, so it isn't taken on any system.
+        let plain = |p: &&str| crate::untrusted::plain_file_name(p) && !p.ends_with(['.', ' ']);
         if Path::new(&rel).has_root() || !parts.iter().all(plain) {
             return Err(Error::Forbidden);
         }

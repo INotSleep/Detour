@@ -18,15 +18,16 @@ pub fn windows_device(name: &str) -> bool {
     }
 }
 
-/// Is `name` one plain file name that stays where it is put: not empty, not `.` or `..`, no
-/// separator of any system (`/`, `\`), no drive or stream colon, no NUL or other control
-/// characters. On Windows also not a device name, nothing Windows refuses in a name, and no
-/// trailing dot or space (Windows drops them, so `a.` would be `a`).
+/// Is `name` one plain file name that stays where it is put and shows as what it is: not
+/// empty, not `.` or `..`, no separator of any system (`/`, `\`), no drive or stream colon, no
+/// control or other hidden characters (a right-to-left mark can make `txt.exe` read as
+/// `exe.txt`, see `valid::is_hidden`). On Windows also not a device name, nothing Windows
+/// refuses in a name, and no trailing dot or space (Windows drops them, so `a.` would be `a`).
 pub fn plain_file_name(name: &str) -> bool {
     if name.is_empty() || name == "." || name == ".." || name.len() > 255 {
         return false;
     }
-    if name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control()) {
+    if name.chars().any(|c| matches!(c, '/' | '\\' | ':') || crate::valid::is_hidden(c)) {
         return false;
     }
     if cfg!(windows) && (name.ends_with(['.', ' ']) || name.contains(['<', '>', '"', '|', '?', '*']) || windows_device(name)) {
@@ -34,6 +35,27 @@ pub fn plain_file_name(name: &str) -> bool {
     }
     let mut parts = Path::new(name).components();
     matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None))
+}
+
+/// A name from elsewhere made into one plain file name (see `plain_file_name`), for a name this
+/// computer offers the person or picks itself (a download's suggested name, a copy to edit):
+/// hidden characters go, separators and what Windows doesn't take in a name become `_`, a
+/// device name gets a `_` in front, and dots and spaces at the end go. Where a name from
+/// elsewhere is used as it is (a folder's files downloaded into a folder), one that isn't
+/// plain is refused instead.
+pub fn plain_name_from(name: &str) -> String {
+    let kept: String = name.chars().filter(|c| !crate::valid::is_hidden(*c)).map(|c| if r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let mut kept = kept.trim().trim_end_matches(['.', ' ']).to_string();
+    // At most 255 bytes, cut at a character's edge.
+    while kept.len() > 255 {
+        kept.pop();
+        kept = kept.trim_end_matches(['.', ' ']).to_string();
+    }
+    match kept.as_str() {
+        "" | "." | ".." => "file".into(),
+        _ if windows_device(&kept) => format!("_{kept}"),
+        _ => kept,
+    }
 }
 
 /// `dir` with `parts` under it, if each part is a plain file name and the result is still
@@ -117,10 +139,35 @@ mod tests {
         for ok in ["a.txt", ".bashrc", "report (2).pdf", "имя файла", "a b"] {
             assert!(plain_file_name(ok), "{ok}");
         }
-        for bad in ["", ".", "..", "a/b", "../x", "a\\b", "..\\x", "C:", "C:x", "c:\\x", "/etc", "\\\\host\\share", "a\0b", "a\nb", "a\rb", "\u{7f}", "\u{85}x", "x:stream"] {
+        for bad in ["", ".", "..", "a/b", "../x", "a\\b", "..\\x", "C:", "C:x", "c:\\x", "/etc", "\\\\host\\share", "a\0b", "a\nb", "a\rb", "\u{7f}", "\u{85}x", "x:stream", "invoice\u{202e}txt.exe", "a\u{200b}b"] {
             assert!(!plain_file_name(bad), "{bad:?}");
         }
         assert!(!plain_file_name(&"a".repeat(256)));
+    }
+
+    #[test]
+    fn a_name_from_elsewhere_becomes_one_plain_name() {
+        assert_eq!(plain_name_from("notes.txt"), "notes.txt");
+        // A right-to-left mark would show `invoice\u{202e}txt.exe` as `invoiceexe.txt`.
+        assert_eq!(plain_name_from("invoice\u{202e}txt.exe"), "invoicetxt.exe");
+        assert_eq!(plain_name_from("a\u{200b}b\u{2028}c\u{feff}"), "abc");
+        assert_eq!(plain_name_from("../../x"), ".._.._x");
+        assert_eq!(plain_name_from(r"C:\Windows\x"), "C__Windows_x");
+        assert_eq!(plain_name_from("report.txt. . "), "report.txt");
+        assert_eq!(plain_name_from("CON.txt"), "_CON.txt");
+        assert_eq!(plain_name_from("com1"), "_com1");
+        assert_eq!(plain_name_from("CONIN$"), "_CONIN$");
+        assert_eq!(plain_name_from(".."), "file");
+        assert_eq!(plain_name_from("\u{1b}[31m"), "[31m");
+        assert_eq!(plain_name_from(&"я".repeat(200)).len(), 254);
+        // What it makes, the check that refuses takes, on every system.
+        for name in ["invoice\u{202e}txt.exe", "../../x", r"C:\x", "a.", "a ", "CON", "a?b*c|d<e>f\"g", "..", "\u{1b}", &"x".repeat(300)] {
+            assert!(plain_file_name(&plain_name_from(name)), "{name:?}");
+        }
+        // A plain name stays as it is.
+        for name in ["a.txt", ".bashrc", "report (2).pdf", "имя файла"] {
+            assert_eq!(plain_name_from(name), name);
+        }
     }
 
     #[test]

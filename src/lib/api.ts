@@ -18,7 +18,6 @@ import { mockFiles } from "./mockFiles";
 import { mockLocal } from "./mockLocal";
 import type { ActivityItem, Coll, Conflict, Group, GroupPrefs, Host, Layout, Level, OwnLogin, Problem, ProxyKind, ProxySecret, Role, SavedProxy, Snippet, SshKey, Tunnel } from "./types";
 import { demoSync } from "./mockSync";
-import { withoutHidden } from "./valid";
 
 export interface CoreInfo {
   coreVersion: string;
@@ -566,7 +565,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -1440,8 +1439,9 @@ export const api = {
 
   /** Asks where to save a download; null if cancelled. */
   async pickDownloadTarget(name: string): Promise<string | null> {
-    // A server's name, shown as what it is (a right-to-left mark can make `txt.exe` read as `exe.txt`).
-    if (real) return save({ defaultPath: withoutHidden(name) });
+    // A server's name as one plain name that shows as what it is (a right-to-left mark can make
+    // `txt.exe` read as `exe.txt`, and a separator would start the dialog in another folder).
+    if (real) return save({ defaultPath: await invoke<string>("plain_name", { name }) });
     return name;
   },
 
