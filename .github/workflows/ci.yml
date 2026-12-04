@@ -1,8 +1,13 @@
 # Tests on every push and pull request that touches code. Installers for macOS and Linux,
-# and the command line alone for servers, on a tag `v*` (into a draft release) or when run
-# by hand: macOS minutes are expensive on private repositories. Windows installers are signed with a code signing
-# certificate that lives in SimplySign, so they are built and added to the release on the
-# maintainer's computer: scripts/release-windows.ps1.
+# and the command line alone for servers, on a tag `v*` (signed, into a draft release) or when
+# run by hand (unsigned, as workflow artifacts only): macOS minutes are expensive on private
+# repositories. Windows installers are signed with a code signing certificate that lives in
+# SimplySign, so they are built and added to the release on the maintainer's computer:
+# scripts/release-windows.ps1.
+#
+# Signing keys reach only the steps that sign, notarize or upload, never a step that compiles:
+# a build script or an npm package runs with everything its step has. Release jobs build from
+# nothing (no Rust cache): a cache is written by other runs, and cargo trusts what it restores.
 name: CI
 
 on:
@@ -14,6 +19,9 @@ on:
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE", "NOTICE"]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -37,6 +45,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # WebView for Tauri; sftp-server for the SFTP tests (Windows has Git's, macOS its own).
       - name: Linux packages
@@ -67,6 +77,8 @@ jobs:
     name: Installers (${{ matrix.os }})
     needs: test
     if: ${{ !cancelled() && needs.test.result != 'failure' && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') }}
+    # Signing secrets can live in this environment, limited to `v*` tags; other runs use none.
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     permissions:
       contents: write
     strategy:
@@ -78,9 +90,14 @@ jobs:
           - os: macos-latest
             args: --target universal-apple-darwin
             targets: aarch64-apple-darwin,x86_64-apple-darwin
+            triple: universal-apple-darwin
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Linux packages
         if: runner.os == 'Linux'
@@ -97,17 +114,30 @@ jobs:
         with:
           targets: ${{ matrix.targets }}
 
-      # The cache release-cache.yml keeps on main (a tag's own would serve that tag only).
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - run: npm ci
+
+      # Everything that compiles, without secrets: the UI, the command line inside the app
+      # (scripts/sidecar.mjs, beforeBuildCommand of tauri.bundle.conf.json, run here instead)
+      # and the app. Both tauri runs take the same settings (TAURI_ARGS), so the second
+      # compiles nothing again. Unsigned runs make no update files, as those need the key.
+      - name: Build
+        shell: bash
+        run: |
+          over="$RUNNER_TEMP/tauri.release.conf.json"
+          if [ "$RELEASE" = true ]; then
+            echo '{"build":{"beforeBuildCommand":null}}' > "$over"
+          else
+            echo '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":false}}' > "$over"
+          fi
+          TAURI_ARGS="${{ matrix.args }} --config src-tauri/tauri.bundle.conf.json --config $over"
+          echo "TAURI_ARGS=$TAURI_ARGS" >> "$GITHUB_ENV"
+          npm run build
+          TAURI_ENV_TARGET_TRIPLE="${{ matrix.triple }}" node scripts/sidecar.mjs
+          npm run tauri -- build --no-bundle $TAURI_ARGS
 
       # macOS: notarized with the App Store Connect API key (signing alone without it).
       - name: Notarization key
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.RELEASE == 'true'
         env:
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
         run: |
@@ -115,25 +145,34 @@ jobs:
           echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
           echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
 
-      # Builds the installers, with the command line inside (tauri.bundle.conf.json); on a tag,
-      # also attaches them to a draft release, with the signed update files and latest.json
+      # Bundles the installers from the build above (with the command line inside), signs
+      # them and the update files, and attaches them to a draft release with latest.json, which
       # the app's updater reads.
-      - uses: tauri-apps/tauri-action@v0
+      - name: Sign and attach to the release
+        if: env.RELEASE == 'true'
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # macOS: signed with the Developer ID certificate, notarized when the key above is there.
           APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
           APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.ASC_ISSUER_ID || '' }}
           APPLE_API_KEY: ${{ runner.os == 'macOS' && secrets.ASC_KEY_ID || '' }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          tagName: ${{ github.ref_name }}
           releaseName: Detour ${{ github.ref_name }}
           releaseDraft: true
-          args: ${{ matrix.args }} --config src-tauri/tauri.bundle.conf.json
+          args: ${{ env.TAURI_ARGS }}
+
+      # A run by hand from a branch: the same installers, unsigned, as workflow artifacts.
+      - name: Unsigned installers
+        if: env.RELEASE != 'true'
+        uses: tauri-apps/tauri-action@v0
+        with:
+          args: ${{ env.TAURI_ARGS }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -155,6 +194,8 @@ jobs:
     name: Command line (${{ matrix.name }})
     needs: bundle
     if: ${{ !cancelled() && needs.bundle.result == 'success' }}
+    # Only the Mac binary is signed, so only its job reads the signing environment.
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && matrix.os == 'macos-latest' && 'release' || '' }}
     permissions:
       contents: write
     strategy:
@@ -172,52 +213,59 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Build
         shell: bash
+        run: |
+          if [ "${{ runner.os }}" = macOS ]; then
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build -p detour-cli --release --locked --target $t; done
+            lipo -create -output detour target/aarch64-apple-darwin/release/detour target/x86_64-apple-darwin/release/detour
+          else
+            cargo build -p detour-cli --release --locked
+            cp target/release/detour detour
+          fi
+
+      # Signed with the Developer ID certificate and notarized, so Gatekeeper lets it run.
+      - name: Sign and notarize
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
         env:
-          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
-          version=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' src-tauri/tauri.conf.json | head -1)
-          if [ "${{ runner.os }}" = macOS ]; then
-            for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build -p detour-cli --release --locked --target $t; done
-            lipo -create -output detour target/aarch64-apple-darwin/release/detour target/x86_64-apple-darwin/release/detour
-            if [ -n "$APPLE_CERTIFICATE" ]; then
-              # Signed with the Developer ID certificate and notarized, so Gatekeeper lets it run.
-              kc="$RUNNER_TEMP/sign.keychain-db"; kcpass=$(uuidgen)
-              echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-              security create-keychain -p "$kcpass" "$kc"
-              security set-keychain-settings -lut 3600 "$kc"
-              security unlock-keychain -p "$kcpass" "$kc"
-              security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
-              security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" > /dev/null
-              security list-keychains -d user -s "$kc" $(security list-keychains -d user | sed 's/"//g')
-              codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" detour
-              if [ -n "$ASC_KEY_P8_BASE64" ]; then
-                echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
-                zip -q detour-notarize.zip detour
-                xcrun notarytool submit detour-notarize.zip --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
-                rm detour-notarize.zip
-              fi
-            fi
-          else
-            cargo build -p detour-cli --release --locked
-            cp target/release/detour detour
+          [ -n "$APPLE_CERTIFICATE" ] || exit 0
+          kc="$RUNNER_TEMP/sign.keychain-db"; kcpass=$(uuidgen)
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | sed 's/"//g')
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" detour
+          if [ -n "$ASC_KEY_P8_BASE64" ]; then
+            echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+            zip -q detour-notarize.zip detour
+            xcrun notarytool submit detour-notarize.zip --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
+            rm detour-notarize.zip "$RUNNER_TEMP/AuthKey.p8"
           fi
+          security delete-keychain "$kc"
+
+      - name: Archive
+        shell: bash
+        run: |
+          version=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' src-tauri/tauri.conf.json | head -1)
           name=detour-cli-$version-${{ matrix.name }}.tar.gz
           tar czf "$name" detour
           shasum -a 256 "$name" > "$name.sha256"
@@ -230,7 +278,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
