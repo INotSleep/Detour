@@ -403,14 +403,12 @@ mod tests {
     fn delta_chains_resolve_in_one_pass() {
         // A long chain, each delta adding a byte to the one before.
         let mut deltas = Vec::new();
-        let mut len = 4;
-        for i in 0..2000u32 {
+        for (i, len) in (4..2004usize).enumerate() {
             let mut d = Vec::new();
             varint(len, &mut d);
             varint(len + 1, &mut d);
             d.extend_from_slice(&[0x80 | 0x01 | 0x10 | 0x20, 0, (len & 0xff) as u8, (len >> 8) as u8, 1, i as u8]);
             deltas.push(d);
-            len += 1;
         }
         let objects = read(&pack_with(b"base", &deltas)).unwrap();
         assert_eq!(objects.len(), 2001);
