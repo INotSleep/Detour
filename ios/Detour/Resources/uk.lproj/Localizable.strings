@@ -304,6 +304,28 @@
 "After 1 hour" = "Через 1 годину";
 "Never" = "Ніколи";
 
+"Certificate" = "Сертифікат";
+"Add certificate" = "Додати сертифікат";
+"Replace certificate" = "Замінити сертифікат";
+"Remove certificate" = "Видалити сертифікат";
+"Remove the certificate?" = "Видалити сертифікат?";
+"Users" = "Користувачі";
+"Any user" = "Будь-який користувач";
+"Validity" = "Строк дії";
+"State" = "Стан";
+"Key ID" = "ID ключа";
+"CA" = "CA";
+"Valid" = "Чинний";
+"Expires soon" = "Скоро спливає";
+"Not yet valid" = "Ще не чинний";
+"Expired" = "Сплив";
+"From %@" = "З %@";
+"No expiry" = "Безстроково";
+"This is not an OpenSSH user certificate" = "Це не користувацький сертифікат OpenSSH";
+"This certificate is for another key" = "Цей сертифікат від іншого ключа";
+"Not valid for user %@" = "Не пускає користувача %@";
+"certificate" = "сертифікат";
+
 /* Android */
 "Address from the server, host:port" = "Адреса з боку сервера, хост:порт";
 "Address on the phone, host:port" = "Адреса на телефоні, хост:порт";

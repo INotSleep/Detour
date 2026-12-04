@@ -304,6 +304,28 @@
 "After 1 hour" = "Через 1 час";
 "Never" = "Никогда";
 
+"Certificate" = "Сертификат";
+"Add certificate" = "Добавить сертификат";
+"Replace certificate" = "Заменить сертификат";
+"Remove certificate" = "Удалить сертификат";
+"Remove the certificate?" = "Удалить сертификат?";
+"Users" = "Пользователи";
+"Any user" = "Любой пользователь";
+"Validity" = "Срок действия";
+"State" = "Состояние";
+"Key ID" = "ID ключа";
+"CA" = "CA";
+"Valid" = "Действует";
+"Expires soon" = "Скоро истекает";
+"Not yet valid" = "Ещё не действует";
+"Expired" = "Истёк";
+"From %@" = "С %@";
+"No expiry" = "Бессрочно";
+"This is not an OpenSSH user certificate" = "Это не пользовательский сертификат OpenSSH";
+"This certificate is for another key" = "Этот сертификат от другого ключа";
+"Not valid for user %@" = "Не пускает пользователя %@";
+"certificate" = "сертификат";
+
 /* Android */
 "Address from the server, host:port" = "Адрес со стороны сервера, хост:порт";
 "Address on the phone, host:port" = "Адрес на телефоне, хост:порт";

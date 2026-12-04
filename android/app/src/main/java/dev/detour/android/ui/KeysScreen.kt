@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.detour.android.AppModel
 import dev.detour.android.MainTab
+import dev.detour.android.core.Core
 import dev.detour.android.core.CoreFailure
 import dev.detour.android.core.PersonalVault
 import dev.detour.android.core.SshKey
@@ -151,7 +152,12 @@ fun KeysScreen() {
                     else -> section {
                         v.keys.forEachIndexed { i, k ->
                             Cell(last = i == v.keys.lastIndex, onClick = { open = k.id }) {
-                                CellText(k.name, k.kind + if (k.hasPassphrase) " · " + t("passphrase") else "")
+                                val cert = k.certificate
+                                val detail = k.kind + (if (k.hasPassphrase) " · " + t("passphrase") else "") + (if (cert != null) " · " + t("certificate") else "")
+                                Column(Modifier.weight(1f)) {
+                                    Row { CellText(k.name, detail) }
+                                    if (cert != null && cert.warns) Text(cert.stateText, color = colors.orange, fontSize = 13.sp)
+                                }
                                 Icon(Icons.AutoMirrored.Outlined.ArrowForwardIos, null, tint = colors.tertiary, modifier = Modifier.size(14.dp))
                             }
                         }
@@ -179,6 +185,8 @@ fun KeysScreen() {
 @Composable
 private fun KeyDetail(key: SshKey, users: List<String>, back: String, close: () -> Unit, changed: suspend () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmRemoveCertificate by remember { mutableStateOf(false) }
+    var addingCertificate by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -203,6 +211,23 @@ private fun KeyDetail(key: SshKey, users: List<String>, back: String, close: () 
         }
     }
 
+    fun removeCertificate() {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                Core.call("key_set_certificate", mapOf("vaultId" to "personal", "keyId" to key.id, "certificate" to null))
+                changed()
+            } catch (f: CoreFailure) {
+                error = f["message"] ?: f.kind
+            } catch (e: Exception) {
+                error = e.message
+            }
+            busy = false
+        }
+    }
+
     Column(Modifier.fillMaxSize().background(colors.background)) {
         Box(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             SheetBar(key.name, left = { BackButton(back, close) })
@@ -213,6 +238,20 @@ private fun KeyDetail(key: SshKey, users: List<String>, back: String, close: () 
                 InfoRow(t("Type"), key.kind)
                 InfoRow(t("Fingerprint"), key.fingerprint, mono = true, last = users.isEmpty())
                 if (users.isNotEmpty()) InfoRow(t("Hosts"), users.joinToString(", "), last = true)
+            }
+            section(t("Certificate")) {
+                val cert = key.certificate
+                if (cert != null) {
+                    InfoRow(t("Users"), cert.users)
+                    InfoRow(t("Validity"), cert.validity, warn = cert.warns)
+                    if (cert.warns) InfoRow(t("State"), cert.stateText, warn = true)
+                    InfoRow(t("Key ID"), cert.keyId)
+                    InfoRow(t("CA"), cert.caFingerprint, mono = true)
+                    Cell(onClick = { addingCertificate = true }) { Text(t("Replace certificate"), color = colors.accent, fontSize = 17.sp) }
+                    Cell(last = true, onClick = { confirmRemoveCertificate = true }) { Text(t("Remove certificate"), color = colors.red, fontSize = 17.sp) }
+                } else {
+                    Cell(last = true, onClick = { addingCertificate = true }) { Text(t("Add certificate"), color = colors.accent, fontSize = 17.sp) }
+                }
             }
             section {
                 Cell(last = error == null, onClick = { confirmDelete = true }) {
@@ -225,6 +264,17 @@ private fun KeyDetail(key: SshKey, users: List<String>, back: String, close: () 
         }
     }
 
+    if (addingCertificate) CertificateSheet(key, close = { addingCertificate = false }, changed = changed)
+    if (confirmRemoveCertificate) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveCertificate = false },
+            title = { Text(t("Remove the certificate?")) },
+            confirmButton = { TextButton({ confirmRemoveCertificate = false; removeCertificate() }) { Text(t("Remove certificate"), color = colors.red) } },
+            dismissButton = { TextButton({ confirmRemoveCertificate = false }) { Text(t("Cancel"), color = colors.accent) } },
+            containerColor = colors.cell,
+            titleContentColor = colors.label,
+        )
+    }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -240,12 +290,12 @@ private fun KeyDetail(key: SshKey, users: List<String>, back: String, close: () 
 
 /** A title and its value, which may run over several lines. */
 @Composable
-private fun InfoRow(title: String, value: String, mono: Boolean = false, last: Boolean = false) {
+private fun InfoRow(title: String, value: String, mono: Boolean = false, last: Boolean = false, warn: Boolean = false) {
     Cell(last = last) {
         Text(title, color = colors.label, fontSize = 17.sp)
         Spacer(Modifier.width(16.dp))
         Text(
-            value, color = colors.secondary, textAlign = TextAlign.End, modifier = Modifier.weight(1f),
+            value, color = if (warn) colors.orange else colors.secondary, textAlign = TextAlign.End, modifier = Modifier.weight(1f),
             fontSize = if (mono) 12.sp else 17.sp, fontFamily = if (mono) FontFamily.Monospace else null,
         )
     }
