@@ -471,6 +471,8 @@ struct HostsView: View {
         case "host-edit": editing = named("web-1").map { EditTarget(id: $0.id) }
         case "host-cert": editing = named("db-primary").map { EditTarget(id: $0.id) }
         case "host-route": editing = named("web-2").map { EditTarget(id: $0.id) }
+        case "group-settings":
+            if let v = app.vaults.first(where: { !$0.team }) { settingsOf = Groups.list(v.hosts, v.groups, withEmpty: false).first { $0.name == "Production" } }
         case "team-hosts", "team-record", "team-restore":
             for _ in 0..<40 where Shots.team(app) == nil { try? await Task.sleep(for: .milliseconds(250)) }
             guard let team = Shots.team(app) else { return }

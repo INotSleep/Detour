@@ -100,10 +100,11 @@ export function addGroup(ws: Workspace, vaultId: string, name: string): Workspac
   return { ...w, groups: [...w.groups, { id: uid("g"), vaultId, name, order: last + 1 }] };
 }
 
-/** Sets the proxy of a group for everyone in its vault. */
-export function setGroupProxy(ws: Workspace, vaultId: string, name: string, proxyId: string | null): Workspace {
+/** Sets the way to a group's hosts for everyone in its vault: a proxy or a jump host (or neither). */
+export function setGroupWay(ws: Workspace, vaultId: string, name: string, way: { proxyId?: string | null; jumpHostId?: string | null }): Workspace {
   const w = ws.groups.some((g) => g.vaultId === vaultId && g.name === name) ? ws : addGroup(ws, vaultId, name);
-  return { ...w, groups: w.groups.map((g) => (g.vaultId === vaultId && g.name === name ? { ...g, proxyId: proxyId ?? undefined } : g)) };
+  const set = { proxyId: way.proxyId ?? undefined, jumpHostId: way.proxyId ? undefined : way.jumpHostId ?? undefined };
+  return { ...w, groups: w.groups.map((g) => (g.vaultId === vaultId && g.name === name ? { ...g, ...set } : g)) };
 }
 
 /** Renames a group and the group of its hosts. */
@@ -124,9 +125,10 @@ export function removeGroup(ws: Workspace, vaultId: string, name: string): Works
   };
 }
 
-/** What a host takes from its groups, as connecting does: the proxy and the login, and from which group. */
+/** What a host takes from its groups, as connecting does: the proxy or jump host and the login, and from which group. */
 export interface FromGroups {
   proxy?: { vault: string; id: string; group: string };
+  jump?: { hostId: string; group: string };
   login?: { prefs: GroupPrefs; group: string };
 }
 
@@ -144,11 +146,15 @@ export function fromGroups(ws: Workspace, host: Host): FromGroups {
     ...(teamPrefs ? [{ prefs: teamPrefs, group: host.group }] : []),
   ];
   const out: FromGroups = {};
-  const proxied = levels.find((l) => l.prefs.proxy);
-  if (proxied) out.proxy = { ...proxied.prefs.proxy!, group: proxied.group };
-  else if (!host.proxyId && !host.proxy) {
-    const shared = ws.groups.find((g) => g.vaultId === v && g.name === host.group)?.proxyId;
-    if (shared) out.proxy = { vault: v, id: shared, group: host.group };
+  // A group's jump host is no way to itself, nor once it is gone.
+  const jumpable = (id: string | null | undefined) => !!id && id !== host.id && ws.hosts.some((h) => h.id === id && h.vaultId === v);
+  const proxied = levels.find((l) => l.prefs.proxy || l.prefs.jump);
+  if (proxied?.prefs.proxy) out.proxy = { ...proxied.prefs.proxy, group: proxied.group };
+  else if (proxied && jumpable(proxied.prefs.jump)) out.jump = { hostId: proxied.prefs.jump!, group: proxied.group };
+  if (!out.proxy && !out.jump && !host.proxyId && !host.proxy) {
+    const shared = ws.groups.find((g) => g.vaultId === v && g.name === host.group);
+    if (shared?.proxyId) out.proxy = { vault: v, id: shared.proxyId, group: host.group };
+    else if (jumpable(shared?.jumpHostId)) out.jump = { hostId: shared!.jumpHostId!, group: host.group };
   }
   const login = levels.find((l) => l.prefs.auth || l.prefs.user);
   if (login) out.login = login;

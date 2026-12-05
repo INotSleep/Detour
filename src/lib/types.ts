@@ -174,6 +174,8 @@ export interface Group {
   order: number;
   /** A saved proxy of the same vault for its hosts that have none of their own. */
   proxyId?: string | null;
+  /** A host of the same vault its hosts that have no way of their own go through. */
+  jumpHostId?: string | null;
   /** Team only: your access. */
   access?: Level;
 }
@@ -199,6 +201,8 @@ export interface ProxyRef {
 export interface GroupPrefs {
   key: string;
   proxy?: ProxyRef | null;
+  /** A host of the group's vault to go through, instead of a proxy. */
+  jump?: string | null;
   user?: string | null;
   /** A key here is a personal key. */
   auth?: Auth | null;

@@ -42,8 +42,9 @@ suspend fun proxiesOf(vault: String): List<ProxyChoice> =
         .map { ProxyChoice(vault, it.str("id") ?: "", it.str("name") ?: "") }
 
 /**
- * A group's settings: this person's own proxy and login for its hosts (kept in their personal
- * vault, used before the hosts' own), and for those who manage a team, the proxy of the whole team.
+ * A group's settings: this person's own way (a proxy or a host to go through) and login for its
+ * hosts (kept in their personal vault, used before the hosts' own), and for those who manage a
+ * team, the way of the whole team. A way is "vault|proxy id", "jump|host id" or "" for neither.
  */
 @Composable
 fun GroupSettingsSheet(vault: VaultHosts, group: ListedGroup, close: () -> Unit) {
@@ -52,6 +53,8 @@ fun GroupSettingsSheet(vault: VaultHosts, group: ListedGroup, close: () -> Unit)
     val teamProxyShown = vault.team && group.mine == null && vault.canManage
     var proxies by remember { mutableStateOf<List<ProxyChoice>>(emptyList()) }
     var teamProxies by remember { mutableStateOf<List<ProxyChoice>>(emptyList()) }
+    // Hosts of the group's vault to go through: "jump|id" to "Through <name>".
+    var jumps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var keys by remember { mutableStateOf<List<SshKey>>(emptyList()) }
     var proxy by remember { mutableStateOf("") }
     var teamProxy by remember { mutableStateOf("") }
@@ -70,9 +73,12 @@ fun GroupSettingsSheet(vault: VaultHosts, group: ListedGroup, close: () -> Unit)
         keys = runCatching { PersonalVault.get()["keys"].list().map { SshKey.from(it.obj()) } }.getOrDefault(emptyList())
         proxies = proxiesOf(VaultData.PERSONAL)
         if (vault.team) teamProxies = proxiesOf(vault.id)
+        jumps = runCatching { VaultData.get(vault.id)["hosts"].list().map { it.obj() } }.getOrDefault(emptyList())
+            .map { h -> "jump|${h.str("id")}" to t("Through %@", h.str("label") ?: h.str("address") ?: "") }
         val saved = runCatching { Core.call("group_prefs").list().map { it.obj() } }.getOrDefault(emptyList()).firstOrNull { it.str("key") == key }
         if (saved != null) {
             saved["proxy"]?.obj()?.let { p -> proxy = "${p.str("vault")}|${p.str("id")}" }
+            saved.str("jump")?.takeIf { proxy.isEmpty() }?.let { proxy = "jump|$it" }
             user = saved.str("user") ?: ""
             val a = saved["auth"]?.obj()
             auth = a?.str("type") ?: "none"
@@ -81,7 +87,8 @@ fun GroupSettingsSheet(vault: VaultHosts, group: ListedGroup, close: () -> Unit)
         }
         if (keyId.isEmpty()) keyId = keys.firstOrNull()?.id ?: ""
         if (teamProxyShown) {
-            teamProxy = VaultData.get(vault.id)["groups"].list().map { it.obj() }.firstOrNull { it.str("name") == group.name }?.str("proxyId") ?: ""
+            val g = VaultData.get(vault.id)["groups"].list().map { it.obj() }.firstOrNull { it.str("name") == group.name }
+            teamProxy = g?.str("proxyId")?.let { "${vault.id}|$it" } ?: g?.str("jumpHostId")?.let { "jump|$it" } ?: ""
             teamProxyBefore = teamProxy
         }
         loaded = true
@@ -95,7 +102,7 @@ fun GroupSettingsSheet(vault: VaultHosts, group: ListedGroup, close: () -> Unit)
         error = null
         val prefs = HashMap<String, Any?>()
         prefs["key"] = key
-        proxy.takeIf { it.isNotEmpty() }?.split("|")?.let { (v, id) -> prefs["proxy"] = mapOf("vault" to v, "id" to id) }
+        proxy.takeIf { it.isNotEmpty() }?.split("|")?.let { (v, id) -> if (v == "jump") prefs["jump"] = id else prefs["proxy"] = mapOf("vault" to v, "id" to id) }
         user.trim().takeIf { it.isNotEmpty() }?.let { prefs["user"] = it }
         when (auth) {
             "key" -> prefs["auth"] = mapOf("type" to "key", "keyId" to keyId)
@@ -113,7 +120,9 @@ fun GroupSettingsSheet(vault: VaultHosts, group: ListedGroup, close: () -> Unit)
                         val groups = v["groups"].list().map { it.obj().toMutableMap() }.toMutableList()
                         val g = groups.firstOrNull { it.str("name") == group.name }
                             ?: mutableMapOf<String, Any?>("id" to PersonalVault.newId(), "name" to group.name, "order" to ((groups.maxOfOrNull { (it["order"] as? Number)?.toDouble() ?: 0.0 } ?: 0.0) + 1)).also { groups += it }
-                        if (teamProxy.isEmpty()) g.remove("proxyId") else g["proxyId"] = teamProxy
+                        g.remove("proxyId")
+                        g.remove("jumpHostId")
+                        teamProxy.takeIf { it.isNotEmpty() }?.split("|")?.let { (v, id) -> if (v == "jump") g["jumpHostId"] = id else g["proxyId"] = id }
                         v["groups"] = groups
                     }
                 }
@@ -136,9 +145,9 @@ fun GroupSettingsSheet(vault: VaultHosts, group: ListedGroup, close: () -> Unit)
         )
         LazyColumn(Modifier.fillMaxSize().imePadding()) {
             section(key = "proxy") {
-                PickCell(t("Proxy"), proxy, listOf(notSet) + (proxies + teamProxies).map { it.ref to it.name }, last = !teamProxyShown) { proxy = it }
+                PickCell(t("Proxy"), proxy, listOf(notSet) + (proxies + teamProxies).map { it.ref to it.name } + jumps, last = !teamProxyShown, openAtFirst = dev.detour.android.Shots.at("group-settings")) { proxy = it }
                 if (teamProxyShown) {
-                    PickCell(t("Proxy for the whole team"), teamProxy, listOf(notSet) + teamProxies.map { it.id to it.name }, last = true) { teamProxy = it }
+                    PickCell(t("Proxy for the whole team"), teamProxy, listOf(notSet) + teamProxies.map { it.ref to it.name } + jumps, last = true) { teamProxy = it }
                 }
             }
             section(key = "user") {

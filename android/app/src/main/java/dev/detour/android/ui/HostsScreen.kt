@@ -143,6 +143,7 @@ fun HostsScreen() {
             "host-edit" -> named("web-1")?.let { editing = it.id }
             "host-cert" -> named("db-primary")?.let { editing = it.id }
             "host-route" -> named("web-2")?.let { editing = it.id }
+            "group-settings" -> if (!v.team) Groups.list(v.hosts, v.groups, false).firstOrNull { it.name == "Production" }?.let { groupSettings = it }
             "team-record" -> if (v.team) named("api-1")?.let { historyOf = it }
         }
     }

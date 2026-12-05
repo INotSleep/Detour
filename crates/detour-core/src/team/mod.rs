@@ -577,12 +577,13 @@ impl TeamVault {
         self.records::<Host>(Coll::Host).into_iter().find(|h| h.id == id)
     }
 
-    /// The proxy a host's group shares, taken only from a group whose editors may all edit the
-    /// host too: a group someone else names the same doesn't decide where its connections go.
-    pub fn shared_proxy(&self, host_id: &str, group: &str) -> Option<String> {
+    /// The group whose way (proxy or jump host) a host shares, taken only from a group whose
+    /// editors may all edit the host too: a group someone else names the same doesn't decide
+    /// where its connections go.
+    pub fn shared_group(&self, host_id: &str, group: &str) -> Option<Group> {
         let editors = |rid: &str| -> BTreeSet<String> { self.state.members.keys().filter(|m| self.state.level_of(m, rid) >= Level::Edit).cloned().collect() };
         let host_editors = editors(host_id);
-        self.records::<Group>(Coll::Group).into_iter().filter(|g| g.name == group && editors(&g.id).is_subset(&host_editors)).find_map(|g| g.proxy_id)
+        self.records::<Group>(Coll::Group).into_iter().filter(|g| g.name == group && editors(&g.id).is_subset(&host_editors)).find(|g| g.proxy_id.is_some() || g.jump_host_id.is_some())
     }
 
     pub fn tunnel(&self, id: &str) -> Option<Tunnel> {

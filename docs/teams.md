@@ -62,7 +62,7 @@ Limits that follow from the cryptography rather than from rules:
 - You can only grant or revoke up to the level you hold yourself: granting means handing over keys you have.
 - A record's access list is readable by everyone who can view the record, because every reader must check that an edit's author was allowed to make it.
 - A host's address and user name are written into ssh configs and commands, so a client writes and connects to only what ssh reads as such (`valid.rs`); a host another member's client wrote otherwise stays in the history but is not connected to or exported.
-- Where a host's connections go is decided only by people who may edit it: its own proxy or jump host, or the proxy of a group of the name it lists whose editors may all edit the host. A group someone else makes with the same name changes nothing.
+- Where a host's connections go is decided only by people who may edit it: its own proxy or jump host, or the proxy or jump host of a group of the name it lists whose editors may all edit the host. A group someone else makes with the same name changes nothing.
 
 Detour never changes accounts on servers (no user creation, no `authorized_keys` edits): commands differ per system and the result can't be predicted. "Own credentials" are whatever the member already has on that server.
 

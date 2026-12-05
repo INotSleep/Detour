@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hit, keysOf } from "../lib/shortcuts";
-import { ChevronRight, CopyPlus, Download, Ellipsis, FolderOpen, FolderPlus, History, KeyRound, Pencil, Plus, Search, Server, Settings2, Shield, SquareTerminal, Terminal, Trash2, TriangleAlert, Upload, X } from "lucide-react";
+import { ChevronRight, CopyPlus, Download, Ellipsis, FolderOpen, FolderPlus, History, KeyRound, Pencil, Plus, Search, Server, Settings2, Shield, SquareTerminal, Terminal, Trash2, TriangleAlert, Upload, Waypoints, X } from "lucide-react";
 import { api, errorText } from "../lib/api";
 import { copyText, formatAgo, uid, useStore } from "../lib/store";
 import { sshCommand } from "../lib/sshConfig";
@@ -214,7 +214,10 @@ export function HostsView() {
             const dropHere = drag.drop?.kind === "host" && drag.drop.group === key;
             const prefs = group ? ws.groupPrefs.find((p) => p.key === groupPrefsKey(vault, listed)) : undefined;
             const sharedProxy = !listed.mine && listed.record?.proxyId ? ws.proxies.find((p) => p.id === listed.record!.proxyId) : undefined;
-            const proxyName = prefs?.proxy ? ws.proxies.find((p) => p.id === prefs.proxy!.id && p.vaultId === prefs.proxy!.vault)?.name : sharedProxy?.name;
+            const sharedJump = !listed.mine && !sharedProxy && listed.record?.jumpHostId ? ws.hosts.find((h) => h.id === listed.record!.jumpHostId && h.vaultId === vault.id) : undefined;
+            const ownJump = prefs?.jump ? ws.hosts.find((h) => h.id === prefs.jump && h.vaultId === vault.id) : undefined;
+            const proxyName = prefs?.proxy ? ws.proxies.find((p) => p.id === prefs.proxy!.id && p.vaultId === prefs.proxy!.vault)?.name : prefs?.jump ? undefined : sharedProxy?.name;
+            const jumpName = proxyName || prefs?.proxy ? undefined : (ownJump ?? (prefs?.jump ? undefined : sharedJump))?.label;
             // Groups of mine are this person's to change; shared ones, a manager's.
             const editable = !!group && (listed.mine ? true : !mine && canEditGroups);
             return (
@@ -236,6 +239,11 @@ export function HostsView() {
                     {proxyName && (
                       <span className="group-badge" title={proxyName}>
                         <Shield size={11} /> {proxyName}
+                      </span>
+                    )}
+                    {jumpName && (
+                      <span className="group-badge" title={jumpName}>
+                        <Waypoints size={11} /> {jumpName}
                       </span>
                     )}
                     {(prefs?.auth || prefs?.user) && (
@@ -637,11 +645,13 @@ function useFromGroups(host: Host) {
   const { ws } = useStore();
   const from = fromGroups(ws, host);
   const proxy = from.proxy && ws.proxies.find((x) => x.id === from.proxy!.id && x.vaultId === from.proxy!.vault);
+  const jump = from.jump && ws.hosts.find((h) => h.id === from.jump!.hostId);
   const login = from.login?.prefs;
   const auth = login?.auth;
   return {
     from,
-    proxyText: proxy ? `${proxy.name} (${t.proxies.types[proxy.kind.type]})` : from.proxy ? "?" : null,
+    proxyText: proxy ? `${proxy.name} (${t.proxies.types[proxy.kind.type]})` : from.proxy ? "?" : jump ? jump.label : null,
+    wayGroup: from.proxy?.group ?? from.jump?.group ?? "",
     user: login?.user ?? null,
     authText: auth ? (auth.type === "key" ? ws.keys.find((k) => k.id === auth.keyId)?.name ?? t.common.key : auth.type === "agent" ? "ssh-agent" : t.common.password) : null,
     note: (group: string) => <span className="from-group">{t.hosts.details.fromGroup(group)}</span>,
@@ -651,7 +661,7 @@ function useFromGroups(host: Host) {
 /** Under the form of a host: what its groups put over it when connecting. */
 function FromGroupsSection({ host }: { host: Host }) {
   const t = useT();
-  const { from, proxyText, user, authText, note } = useFromGroups(host);
+  const { from, proxyText, wayGroup, user, authText, note } = useFromGroups(host);
   if (!proxyText && !user && !authText) return null;
   return (
     <section className="from-groups">
@@ -660,7 +670,7 @@ function FromGroupsSection({ host }: { host: Host }) {
         {proxyText && (
           <>
             <dt>{t.hosts.details.via}</dt>
-            <dd>{proxyText}{note(from.proxy!.group)}</dd>
+            <dd>{proxyText}{note(wayGroup)}</dd>
           </>
         )}
         {user && (
@@ -686,7 +696,7 @@ function HostDetails({ host, shared, keyName }: { host: Host; shared: boolean; k
   // Forwarding is each person's own choice, so it can be changed without edit access.
   const setForward = (forwardAgent: boolean) => update((w) => ({ ...w, hosts: w.hosts.map((h) => (h.id === host.id ? { ...h, forwardAgent } : h)) }));
   const p = host.proxy;
-  const { from, proxyText, user: groupUser, authText: loginAuth, note: fromNote } = useFromGroups(host);
+  const { from, proxyText, wayGroup, user: groupUser, authText: loginAuth, note: fromNote } = useFromGroups(host);
   const login = groupUser ? { user: groupUser } : null;
   const saved = host.proxyId ? ws.proxies.find((x) => x.id === host.proxyId) : undefined;
   const via =
@@ -735,7 +745,7 @@ function HostDetails({ host, shared, keyName }: { host: Host; shared: boolean; k
             <dt>{t.hosts.details.via}</dt>
             <dd>
               <span className="mono">{via}</span>
-              {from.proxy && fromNote(from.proxy.group)}
+              {proxyText && fromNote(wayGroup)}
             </dd>
           </>
         )}

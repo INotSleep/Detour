@@ -866,6 +866,13 @@ impl Store {
         {
             return Err(Error::Forbidden);
         }
+        // A host of the group's own vault.
+        if let Some(j) = &prefs.jump {
+            let there = if vault == PERSONAL { self.unlocked()?.vault.hosts.iter().any(|h| &h.id == j) } else { self.team(&vault)?.host(j).is_some() };
+            if !there {
+                return Err(not_found("host"));
+            }
+        }
         let v = self.vault_mut()?;
         if drop {
             v.group_prefs.remove(&prefs.key);
@@ -877,7 +884,8 @@ impl Store {
                 None => kept,
             };
             let password = if prefs.auth == Some(Auth::Password) { password } else { None };
-            let p = GroupPrefs { proxy: prefs.proxy, user: prefs.user.filter(|u| !u.is_empty()), auth: prefs.auth, password };
+            let jump = prefs.jump.filter(|_| prefs.proxy.is_none());
+            let p = GroupPrefs { proxy: prefs.proxy, jump, user: prefs.user.filter(|u| !u.is_empty()), auth: prefs.auth, password };
             if p.is_empty() {
                 v.group_prefs.remove(&prefs.key);
             } else {
@@ -896,8 +904,10 @@ impl Store {
         let team = v.group_prefs.get(&format!("{vault}/team:{}", host.group));
         let pick = |f: &dyn Fn(&GroupPrefs) -> bool| mine.filter(|p| f(p)).or(team.filter(|p| f(p))).cloned();
         let login = pick(&|p| p.auth.is_some() || p.user.is_some());
+        let way = pick(&|p| p.proxy.is_some() || p.jump.is_some());
         Ok(GroupPrefs {
-            proxy: pick(&|p| p.proxy.is_some()).and_then(|p| p.proxy),
+            proxy: way.as_ref().and_then(|p| p.proxy.clone()),
+            jump: way.and_then(|p| p.jump),
             user: login.as_ref().and_then(|p| p.user.clone()),
             auth: login.as_ref().and_then(|p| p.auth.clone()),
             password: login.and_then(|p| p.password),
@@ -1044,12 +1054,59 @@ impl Store {
         Ok((host, key, prefs))
     }
 
-    /// The proxy a host's group shares when the host has none of its own.
-    fn shared_proxy(&self, vault: &str, host: &Host) -> Option<String> {
-        if vault != PERSONAL {
-            return self.team(vault).ok()?.shared_proxy(&host.id, &host.group);
+    /// The way a host's group shares when the host has none of its own.
+    fn shared_way(&self, vault: &str, host: &Host) -> Option<Way> {
+        let g = if vault != PERSONAL {
+            self.team(vault).ok()?.shared_group(&host.id, &host.group)?
+        } else {
+            self.unlocked().ok()?.vault.groups.iter().find(|g| g.name == host.group)?.clone()
+        };
+        match (g.proxy_id, g.jump_host_id) {
+            (Some(id), _) => Some(Way::Proxy { vault: vault.to_string(), id }),
+            (None, Some(j)) => self.group_jump(vault, host, j),
+            (None, None) => None,
         }
-        self.unlocked().ok()?.vault.groups.iter().find(|g| g.name == host.group).and_then(|g| g.proxy_id.clone())
+    }
+
+    /// A group's jump host for one of its hosts: not the host itself (a group's bastion is often
+    /// in the group), and only while it is still there.
+    fn group_jump(&self, vault: &str, host: &Host, jump: String) -> Option<Way> {
+        if jump == host.id {
+            return None;
+        }
+        let there = if vault == PERSONAL { self.unlocked().ok()?.vault.hosts.iter().any(|h| h.id == jump) } else { self.team(vault).ok()?.host(&jump).is_some() };
+        there.then_some(Way::Jump(jump))
+    }
+
+    /// How a host is reached: this person's choice for its group, the host's own, then the one
+    /// its group shares.
+    fn way_to(&self, vault: &str, host: &Host, prefs: &GroupPrefs) -> Way {
+        if let Some(r) = &prefs.proxy {
+            return Way::Proxy { vault: r.vault.clone(), id: r.id.clone() };
+        }
+        if let Some(w) = prefs.jump.clone().and_then(|j| self.group_jump(vault, host, j)) {
+            return w;
+        }
+        if let Some(id) = &host.proxy_id {
+            return Way::Proxy { vault: vault.to_string(), id: id.clone() };
+        }
+        match &host.proxy {
+            Some(Proxy::Jump { host_id }) => Way::Jump(host_id.clone()),
+            Some(legacy) => Way::Legacy(legacy.clone()),
+            None => self.shared_way(vault, host).unwrap_or(Way::Direct),
+        }
+    }
+
+    /// The way a host of a vault is reached, as an `ssh` config can say it: a jump host, or a
+    /// saved proxy of the same vault.
+    pub fn way_in(&self, vault: &str, host_id: &str) -> Result<(Option<Proxy>, Option<String>)> {
+        let (host, _, prefs) = self.login_in(vault, host_id)?;
+        Ok(match self.way_to(vault, &host, &prefs) {
+            Way::Jump(j) => (Some(Proxy::Jump { host_id: j }), None),
+            Way::Proxy { vault: v, id } if v == vault => (None, Some(id)),
+            Way::Legacy(p) => (Some(p), None),
+            _ => (None, None),
+        })
     }
 
     /// Everything a connection to a host needs: its login, its pinned key, and the way
@@ -1097,17 +1154,12 @@ impl Store {
         let known = known_at(v, &endpoint(&host)).or_else(|| v.host_pins.get(&pin_key).and_then(|was| known_at(v, was))).cloned();
         // An agent set where it goes: a key never seen there is not the agent's to accept.
         let trust_fingerprint = if v.agent_endpoints.contains(&pin_key) { ssh::without_accept_new(trust_fingerprint) } else { trust_fingerprint };
-        let shared = || self.shared_proxy(vault, &host);
-        let route = match (prefs.proxy.clone(), &host.proxy_id, host.proxy.clone()) {
-            (Some(r), _, _) => ssh::Route::Proxy(Box::new(self.proxy_for_connect(&r.vault, &r.id)?)),
-            (None, Some(id), _) => ssh::Route::Proxy(Box::new(self.proxy_for_connect(vault, id)?)),
-            (None, None, None) => match shared() {
-                Some(id) => ssh::Route::Proxy(Box::new(self.proxy_for_connect(vault, &id)?)),
-                None => ssh::Route::Direct,
-            },
-            (None, None, Some(Proxy::Jump { host_id: jump })) => ssh::Route::Jump(Box::new(self.request_via(vault, &jump, None, trust_fingerprint.clone(), seen)?)),
+        let route = match self.way_to(vault, &host, &prefs) {
+            Way::Proxy { vault: pv, id } => ssh::Route::Proxy(Box::new(self.proxy_for_connect(&pv, &id)?)),
+            Way::Direct => ssh::Route::Direct,
+            Way::Jump(jump) => ssh::Route::Jump(Box::new(self.request_via(vault, &jump, None, trust_fingerprint.clone(), seen)?)),
             // Written into the host by an older version.
-            (None, None, Some(legacy)) => {
+            Way::Legacy(legacy) => {
                 let kind = legacy.as_kind().ok_or_else(|| not_found("proxy"))?;
                 ssh::Route::Proxy(Box::new(ProxyEntry { id: String::new(), name: String::new(), kind, password: host.proxy_password.clone(), private_key: None, preshared_key: None, uuid: None }))
             }
@@ -1166,8 +1218,8 @@ impl Store {
         while out.len() < 6 {
             let Ok((host, _, prefs)) = self.login_in(vault, &id) else { break };
             out.push((format!("{vault}/{id}"), endpoint(&host)));
-            match (prefs.proxy, host.proxy_id, host.proxy) {
-                (None, None, Some(Proxy::Jump { host_id: jump })) if !out.iter().any(|(k, _)| *k == format!("{vault}/{jump}")) => id = jump,
+            match self.way_to(vault, &host, &prefs) {
+                Way::Jump(jump) if !out.iter().any(|(k, _)| *k == format!("{vault}/{jump}")) => id = jump,
                 _ => break,
             }
         }
@@ -1904,6 +1956,18 @@ pub fn same_endpoint(pinned: &str, endpoint: &str) -> bool {
 
 /// Where a host's saved password goes: its server and the way there. Changed, the password
 /// stays behind until it is typed in again.
+/// How a connection reaches a host.
+#[derive(Debug, Clone, PartialEq)]
+enum Way {
+    Direct,
+    /// A saved proxy of some vault.
+    Proxy { vault: String, id: String },
+    /// A host of the same vault.
+    Jump(String),
+    /// A proxy written into the host by an older version.
+    Legacy(Proxy),
+}
+
 pub(crate) fn destination(address: &str, port: u16, proxy: &Option<Proxy>, proxy_id: &Option<String>) -> String {
     let way = match proxy {
         Some(Proxy::Jump { host_id }) => format!("jump {host_id}"),
@@ -2015,6 +2079,44 @@ mod tests {
         hosts.iter_mut().find(|h| h.id == "h2").unwrap().proxy = Some(Proxy::Jump { host_id: "h1".into() });
         s.team_put(&team, update(hosts, vec![])).unwrap();
         assert!(matches!(s.connect_request_in(&team, "h2", None, None), Err(Error::InvalidField { .. })));
+    }
+
+    #[test]
+    fn a_group_goes_through_its_jump_host() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        let mut own = host("own", Auth::Agent);
+        own.proxy_id = Some("nowhere".into());
+        let mut edge = host("edge", Auth::Agent);
+        edge.group = String::new();
+        let mut u = update(vec![host("bastion", Auth::Agent), host("web", Auth::Agent), own, edge], vec![]);
+        u.groups = Some(vec![Group { id: "g1".into(), name: "g".into(), order: 1.0, proxy_id: None, jump_host_id: Some("bastion".into()) }]);
+        s.put(u).unwrap();
+        let jumps = |s: &Store, id: &str| match s.connect_request_in(PERSONAL, id, None, None).map(|r| r.route) {
+            Ok(ssh::Route::Jump(j)) => Some(j.host.id),
+            _ => None,
+        };
+        assert_eq!(jumps(&s, "web").as_deref(), Some("bastion"));
+        // The bastion itself, in its own group, is reached directly.
+        assert!(matches!(s.connect_request_in(PERSONAL, "bastion", None, None).unwrap().route, ssh::Route::Direct));
+        // A host's own way comes first.
+        assert_eq!(jumps(&s, "own"), None);
+        assert_eq!(s.way_in(PERSONAL, "web").unwrap(), (Some(Proxy::Jump { host_id: "bastion".into() }), None));
+
+        // This person's own choice for the group comes before the group's.
+        let prefs = GroupPrefsView { key: "personal/team:g".into(), proxy: None, jump: Some("edge".into()), user: None, auth: None, has_password: false, new_password: None };
+        s.group_prefs_set(prefs.clone(), false).unwrap();
+        assert_eq!(jumps(&s, "bastion").as_deref(), Some("edge"));
+        assert_eq!(jumps(&s, "web").as_deref(), Some("edge"));
+        assert!(matches!(s.group_prefs_set(GroupPrefsView { jump: Some("gone".into()), ..prefs.clone() }, false), Err(Error::NotFound { .. })));
+        s.group_prefs_set(prefs, true).unwrap();
+
+        // A jump host that is gone is no way at all.
+        let mut u = update(vec![host("web", Auth::Agent)], vec![]);
+        u.groups = None;
+        s.put(u).unwrap();
+        assert!(matches!(s.connect_request_in(PERSONAL, "web", None, None).unwrap().route, ssh::Route::Direct));
     }
 
     #[test]
@@ -2813,12 +2915,15 @@ impl Store {
             let (mut host, key, prefs) = self.login_in(vault, &id)?;
             // The way to it: a saved proxy (this person's choice for the group, the host's, the
             // group's shared one), or a jump host, which comes along.
-            let proxy = match (&prefs.proxy, &host.proxy_id, &host.proxy) {
-                (Some(r), _, _) => self.proxy_for_connect(&r.vault, &r.id).ok(),
-                (None, Some(p), _) => self.proxy_for_connect(vault, p).ok(),
-                (None, None, None) => self.shared_proxy(vault, &host).and_then(|p| self.proxy_for_connect(vault, &p).ok()),
+            let way = self.way_to(vault, &host, &prefs);
+            let proxy = match &way {
+                Way::Proxy { vault: pv, id } => self.proxy_for_connect(pv, id).ok(),
                 _ => None,
             };
+            // A jump host of its group's goes with it as its own.
+            if let Way::Jump(j) = way {
+                host.proxy = Some(Proxy::Jump { host_id: j });
+            }
             host.proxy_id = None;
             if let Some(mut p) = proxy.filter(|_| include.proxies) {
                 if matches!(host.proxy, Some(Proxy::Jump { .. })) {
@@ -2863,7 +2968,7 @@ impl Store {
                     && !b.groups.iter().any(|x| x.name == g.name)
                 {
                     // Its proxy is already the hosts' own.
-                    b.groups.push(Group { proxy_id: None, ..g.clone() });
+                    b.groups.push(Group { proxy_id: None, jump_host_id: None, ..g.clone() });
                 }
             } else {
                 (host.group, host.order) = (String::new(), None);
@@ -2972,7 +3077,7 @@ impl Store {
                 && !v.groups.iter().any(|g| g.name == h.group)
                 && let Some(g) = b.groups.iter().find(|g| g.name == h.group)
             {
-                v.groups.push(Group { id: crate::new_id(), proxy_id: None, ..g.clone() });
+                v.groups.push(Group { id: crate::new_id(), proxy_id: None, jump_host_id: None, ..g.clone() });
             }
             let mut host = (*h).clone();
             host.id = ids[&h.id].clone();
@@ -3131,7 +3236,7 @@ mod bundle_tests {
         let v = s.vault_mut().unwrap();
         v.keys.push(key);
         v.proxies.push(ProxyEntry { id: "p1".into(), name: "office".into(), kind: ProxyKind::Socks5 { address: "10.9.9.9".into(), port: 1080, user: "me".into() }, password: Some("sockspw".into()), private_key: None, preshared_key: None, uuid: None });
-        v.groups.push(Group { id: "g1".into(), name: "Web".into(), order: 1.0, proxy_id: None });
+        v.groups.push(Group { id: "g1".into(), name: "Web".into(), order: 1.0, proxy_id: None, jump_host_id: None });
         let mut web = host("web", "10.0.0.1", Auth::Password);
         web.password = Some("webpw".into());
         web.proxy_id = Some("p1".into());

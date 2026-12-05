@@ -44,7 +44,7 @@ pub enum Proxy {
     },
 }
 
-/// A group of hosts: its place among the others and the proxy its hosts go through.
+/// A group of hosts: its place among the others and the way its hosts are reached (a proxy or a jump host).
 /// Hosts name their group (`Host::group`); a group without a record is listed after those with one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +56,9 @@ pub struct Group {
     /// A saved proxy of the same vault for its hosts that have none of their own.
     #[serde(default)]
     pub proxy_id: Option<String>,
+    /// A host of the same vault its hosts that have no way of their own are reached through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump_host_id: Option<String>,
 }
 
 /// A person's own grouping of a team's hosts ("Mine"), kept in their personal vault.
@@ -91,6 +94,9 @@ pub struct ProxyRef {
 pub struct GroupPrefs {
     #[serde(default)]
     pub proxy: Option<ProxyRef>,
+    /// A host of the group's vault to go through, instead of a proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
     #[serde(default)]
     pub user: Option<String>,
     /// A key here is a personal key.
@@ -107,6 +113,8 @@ pub struct GroupPrefsView {
     #[serde(default)]
     pub proxy: Option<ProxyRef>,
     #[serde(default)]
+    pub jump: Option<String>,
+    #[serde(default)]
     pub user: Option<String>,
     #[serde(default)]
     pub auth: Option<Auth>,
@@ -119,10 +127,10 @@ pub struct GroupPrefsView {
 
 impl GroupPrefs {
     pub fn view(&self, key: &str) -> GroupPrefsView {
-        GroupPrefsView { key: key.to_string(), proxy: self.proxy.clone(), user: self.user.clone(), auth: self.auth.clone(), has_password: self.password.is_some(), new_password: None }
+        GroupPrefsView { key: key.to_string(), proxy: self.proxy.clone(), jump: self.jump.clone(), user: self.user.clone(), auth: self.auth.clone(), has_password: self.password.is_some(), new_password: None }
     }
     pub fn is_empty(&self) -> bool {
-        self.proxy.is_none() && self.user.is_none() && self.auth.is_none()
+        self.proxy.is_none() && self.jump.is_none() && self.user.is_none() && self.auth.is_none()
     }
 }
 

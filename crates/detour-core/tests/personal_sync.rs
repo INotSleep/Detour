@@ -122,7 +122,7 @@ async fn edits_and_deletes_travel_both_ways() {
 
     // Groups and their order travel too.
     edit(&laptop, |u| {
-        u.groups.as_mut().unwrap().push(Group { id: "g1".into(), name: "Databases".into(), order: 1.0, proxy_id: None });
+        u.groups.as_mut().unwrap().push(Group { id: "g1".into(), name: "Databases".into(), order: 1.0, proxy_id: None, jump_host_id: None });
         u.hosts[0].order = Some(3.5);
     });
     laptop.lock().unwrap().sync_personal().unwrap();
@@ -132,7 +132,7 @@ async fn edits_and_deletes_travel_both_ways() {
     assert_eq!(v.hosts[0].order, Some(3.5));
 
     // So do this person's settings of a group, its password included.
-    let prefs = GroupPrefsView { key: "personal/team:Databases".into(), proxy: None, user: Some("dba".into()), auth: Some(Auth::Password), has_password: false, new_password: Some("pw-dba".into()) };
+    let prefs = GroupPrefsView { key: "personal/team:Databases".into(), proxy: None, jump: None, user: Some("dba".into()), auth: Some(Auth::Password), has_password: false, new_password: Some("pw-dba".into()) };
     laptop.lock().unwrap().group_prefs_set(prefs, false).unwrap();
     laptop.lock().unwrap().sync_personal().unwrap();
     desktop.lock().unwrap().sync_personal().unwrap();

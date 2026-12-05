@@ -834,6 +834,10 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
                 if let Ok((user, auth)) = s.login_as(&a.vault_id, &h.id) {
                     (h.user, h.auth, h.own) = (user, auth, None);
                 }
+                // And the way to it, its group's jump host or proxy included.
+                if let Ok((proxy, proxy_id)) = s.way_in(&a.vault_id, &h.id) {
+                    (h.proxy, h.proxy_id) = (proxy, proxy_id);
+                }
             }
             // An own login for a team host uses a personal key.
             if a.vault_id != PERSONAL {

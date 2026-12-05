@@ -148,7 +148,7 @@ fn shared_groups_and_order_are_the_editors_to_change() {
     let mut h1 = alice.team_view(&id).unwrap().data.hosts[0].clone();
     h1.group = "Production".into();
     h1.order = Some(2.0);
-    let prod = Group { id: "g1".into(), name: "Production".into(), order: 1.0, proxy_id: None };
+    let prod = Group { id: "g1".into(), name: "Production".into(), order: 1.0, proxy_id: None, jump_host_id: None };
     alice.team_put(&id, VaultUpdate { hosts: vec![h1], keys: vec![], snippets: vec![], tunnels: vec![], proxies: None, groups: Some(vec![prod.clone()]) }).unwrap();
 
     let view = bob.sync_team(&id).unwrap();
@@ -178,7 +178,7 @@ fn a_hosts_way_and_login_come_from_its_groups_by_priority() {
     let (mut alice, mut bob, id) = team_with_bob(Level::Secret);
     let mut h1 = alice.team_view(&id).unwrap().data.hosts[0].clone();
     h1.group = "Prod".into();
-    let prod = Group { id: "g1".into(), name: "Prod".into(), order: 1.0, proxy_id: Some("shared".into()) };
+    let prod = Group { id: "g1".into(), name: "Prod".into(), order: 1.0, proxy_id: Some("shared".into()), jump_host_id: None };
     alice.team_put(&id, VaultUpdate { hosts: vec![h1.clone()], keys: vec![], snippets: vec![], tunnels: vec![], proxies: Some(vec![socks("shared", 1001), socks("hosts", 1002)]), groups: Some(vec![prod]) }).unwrap();
     bob.sync_team(&id).unwrap();
     let route = |s: &Store| proxy_port(&s.connect_request_in(&id, "h1", None, None).unwrap().route);
@@ -194,7 +194,7 @@ fn a_hosts_way_and_login_come_from_its_groups_by_priority() {
     // Bob's own settings of the group come first: his proxy and his login.
     bob.put(VaultUpdate { hosts: vec![], keys: vec![], snippets: vec![], tunnels: vec![], proxies: Some(vec![socks("bobs", 1003)]), groups: None }).unwrap();
     let key = bob.generate_key("bob-key", KeyAlgorithm::Ed25519, None, false).unwrap();
-    let prefs = |key_name: &str, port_id: &str| GroupPrefsView { key: key_name.into(), proxy: Some(ProxyRef { vault: "personal".into(), id: port_id.into() }), user: Some("bob".into()), auth: Some(Auth::Key { key_id: key.id.clone() }), has_password: false, new_password: None };
+    let prefs = |key_name: &str, port_id: &str| GroupPrefsView { key: key_name.into(), proxy: Some(ProxyRef { vault: "personal".into(), id: port_id.into() }), jump: None, user: Some("bob".into()), auth: Some(Auth::Key { key_id: key.id.clone() }), has_password: false, new_password: None };
     bob.group_prefs_set(prefs(&format!("{id}/team:Prod"), "bobs"), false).unwrap();
     let req = bob.connect_request_in(&id, "h1", None, None).unwrap();
     assert_eq!((proxy_port(&req.route), req.host.user.as_str(), req.key.map(|k| k.id)), (Some(1003), "bob", Some(key.id.clone())));
@@ -203,15 +203,15 @@ fn a_hosts_way_and_login_come_from_its_groups_by_priority() {
     let keys = bob.view().unwrap().keys;
     bob.put(VaultUpdate { hosts: vec![], keys, snippets: vec![], tunnels: vec![], proxies: Some(vec![socks("bobs", 1003), socks("mine", 1004)]), groups: None }).unwrap();
     bob.layout_set(&id, Some(Layout { groups: vec![MyGroup { id: "m1".into(), name: "Work".into(), hosts: vec!["h1".into()] }] })).unwrap();
-    bob.group_prefs_set(GroupPrefsView { key: format!("{id}/mine:m1"), proxy: Some(ProxyRef { vault: "personal".into(), id: "mine".into() }), user: None, auth: None, has_password: false, new_password: None }, false).unwrap();
+    bob.group_prefs_set(GroupPrefsView { key: format!("{id}/mine:m1"), proxy: Some(ProxyRef { vault: "personal".into(), id: "mine".into() }), jump: None, user: None, auth: None, has_password: false, new_password: None }, false).unwrap();
     let req = bob.connect_request_in(&id, "h1", None, None).unwrap();
     // The proxy from his group; the login still from the shared group's settings.
     assert_eq!((proxy_port(&req.route), req.host.user.as_str()), (Some(1004), "bob"));
     assert_eq!(bob.team_view(&id).unwrap().layout.unwrap().groups[0].name, "Work");
 
     // Without his settings, the host's own proxy again.
-    bob.group_prefs_set(GroupPrefsView { key: format!("{id}/mine:m1"), proxy: None, user: None, auth: None, has_password: false, new_password: None }, true).unwrap();
-    bob.group_prefs_set(GroupPrefsView { key: format!("{id}/team:Prod"), proxy: None, user: None, auth: None, has_password: false, new_password: None }, true).unwrap();
+    bob.group_prefs_set(GroupPrefsView { key: format!("{id}/mine:m1"), proxy: None, jump: None, user: None, auth: None, has_password: false, new_password: None }, true).unwrap();
+    bob.group_prefs_set(GroupPrefsView { key: format!("{id}/team:Prod"), proxy: None, jump: None, user: None, auth: None, has_password: false, new_password: None }, true).unwrap();
     assert_eq!(route(&bob), Some(1002));
 }
 
@@ -321,15 +321,32 @@ fn a_groups_proxy_counts_only_from_people_who_may_edit_the_host() {
 
     // Bob can't see the host; a group of his with the same name, listed first, changes nothing.
     bob.sync_team(&id).unwrap();
-    let his = Group { id: "0-first".into(), name: "Prod".into(), order: 0.0, proxy_id: Some("bobs".into()) };
+    let his = Group { id: "0-first".into(), name: "Prod".into(), order: 0.0, proxy_id: Some("bobs".into()), jump_host_id: None };
     bob.team_put(&id, VaultUpdate { hosts: vec![], keys: vec![], snippets: vec![], tunnels: vec![], proxies: Some(vec![socks("bobs", 2001)]), groups: Some(vec![his]) }).unwrap();
     assert_eq!(route(&mut alice), None);
 
     // Alice's own group of that name does.
     let mut groups = alice.team_view(&id).unwrap().data.groups;
-    groups.push(Group { id: "g-alice".into(), name: "Prod".into(), order: 1.0, proxy_id: Some("alices".into()) });
+    groups.push(Group { id: "g-alice".into(), name: "Prod".into(), order: 1.0, proxy_id: Some("alices".into()), jump_host_id: None });
     let mut proxies: Vec<ProxyView> = alice.team_view(&id).unwrap().data.proxies;
     proxies.push(socks("alices", 2002));
     alice.team_put(&id, VaultUpdate { hosts: alice.team_view(&id).unwrap().data.hosts, keys: vec![], snippets: vec![], tunnels: vec![], proxies: Some(proxies), groups: Some(groups) }).unwrap();
     assert_eq!(route(&mut alice), Some(2002));
+}
+
+#[test]
+fn a_teams_group_shares_its_jump_host() {
+    let (mut alice, mut bob, id) = team_with_bob(Level::Secret);
+    let mut h1 = alice.team_view(&id).unwrap().data.hosts[0].clone();
+    h1.group = "Prod".into();
+    let mut bastion = h1.clone();
+    (bastion.id, bastion.label, bastion.address) = ("bastion".into(), "bastion".into(), "10.0.0.1".into());
+    let prod = Group { id: "g1".into(), name: "Prod".into(), order: 1.0, proxy_id: None, jump_host_id: Some("bastion".into()) };
+    alice.team_put(&id, VaultUpdate { hosts: vec![h1, bastion], keys: vec![], snippets: vec![], tunnels: vec![], proxies: None, groups: Some(vec![prod]) }).unwrap();
+    bob.sync_team(&id).unwrap();
+    match bob.connect_request_in(&id, "h1", None, None).unwrap().route {
+        detour_core::ssh::Route::Jump(j) => assert_eq!(j.host.id, "bastion"),
+        _ => panic!("not through the bastion"),
+    }
+    assert!(matches!(bob.connect_request_in(&id, "bastion", None, None).unwrap().route, detour_core::ssh::Route::Direct));
 }

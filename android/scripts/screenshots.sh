@@ -41,7 +41,7 @@ a() {
 }
 pkg=dev.detour.android
 
-all="setup lock hosts host-new host-edit host-cert host-route terminal keyskb editor files sessions tunnel-new
+all="setup lock hosts host-new host-edit host-cert host-route group-settings terminal keyskb editor files sessions tunnel-new
 keys key key-soon key-future key-expired key-addcert key-import key-new snippets snippet-new proxies proxy-add
 teams team team-hosts team-history team-record team-rollback sync sync-setup sync-connect settings
 settings-theme settings-keyboard"

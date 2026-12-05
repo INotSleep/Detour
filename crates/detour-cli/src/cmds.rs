@@ -291,10 +291,16 @@ pub async fn groups(ctx: &Ctx, mine: bool) -> Res<()> {
                 None => format!("{}/team:{g}", ctx.vault),
             };
             let p = prefs.as_array().into_iter().flatten().find(|p| s(&p["key"]) == key);
-            let shared = d["groups"].as_array().into_iter().flatten().find(|r| id.is_none() && s(&r["name"]) == *g).map(|r| s(&r["proxyId"])).filter(|x| !x.is_empty());
-            let proxy = match p.map(|p| &p["proxy"]).filter(|x| x.is_object()) {
-                Some(r) => proxy_name(&s(&r["vault"]), &s(&r["id"])),
-                None => shared.map(|x| proxy_name(&ctx.vault, &x)).unwrap_or_default(),
+            let shared = d["groups"].as_array().into_iter().flatten().find(|r| id.is_none() && s(&r["name"]) == *g);
+            let host_name = |id: &str| d["hosts"].as_array().into_iter().flatten().find(|h| s(&h["id"]) == id).map(|h| s(&h["label"])).unwrap_or_else(|| id.to_string());
+            let proxy = match (p.map(|p| &p["proxy"]).filter(|x| x.is_object()), p.map(|p| s(&p["jump"])).filter(|x| !x.is_empty())) {
+                (Some(r), _) => proxy_name(&s(&r["vault"]), &s(&r["id"])),
+                (None, Some(j)) => host_name(&j),
+                (None, None) => match shared.map(|r| (s(&r["proxyId"]), s(&r["jumpHostId"]))) {
+                    Some((x, _)) if !x.is_empty() => proxy_name(&ctx.vault, &x),
+                    Some((_, j)) if !j.is_empty() => host_name(&j),
+                    _ => String::new(),
+                },
             };
             let login = p.map(|p| login_text(p, &keys)).unwrap_or_default();
             (g.clone(), hosts.len(), hosts.iter().map(|h| s(&h["label"])).collect(), proxy, login)
@@ -526,7 +532,7 @@ pub async fn group_set(ctx: &Ctx, name: &str, o: GroupOpts) -> Res<()> {
         (format!("{}/team:{g}", ctx.vault), g)
     };
     let proxies = all_proxies(ctx, &d).await?;
-    let find_proxy = |n: &str, own_vault_only: bool| -> Res<Option<(String, String)>> {
+    let find_proxy = |n: &str, own_vault_only: bool| -> Res<Option<(Option<String>, String)>> {
         if n.eq_ignore_ascii_case("none") || n.is_empty() {
             return Ok(None);
         }
@@ -534,7 +540,9 @@ pub async fn group_set(ctx: &Ctx, name: &str, o: GroupOpts) -> Res<()> {
             .iter()
             .filter(|(v, _)| !own_vault_only || *v == ctx.vault)
             .find(|(_, p)| s(&p["id"]) == n || s(&p["name"]).eq_ignore_ascii_case(n))
-            .map(|(v, p)| Some((v.clone(), s(&p["id"]))))
+            .map(|(v, p)| Some((Some(v.clone()), s(&p["id"]))))
+            // Else a host of the vault to go through.
+            .or_else(|| d["hosts"].as_array().into_iter().flatten().find(|h| s(&h["id"]) == n || s(&h["label"]).eq_ignore_ascii_case(n)).map(|h| Some((None, s(&h["id"])))))
             .ok_or_else(|| Fail(format!("{}: {n}", t().unknown_proxy)))
     };
 
@@ -543,9 +551,10 @@ pub async fn group_set(ctx: &Ctx, name: &str, o: GroupOpts) -> Res<()> {
         let all = ctx.c.call("group_prefs", json!({})).await?;
         let mut p = all.as_array().into_iter().flatten().find(|p| s(&p["key"]) == key).cloned().unwrap_or_else(|| json!({ "key": key, "hasPassword": false }));
         if let Some(n) = &o.proxy {
-            p["proxy"] = match find_proxy(n, false)? {
-                Some((vault, id)) => json!({ "vault": vault, "id": id }),
-                None => Value::Null,
+            (p["proxy"], p["jump"]) = match find_proxy(n, false)? {
+                Some((Some(vault), id)) => (json!({ "vault": vault, "id": id }), Value::Null),
+                Some((None, host)) => (Value::Null, json!(host)),
+                None => (Value::Null, Value::Null),
             };
         }
         if let Some(u) = &o.user {
@@ -575,7 +584,8 @@ pub async fn group_set(ctx: &Ctx, name: &str, o: GroupOpts) -> Res<()> {
         with_records(&mut next);
         for g in next["groups"].as_array_mut().unwrap() {
             if s(&g["name"]) == group {
-                g["proxyId"] = proxy.as_ref().map(|(_, id)| json!(id)).unwrap_or(Value::Null);
+                g["proxyId"] = proxy.as_ref().filter(|(v, _)| v.is_some()).map(|(_, id)| json!(id)).unwrap_or(Value::Null);
+                g["jumpHostId"] = proxy.as_ref().filter(|(v, _)| v.is_none()).map(|(_, id)| json!(id)).unwrap_or(Value::Null);
             }
         }
         put(ctx, &d, &next).await?;

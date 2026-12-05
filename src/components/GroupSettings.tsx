@@ -1,13 +1,13 @@
-// A group's settings: this person's own proxy and login for its hosts, and for those who manage a
-// team, the proxy of the whole team.
+// A group's settings: this person's own way (a proxy or a jump host) and login for its hosts, and
+// for those who manage a team, the way of the whole team.
 
 import { useState } from "react";
 import { api, errorText } from "../lib/api";
-import { setGroupProxy, type ListedGroup } from "../lib/groups";
+import { setGroupWay, type ListedGroup } from "../lib/groups";
 import { useStore } from "../lib/store";
 import { canManage } from "../lib/teams";
 import { useT } from "../i18n";
-import type { Auth, GroupPrefs, Vault } from "../lib/types";
+import type { Auth, GroupPrefs, Host, Vault } from "../lib/types";
 import { Button, Field, Modal, PasswordInput, Segmented } from "./ui";
 
 /** Where this person's settings of a group are kept. */
@@ -25,11 +25,15 @@ export function GroupSettingsDialog({ group, mine, onClose }: { group: ListedGro
   const personalKeys = ws.keys.filter((k) => k.vaultId === "personal");
   const personalProxies = ws.proxies.filter((p) => p.vaultId === "personal");
   const teamProxies = vault.kind === "team" ? ws.proxies.filter((p) => p.vaultId === vault.id) : [];
+  // Hosts of the group's vault to go through.
+  const jumpHosts = ws.hosts.filter((h) => h.vaultId === vault.id);
   // The team's proxy of a shared group, for those who manage the team.
   const teamProxyShown = vault.kind === "team" && !group.mine && !mine && canManage(vault.myRole);
 
-  const [proxy, setProxy] = useState(saved?.proxy ? `${saved.proxy.vault}|${saved.proxy.id}` : "");
-  const [teamProxy, setTeamProxy] = useState(group.record?.proxyId ?? "");
+  // "<vault>|<proxy id>", "jump|<host id>" or "" for neither.
+  const [proxy, setProxy] = useState(saved?.proxy ? `${saved.proxy.vault}|${saved.proxy.id}` : saved?.jump ? `jump|${saved.jump}` : "");
+  const teamWas = group.record?.proxyId ? `${vault.id}|${group.record.proxyId}` : group.record?.jumpHostId ? `jump|${group.record.jumpHostId}` : "";
+  const [teamProxy, setTeamProxy] = useState(teamWas);
   const [user, setUser] = useState(saved?.user ?? "");
   const [auth, setAuth] = useState<AuthChoice>(saved?.auth?.type ?? "none");
   const [keyId, setKeyId] = useState(saved?.auth?.type === "key" ? saved.auth.keyId : personalKeys[0]?.id ?? "");
@@ -42,7 +46,8 @@ export function GroupSettingsDialog({ group, mine, onClose }: { group: ListedGro
     const [pv, pid] = proxy.split("|");
     const next: GroupPrefs = {
       key,
-      proxy: proxy ? { vault: pv!, id: pid! } : null,
+      proxy: proxy && pv !== "jump" ? { vault: pv!, id: pid! } : null,
+      jump: pv === "jump" ? pid! : null,
       user: user.trim() || null,
       auth: auth === "none" ? null : auth === "key" ? { type: "key", keyId } : { type: auth },
       hasPassword: auth === "password" && (!!password || !!saved?.hasPassword),
@@ -50,11 +55,13 @@ export function GroupSettingsDialog({ group, mine, onClose }: { group: ListedGro
     };
     setBusy(true);
     try {
-      const empty = !next.proxy && !next.user && !next.auth;
+      const empty = !next.proxy && !next.jump && !next.user && !next.auth;
       const all = api.real ? await api.groupPrefsSet(next, empty) : [...ws.groupPrefs.filter((p) => p.key !== key), ...(empty ? [] : [{ ...next, newPassword: undefined }])];
       update((w) => {
         const base = { ...w, groupPrefs: all };
-        return teamProxyShown && teamProxy !== (group.record?.proxyId ?? "") ? setGroupProxy(base, vault.id, group.name, teamProxy || null) : base;
+        if (!teamProxyShown || teamProxy === teamWas) return base;
+        const [tv, tid] = teamProxy.split("|");
+        return setGroupWay(base, vault.id, group.name, tv === "jump" ? { jumpHostId: tid } : { proxyId: tid ?? null });
       });
       toast({ text: g.saved, tone: "success" });
       onClose();
@@ -90,13 +97,19 @@ export function GroupSettingsDialog({ group, mine, onClose }: { group: ListedGro
               {teamProxies.map((p) => <option key={p.id} value={`${vault.id}|${p.id}`}>{p.name}</option>)}
             </optgroup>
           )}
+          <JumpHosts hosts={jumpHosts} />
         </select>
       </Field>
       {teamProxyShown && (
         <Field label={g.teamProxy}>
           <select className="input" value={teamProxy} onChange={(e) => setTeamProxy(e.target.value)}>
             <option value="">{g.notSet}</option>
-            {teamProxies.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {teamProxies.length > 0 && (
+              <optgroup label={t.proxies.title}>
+                {teamProxies.map((p) => <option key={p.id} value={`${vault.id}|${p.id}`}>{p.name}</option>)}
+              </optgroup>
+            )}
+            <JumpHosts hosts={jumpHosts} />
           </select>
         </Field>
       )}
@@ -128,5 +141,16 @@ export function GroupSettingsDialog({ group, mine, onClose }: { group: ListedGro
         </Field>
       )}
     </Modal>
+  );
+}
+
+/** Hosts a group's hosts can go through, as options of its way. */
+function JumpHosts({ hosts }: { hosts: Host[] }) {
+  const t = useT();
+  if (!hosts.length) return null;
+  return (
+    <optgroup label={t.hosts.title}>
+      {hosts.map((h) => <option key={h.id} value={`jump|${h.id}`}>{h.label}</option>)}
+    </optgroup>
   );
 }

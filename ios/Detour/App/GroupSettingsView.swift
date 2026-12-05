@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// A group's settings: this person's own proxy and login for its hosts (kept in their personal
-/// vault, used before the hosts' own), and for those who manage a team, the proxy of the whole team.
 /// A choice of a picker: what it keeps, and what it shows.
 struct Choice: Identifiable, Hashable {
     let id: String
     let name: String
 }
 
+/// A group's settings: this person's own way (a proxy or a host to go through) and login for its
+/// hosts (kept in their personal vault, used before the hosts' own), and for those who manage a
+/// team, the way of the whole team. A way is "vault|proxy id", "jump|host id" or "" for neither.
 struct GroupSettingsView: View {
     let vault: VaultHosts
     let group: ListedGroup
@@ -16,6 +17,8 @@ struct GroupSettingsView: View {
 
     @State private var proxies: [Choice] = []
     @State private var teamProxies: [Choice] = []
+    /// Hosts of the group's vault to go through.
+    @State private var jumps: [Choice] = []
     @State private var keys: [SshKey] = []
     @State private var proxy = ""
     @State private var teamProxy = ""
@@ -40,12 +43,12 @@ struct GroupSettingsView: View {
                 Section {
                     Picker("Proxy", selection: $proxy) {
                         Text("Not set").tag("")
-                        ForEach(proxies) { p in Text(verbatim: p.name).tag(p.id) }
+                        ForEach(proxies + jumps) { p in Text(verbatim: p.name).tag(p.id) }
                     }
                     if teamProxyShown {
                         Picker("Proxy for the whole team", selection: $teamProxy) {
                             Text("Not set").tag("")
-                            ForEach(teamProxies) { p in Text(verbatim: p.name).tag(p.id) }
+                            ForEach(teamProxies + jumps) { p in Text(verbatim: p.name).tag(p.id) }
                         }
                     }
                 }
@@ -100,12 +103,18 @@ struct GroupSettingsView: View {
         if vault.team {
             let team = await Self.proxiesOf(vault.id)
             proxies += team
-            // The team's proxy is kept by its id alone.
-            teamProxies = team.map { Choice(id: String($0.id.split(separator: "|").last ?? ""), name: $0.name) }
+            teamProxies = team
+        }
+        let hosts = (try? await VaultData.get(vault.id))?["hosts"] as? [VaultData.JSON] ?? []
+        jumps = hosts.compactMap { h in
+            guard let id = h["id"] as? String else { return nil }
+            let name = h["label"] as? String ?? h["address"] as? String ?? ""
+            return Choice(id: "jump|\(id)", name: String(localized: "Through \(name)"))
         }
         let all = (try? await Core.shared.call("group_prefs") as? [VaultData.JSON]) ?? []
         if let saved = all.first(where: { $0["key"] as? String == key }) {
             if let p = saved["proxy"] as? VaultData.JSON, let v = p["vault"] as? String, let id = p["id"] as? String { proxy = "\(v)|\(id)" }
+            else if let j = saved["jump"] as? String { proxy = "jump|\(j)" }
             user = saved["user"] as? String ?? ""
             let a = saved["auth"] as? VaultData.JSON
             auth = a?["type"] as? String ?? "none"
@@ -113,9 +122,15 @@ struct GroupSettingsView: View {
             hasPassword = saved["hasPassword"] as? Bool ?? false
         }
         if keyId.isEmpty { keyId = keys.first?.id ?? "" }
+        #if DEBUG
+        // Screenshots: the group goes through its bastion (a menu can't be opened for the shot).
+        if Shots.at("group-settings"), proxy.isEmpty, let b = jumps.first(where: { $0.name.contains("bastion") }) { proxy = b.id }
+        #endif
         if teamProxyShown {
             let groups = (try? await VaultData.get(vault.id))?["groups"] as? [VaultData.JSON] ?? []
-            teamProxy = groups.first { $0["name"] as? String == group.name }?["proxyId"] as? String ?? ""
+            let g = groups.first { $0["name"] as? String == group.name }
+            if let id = g?["proxyId"] as? String { teamProxy = "\(vault.id)|\(id)" }
+            else if let j = g?["jumpHostId"] as? String { teamProxy = "jump|\(j)" }
             teamProxyBefore = teamProxy
         }
         loaded = true
@@ -128,7 +143,9 @@ struct GroupSettingsView: View {
         defer { busy = false }
         var prefs: VaultData.JSON = ["key": key]
         let parts = proxy.split(separator: "|").map(String.init)
-        if parts.count == 2 { prefs["proxy"] = ["vault": parts[0], "id": parts[1]] }
+        if parts.count == 2 {
+            if parts[0] == "jump" { prefs["jump"] = parts[1] } else { prefs["proxy"] = ["vault": parts[0], "id": parts[1]] }
+        }
         let u = user.trimmingCharacters(in: .whitespaces)
         if !u.isEmpty { prefs["user"] = u }
         switch auth {
@@ -152,7 +169,12 @@ struct GroupSettingsView: View {
                     groups = groups.map { g in
                         guard g["name"] as? String == name else { return g }
                         var g = g
-                        if chosen.isEmpty { g["proxyId"] = nil } else { g["proxyId"] = chosen }
+                        let way = chosen.split(separator: "|").map(String.init)
+                        g["proxyId"] = nil
+                        g["jumpHostId"] = nil
+                        if way.count == 2 {
+                            if way[0] == "jump" { g["jumpHostId"] = way[1] } else { g["proxyId"] = way[1] }
+                        }
                         return g
                     }
                     v["groups"] = groups

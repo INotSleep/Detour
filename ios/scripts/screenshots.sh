@@ -90,7 +90,7 @@ echo "app: $app"
 export SIMCTL_CHILD_DETOUR_SHOTS_KEY="$(cat "$key")"
 export SIMCTL_CHILD_DETOUR_SHOTS_USER="$user"
 # Every screen, in the app's order (android/scripts/screenshots.sh has the same names).
-all="setup lock hosts host-new host-edit host-cert host-route terminal keyskb editor files sessions
+all="setup lock hosts host-new host-edit host-cert host-route group-settings terminal keyskb editor files sessions
   keys key key-soon key-future key-expired key-addcert key-import key-new snippets snippet-new
   proxies proxy-add teams team team-hosts team-history team-record team-restore team-rollback
   sync sync-setup sync-connect settings settings-theme settings-keyboard"
