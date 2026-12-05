@@ -80,14 +80,14 @@ struct MainView: View {
 }
 
 extension View {
-    /// An inline title between a sheet's two buttons that gets smaller before it is cut short
-    /// (a long translation).
+    /// An inline title between a sheet's two buttons that takes two lines, and gets smaller,
+    /// before it is cut short (a long translation).
     func fittingTitle(_ title: String) -> some View {
         navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(title).font(.headline).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
                 }
             }
     }
