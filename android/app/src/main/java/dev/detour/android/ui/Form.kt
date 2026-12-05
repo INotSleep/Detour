@@ -141,8 +141,8 @@ fun ValueCell(title: String, value: String, last: Boolean = false, onClick: (() 
  * form): the one chosen has a check.
  */
 @Composable
-fun <T> PickCell(title: String, value: T, choices: List<Pair<T, String>>, last: Boolean = false, onPick: (T) -> Unit) {
-    var open by remember { androidx.compose.runtime.mutableStateOf(false) }
+fun <T> PickCell(title: String, value: T, choices: List<Pair<T, String>>, last: Boolean = false, openAtFirst: Boolean = false, onPick: (T) -> Unit) {
+    var open by remember { androidx.compose.runtime.mutableStateOf(openAtFirst) }
     Cell(last = last, onClick = { open = true }) {
         Text(title, color = colors.label, fontSize = 17.sp)
         Spacer(Modifier.width(12.dp).weight(1f))

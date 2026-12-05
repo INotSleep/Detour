@@ -133,7 +133,12 @@ struct SnippetsView: View {
             .sheet(item: $viewing) { s in SnippetViewer(snippet: s) }
             .sheet(item: $historyOf, onDismiss: { Task { await load() } }) { h in RecordHistoryView(vault: h.team, record: h.snippet.id, name: h.snippet.name) }
             .safeAreaInset(edge: .bottom) { undoBar }
-            .task { await load() }
+            .task {
+                await load()
+                #if DEBUG
+                if Shots.at("snippet-new") { adding = true }
+                #endif
+            }
             .refreshable { await load() }
         }
     }

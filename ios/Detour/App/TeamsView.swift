@@ -8,6 +8,8 @@ struct TeamsView: View {
     @State private var joining = false
     @State private var copies = 0
     @State private var folderTeam: PendingTeam?
+    /// A team opened by the screenshots.
+    @State private var shown: TeamEntry.TeamView?
 
     var body: some View {
         List {
@@ -70,7 +72,17 @@ struct TeamsView: View {
             await app.syncNow()
             await load()
         }
-        .task { await load() }
+        .task {
+            await load()
+            #if DEBUG
+            if Shots.at("team", "team-history", "team-rollback"), shown == nil {
+                shown = teams.compactMap(\.view).first { $0.name == Shots.teamName }
+            }
+            #endif
+        }
+        .navigationDestination(isPresented: Binding(get: { shown != nil }, set: { if !$0 { shown = nil } })) {
+            if let shown { TeamDetailView(team: shown, reload: load) }
+        }
         .onChange(of: app.teamsVersion) { Task { await load() } }
         // A team joined by itself (from another device's link, a drive signed in to) shows too.
         .onChange(of: app.vaults.map(\.id)) { Task { await load() } }
@@ -99,7 +111,7 @@ private struct TeamRow: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(team.name).font(.body.weight(.medium))
             if team.joined {
-                Text("\(team.members.count) members · \(team.data.hosts.count) hosts").font(.footnote).foregroundStyle(.secondary)
+                Text("\(team.people) members · \(team.data.hosts.count) hosts").font(.footnote).foregroundStyle(.secondary)
             } else {
                 Text("Waiting for an admin to add your Detour ID").font(.footnote).foregroundStyle(.orange)
             }
@@ -119,6 +131,8 @@ struct TeamDetailView: View {
     /// The repository's server key now, to replace the one kept.
     @State private var replaceKey: String?
     @State private var error: String?
+    /// The history, opened by the screenshots.
+    @State private var history = false
 
     private var t: TeamEntry.TeamView { current ?? team }
 
@@ -146,10 +160,11 @@ struct TeamDetailView: View {
                 Section { Text("Waiting for an admin to add your Detour ID").foregroundStyle(.orange) }
             }
             Section("Members") {
-                ForEach(t.members, id: \.id) { m in
+                // The recovery key last, named in this person's language.
+                ForEach(t.members.filter { !$0.isRecovery } + t.members.filter(\.isRecovery), id: \.id) { m in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(m.isYou ? String(localized: "\(m.name) (you)") : m.name)
+                            Text(m.isRecovery ? String(localized: "Recovery key") : m.isYou ? String(localized: "\(m.name) (you)") : m.name)
                             Text(m.fingerprint).font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -170,6 +185,10 @@ struct TeamDetailView: View {
             }
         }
         .navigationTitle(t.name)
+        .navigationDestination(isPresented: $history) { TeamHistoryView(vault: t.id) }
+        #if DEBUG
+        .task { if Shots.at("team-history", "team-rollback") { history = true } }
+        #endif
         .refreshable { await sync() }
         .confirmationDialog("Replace the server key?", isPresented: Binding(get: { replaceKey != nil }, set: { if !$0 { replaceKey = nil } }), titleVisibility: .visible, presenting: replaceKey) { fp in
             Button("Replace key", role: .destructive) { Task { await replaceServerKey(fp) } }

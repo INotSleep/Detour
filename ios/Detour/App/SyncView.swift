@@ -57,6 +57,12 @@ struct SyncView: View {
             checking = nil
         })
         .refreshable { await syncNow() }
+        #if DEBUG
+        .task {
+            if Shots.at("sync-setup") { setup = .create }
+            if Shots.at("sync-connect") { setup = .connect }
+        }
+        #endif
         .sheet(item: $setup) { m in SyncJoinView(mode: m) }
         .sheet(isPresented: $addingDevice) { AddDeviceSheet(sync: app.sync) }
         .sheet(isPresented: $showingKey) {

@@ -57,7 +57,7 @@ fun SnippetsScreen() {
     var mine by remember { mutableStateOf<List<Snippet>?>(null) }
     var teams by remember { mutableStateOf<List<SnippetGroup>>(emptyList()) }
     /** The editor: a snippet to change, or one with no id for a new one. */
-    var editing by remember { mutableStateOf<Snippet?>(null) }
+    var editing by remember { mutableStateOf(if (dev.detour.android.Shots.at("snippet-new")) Snippet("", "", "") else null) }
     /** A team's snippet, shown to read and copy. */
     var viewing by remember { mutableStateOf<Snippet?>(null) }
     /** A team's snippet whose versions are shown, with its team. */

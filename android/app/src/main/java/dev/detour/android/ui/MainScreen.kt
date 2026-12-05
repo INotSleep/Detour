@@ -114,9 +114,17 @@ fun MainScreen() {
     val slide = remember { Animatable(0f) }
     var dir by remember { mutableStateOf(1f) }
 
+    if (dev.detour.android.Shots.screen != null) LaunchedEffect(Unit) { dev.detour.android.Shots.drive() }
+
     LaunchedEffect(AppModel.tab) {
         val new = AppModel.tab
-        if (new == shown) return@LaunchedEffect
+        if (new == shown) {
+            // Already there: a change made before this first ran started the slide, and this
+            // run (for the same tab) cancelled it, so it ends here.
+            slide.snapTo(0f)
+            leaving = null
+            return@LaunchedEffect
+        }
         opened[new] = true
         dir = if (new.ordinal > shown.ordinal) 1f else -1f
         leaving = shown

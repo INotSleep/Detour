@@ -190,6 +190,15 @@ enum HistoryText {
             }
         }
         if coll == "tunnel", field == "viaHostId", let id = v as? String { return hosts[id] ?? "?" }
+        // A host's login by the words its editor uses, not the stored type.
+        if field == "auth", let o = v as? [String: Any] {
+            switch o["type"] as? String {
+            case "password": return String(localized: "Password")
+            case "key": return String(localized: "Key")
+            case "agent": return "ssh-agent"
+            default: break
+            }
+        }
         if coll == "key", field == "algorithm", let a = v as? String {
             switch a {
             case "ed25519": return "Ed25519"
@@ -350,7 +359,16 @@ struct TeamHistoryView: View {
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .task { await load() }
+        .task {
+            await load()
+            #if DEBUG
+            // Screenshots: what going back a few changes would do.
+            if Shots.at("team-rollback"), target == nil, let list = entries, !list.isEmpty {
+                let e = list[min(4, list.count - 1)]
+                target = RollbackTarget(to: ["kind": "at", "at": Int64(e.at)], title: String(localized: "Go back"))
+            }
+            #endif
+        }
         // Again when the team's entries change, here or on another device.
         .onChange(of: app.teamsVersion) { Task { await load() } }
         .sheet(item: $target) { t in RollbackPlanView(vault: vault, target: t) { await load() } }
@@ -427,7 +445,16 @@ struct RecordHistoryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .refreshable { await load() }
-            .task { await load() }
+            .task {
+                await load()
+                #if DEBUG
+                // Screenshots: restoring its first version.
+                if Shots.at("team-restore"), target == nil, let first = versions?.last, (versions?.count ?? 0) > 1 {
+                    try? await Task.sleep(for: .milliseconds(800))
+                    target = RollbackTarget(to: ["kind": "record", "record": record, "entry": first.id], title: String(localized: "Restore version"))
+                }
+                #endif
+            }
             .sheet(item: $target) { t in RollbackPlanView(vault: vault, target: t) { await load() } }
         }
     }

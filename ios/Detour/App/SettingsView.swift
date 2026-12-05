@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var error: String?
     @AppStorage("haptics") private var haptics = true
     @AppStorage("lockAfterMinutes") private var lockAfter = 1
+    /// A page opened by the screenshots: `theme`, `keyboard` or `sync`.
+    @State private var page: String?
 
     var body: some View {
         NavigationStack {
@@ -72,6 +74,23 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .navigationDestination(isPresented: Binding(get: { page != nil }, set: { if !$0 { page = nil } })) {
+                switch page ?? "" {
+                case "theme": ThemePicker(selection: $appearance.themeId, title: "App theme", system: String(localized: "As the system"))
+                case "keyboard": KeyboardEditor()
+                default: SyncView()
+                }
+            }
+            #if DEBUG
+            .task {
+                switch Shots.screen ?? "" {
+                case "settings-theme": page = "theme"
+                case "settings-keyboard": page = "keyboard"
+                case "sync", "sync-setup", "sync-connect": page = "sync"
+                default: break
+                }
+            }
+            #endif
             .alert("Master password", isPresented: $askPassword) {
                 SecureField("Master password", text: $password)
                 Button("Cancel", role: .cancel) { password = "" }

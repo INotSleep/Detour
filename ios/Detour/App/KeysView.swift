@@ -7,6 +7,8 @@ struct KeysView: View {
     @State private var making = false
     @State private var importing = false
     @State private var error: String?
+    /// A key opened by the screenshots.
+    @State private var shown: SshKey?
 
     var body: some View {
         List {
@@ -52,12 +54,27 @@ struct KeysView: View {
         }
         .sheet(isPresented: $making) { NewKeySheet(changed: { await load() }) }
         .sheet(isPresented: $importing) { ImportKeySheet(changed: { await load() }) }
-        .task { await load() }
+        .navigationDestination(item: $shown) { key in KeyDetail(key: key, users: vault?.users(of: key) ?? [], changed: { await load() }) }
+        .task {
+            await load()
+            await shot()
+        }
         .refreshable { await load() }
     }
 
     private func load() async {
         vault = try? await Core.shared.call("vault_get", as: VaultKeys.self)
+    }
+
+    /// Screenshots (debug builds): a key, or a sheet.
+    private func shot() async {
+        #if DEBUG
+        guard let screen = Shots.screen, shown == nil, !making, !importing else { return }
+        let names = ["key": "ci-deploy", "key-soon": "oncall", "key-future": "release", "key-expired": "contractor", "key-addcert": "deploy"]
+        if let name = names[screen] { shown = vault?.keys.first { $0.name == name } }
+        if screen == "key-import" { importing = true }
+        if screen == "key-new" { making = true }
+        #endif
     }
 }
 
@@ -74,58 +91,69 @@ private struct KeyDetail: View {
     @State private var error: String?
 
     var body: some View {
-        List {
-            Section {
-                Text(key.publicKey)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-                    .lineLimit(6)
-                Button {
-                    UIPasteboard.general.string = key.publicKey
-                    Haptics.success()
-                    copied += 1
-                } label: {
-                    Label(copied > 0 ? "Copied" : "Copy the public key", systemImage: copied > 0 ? "checkmark" : "doc.on.doc")
-                }
-                .sensoryFeedback(.success, trigger: copied)
-                ShareLink(item: key.publicKey + "\n") { Label("Share", systemImage: "square.and.arrow.up") }
-            } header: {
-                Text("Public key")
-            }
-            Section {
-                LabeledContent("Type", value: key.kind)
-                LabeledContent("Fingerprint") {
-                    Text(key.fingerprint).font(.caption.monospaced()).multilineTextAlignment(.trailing)
-                }
-                if !users.isEmpty {
-                    LabeledContent("Hosts", value: users.joined(separator: ", "))
-                }
-            }
-            Section {
-                if let cert = key.certificate {
-                    LabeledContent("Users", value: cert.users)
-                    LabeledContent("Validity") {
-                        Text(cert.validity).foregroundStyle(cert.warns ? .orange : .secondary)
+        ScrollViewReader { scroll in
+            List {
+                Section {
+                    Text(key.publicKey)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .lineLimit(6)
+                    Button {
+                        UIPasteboard.general.string = key.publicKey
+                        Haptics.success()
+                        copied += 1
+                    } label: {
+                        Label(copied > 0 ? "Copied" : "Copy the public key", systemImage: copied > 0 ? "checkmark" : "doc.on.doc")
                     }
-                    if cert.warns {
-                        LabeledContent("State") { Text(cert.stateText).foregroundStyle(.orange) }
-                    }
-                    LabeledContent("Key ID", value: cert.keyId)
-                    LabeledContent("CA") {
-                        Text(cert.caFingerprint).font(.caption.monospaced()).multilineTextAlignment(.trailing)
-                    }
-                    Button("Replace certificate") { addingCertificate = true }
-                    Button("Remove certificate", role: .destructive) { confirmRemoveCertificate = true }
-                } else {
-                    Button("Add certificate") { addingCertificate = true }
+                    .sensoryFeedback(.success, trigger: copied)
+                    ShareLink(item: key.publicKey + "\n") { Label("Share", systemImage: "square.and.arrow.up") }
+                } header: {
+                    Text("Public key")
                 }
-            } header: {
-                Text("Certificate")
+                Section {
+                    LabeledContent("Type", value: key.kind)
+                    LabeledContent("Fingerprint") {
+                        Text(key.fingerprint).font(.caption.monospaced()).multilineTextAlignment(.trailing)
+                    }
+                    if !users.isEmpty {
+                        LabeledContent("Hosts", value: users.joined(separator: ", "))
+                    }
+                }
+                Section {
+                    if let cert = key.certificate {
+                        LabeledContent("Users", value: cert.users).id("certificate")
+                        LabeledContent("Validity") {
+                            Text(cert.validity).foregroundStyle(cert.warns ? .orange : .secondary)
+                        }
+                        if cert.warns {
+                            LabeledContent("State") { Text(cert.stateText).foregroundStyle(.orange) }
+                        }
+                        LabeledContent("Key ID", value: cert.keyId)
+                        LabeledContent("CA") {
+                            Text(cert.caFingerprint).font(.caption.monospaced()).multilineTextAlignment(.trailing)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                        Button("Replace certificate") { addingCertificate = true }
+                        Button("Remove certificate", role: .destructive) { confirmRemoveCertificate = true }
+                    } else {
+                        Button("Add certificate") { addingCertificate = true }.id("certificate")
+                    }
+                } header: {
+                    Text("Certificate")
+                }
+                Section {
+                    Button("Delete the key", role: .destructive) { confirmDelete = true }
+                    if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+                }
             }
-            Section {
-                Button("Delete the key", role: .destructive) { confirmDelete = true }
-                if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            #if DEBUG
+            // Screenshots: the certificate in view, or the sheet adding one.
+            .task {
+                guard Shots.screen?.hasPrefix("key") == true else { return }
+                try? await Task.sleep(for: .milliseconds(700))
+                if Shots.at("key-addcert") { addingCertificate = true } else { withAnimation { scroll.scrollTo("certificate", anchor: .top) } }
             }
+            #endif
         }
         .navigationTitle(key.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -206,6 +234,10 @@ private struct NewKeySheet: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .onSubmit { Task { await make() } }
+                            #if DEBUG
+                            // Screenshots: a name as typed.
+                            .task { if Shots.at("key-new") { name = "macbook-air" } }
+                            #endif
                     } footer: {
                         Text("Ed25519")
                     }
@@ -352,6 +384,10 @@ private struct CertificateSheet: View {
             Form {
                 Section {
                     TextEditor(text: $text)
+                        #if DEBUG
+                        // Screenshots: a certificate as pasted.
+                        .task { if Shots.at("key-addcert") { text = Shots.pastedCertificate } }
+                        #endif
                         .font(.caption.monospaced())
                         .frame(minHeight: 120)
                         .textInputAutocapitalization(.never)

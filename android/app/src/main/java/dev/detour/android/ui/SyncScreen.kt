@@ -84,7 +84,15 @@ import java.util.Date
  */
 @Composable
 fun SyncPage(back: String, onBack: () -> Unit) {
-    var setup by remember { mutableStateOf<SyncJoinMode?>(null) }
+    var setup by remember {
+        mutableStateOf(
+            when (dev.detour.android.Shots.screen) {
+                "sync-setup" -> SyncJoinMode.Create
+                "sync-connect" -> SyncJoinMode.Connect
+                else -> null
+            }
+        )
+    }
     var addingDevice by remember { mutableStateOf(false) }
     var showingKey by remember { mutableStateOf(false) }
     var newLogin by remember { mutableStateOf(false) }

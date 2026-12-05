@@ -41,6 +41,7 @@ class MainActivity : FragmentActivity() {
         if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         Biometry.init(applicationContext)
         AppAppearance.load(applicationContext)
+        Shots.begin(applicationContext, intent)
         AppModel.start()
         if (savedInstanceState == null) opened(intent)
         setContent {

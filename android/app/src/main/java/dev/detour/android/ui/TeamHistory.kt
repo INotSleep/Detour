@@ -194,6 +194,14 @@ object HistoryText {
             }
         }
         if (coll == "tunnel" && field == "viaHostId" && v is String) return hosts[v] ?: "?"
+        // A host's login by the words its editor uses, not the stored type.
+        if (field == "auth" && v is Map<*, *>) {
+            when (v["type"]) {
+                "password" -> return t("Password")
+                "key" -> return t("Key")
+                "agent" -> return "ssh-agent"
+            }
+        }
         if (coll == "key" && field == "algorithm" && v is String) {
             return when (v) {
                 "ed25519" -> "Ed25519"
@@ -302,6 +310,11 @@ fun TeamHistoryPage(vault: String, back: String, close: () -> Unit) {
 
     // Again when the team's entries change, here or on another device.
     LaunchedEffect(vault, AppModel.teamsVersion) { load() }
+    // Screenshots (debug builds): what going back a few changes would do.
+    if (dev.detour.android.Shots.at("team-rollback")) LaunchedEffect(entries != null) {
+        val list = entries ?: return@LaunchedEffect
+        list.getOrNull(minOf(4, list.lastIndex))?.let { e -> target = RollbackTarget(mapOf("kind" to "at", "at" to e.at.toLong()), t("Go back")) }
+    }
 
     PushedPage(t("History"), back, close, refresh = { load() }) {
         val list = entries
@@ -392,7 +405,8 @@ fun RecordHistorySheet(vault: String, record: String, name: String, close: () ->
                                 Text(t("Current"), color = colors.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                             else -> {
-                                var menu by remember { mutableStateOf(false) }
+                                // Screenshots (debug builds): the version before the current one, with its menu open.
+                                var menu by remember { mutableStateOf(dev.detour.android.Shots.at("team-record") && i == current + 1) }
                                 Box {
                                     Cell(last = i == list.lastIndex, onClick = { menu = true }, content = text)
                                     DropdownMenu(menu, { menu = false }) {

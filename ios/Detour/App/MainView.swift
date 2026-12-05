@@ -79,6 +79,20 @@ struct MainView: View {
     }
 }
 
+extension View {
+    /// An inline title between a sheet's two buttons that gets smaller before it is cut short
+    /// (a long translation; the bar has room for one line only).
+    func fittingTitle(_ title: String) -> some View {
+        navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+                }
+            }
+    }
+}
+
 extension MainTab {
     var title: String {
         switch self {

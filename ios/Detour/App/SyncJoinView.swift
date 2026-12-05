@@ -39,8 +39,7 @@ struct SyncJoinView: View {
                     form
                 }
             }
-            .navigationTitle(recovery ? String(localized: "Recovery key") : mode == .create ? String(localized: "Turn on sync") : String(localized: "Connect to your vault"))
-            .navigationBarTitleDisplayMode(.inline)
+            .fittingTitle(recovery ? String(localized: "Recovery key") : mode == .create ? String(localized: "Turn on sync") : String(localized: "Connect to your vault"))
         }
         .interactiveDismissDisabled(recovery)
     }

@@ -147,6 +147,7 @@ object AppModel {
             }
         }
         scope.launch {
+            Shots.prepare()
             try {
                 val st = Core.call("vault_status").obj()
                 phase = when {

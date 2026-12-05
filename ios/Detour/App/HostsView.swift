@@ -463,7 +463,22 @@ struct HostsView: View {
             try? await Task.sleep(for: .milliseconds(250))
         }
         guard let local else { return }
+        func named(_ label: String, team: Bool = false) -> Host? {
+            app.vaults.first { $0.team == team && (!team || $0.name == Shots.teamName) }?.hosts.first { $0.label == label }
+        }
         switch screen {
+        case "host-new": editing = EditTarget(id: "")
+        case "host-edit": editing = named("web-1").map { EditTarget(id: $0.id) }
+        case "host-cert": editing = named("db-primary").map { EditTarget(id: $0.id) }
+        case "host-route": editing = named("web-2").map { EditTarget(id: $0.id) }
+        case "team-hosts", "team-record", "team-restore":
+            for _ in 0..<40 where Shots.team(app) == nil { try? await Task.sleep(for: .milliseconds(250)) }
+            guard let team = Shots.team(app) else { return }
+            app.showVault(team.id)
+            if screen != "team-hosts" {
+                try? await Task.sleep(for: .seconds(1))
+                historyOf = named("api-1", team: true)
+            }
         case "terminal":
             app.open(local)
             for _ in 0..<60 {
@@ -476,10 +491,11 @@ struct HostsView: View {
             try? await Task.sleep(for: .seconds(2))
             app.terminals.first?.toggleKeyboard(shown: true)
         case "files": app.openFiles(local)
-        case "snippets": app.tab = .snippets
-        case "keys": app.tab = .keys
-        case "proxies": app.tab = .proxies
-        case "settings": app.tab = .settings
+        case "snippets", "snippet-new": app.tab = .snippets
+        case "keys", "key", "key-soon", "key-future", "key-expired", "key-addcert", "key-import", "key-new": app.tab = .keys
+        case "proxies", "proxy-add": app.tab = .proxies
+        case "teams", "team", "team-history", "team-rollback": app.tab = .teams
+        case "settings", "settings-theme", "settings-keyboard", "sync", "sync-setup", "sync-connect": app.tab = .settings
         case "keyskb", "editor":
             app.open(local)
             for _ in 0..<60 {
@@ -487,7 +503,7 @@ struct HostsView: View {
                 try? await Task.sleep(for: .milliseconds(250))
             }
             try? await Task.sleep(for: .seconds(1))
-            app.terminals.first?.run("ls -la")
+            app.terminals.first?.run("clear\nls -la app logs")
             app.terminals.first?.showKeysKeyboard(true)
             if screen == "editor" {
                 try? await Task.sleep(for: .seconds(1))

@@ -34,7 +34,7 @@ fun SessionsScreen() {
     var picking by remember { mutableStateOf<NewKind?>(null) }
     var menu by remember { mutableStateOf(false) }
     var tunnel by remember { mutableStateOf<dev.detour.android.Tunnel?>(null) }
-    var newTunnel by remember { mutableStateOf(false) }
+    var newTunnel by remember { mutableStateOf(dev.detour.android.Shots.at("tunnel-new")) }
     /** A team's tunnel whose versions are shown. */
     var historyOf by remember { mutableStateOf<dev.detour.android.Tunnel?>(null) }
     androidx.compose.runtime.LaunchedEffect(AppModel.sections) { dev.detour.android.Tunnels.load() }
