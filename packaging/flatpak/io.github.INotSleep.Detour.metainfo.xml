@@ -84,6 +84,17 @@
   </keywords>
 
   <releases>
+    <release version="0.7.0" date="2026-12-06">
+      <description>
+        <ul>
+          <li>Logging in with OpenSSH user certificates</li>
+          <li>A group's hosts can go through a jump host</li>
+          <li>Team history for keys, snippets and tunnels</li>
+          <li>Personal sync asks before many deletions and before joining another identity's vault</li>
+          <li>Security fixes</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-02">
       <description>
         <ul>
