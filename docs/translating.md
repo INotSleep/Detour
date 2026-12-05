@@ -1,6 +1,6 @@
 # Translating Detour
 
-Detour speaks English, Deutsch, Español, Português (Brasil), Русский, Українська and 简体中文. A language is a set of files of its own in three places; English is the reference, and the build checks that a translation has every text English has.
+A language is a set of files of its own in three places: the desktop app, the command line, and the phone apps (Android reads the iPhone app's files). The languages Detour has are the folders in `src/i18n/`. English is the reference. For the desktop app and the command line, the build checks that a translation has every text English has; the phone apps' files aren't checked, so compare them with another language's by hand.
 
 ## Adding a language
 
@@ -12,7 +12,7 @@ Pick its code: the language (`fr`, `ja`), with the region only when it matters (
 2. In each area file, change the top to `import type en from "../en/<area>";` and `const <code>: typeof en = { ... }`, then translate the values. Keys, nesting and the arguments of texts that are functions stay as they are.
 3. Counts use `plural(n, { ... })` from `src/i18n/plural.ts`. If your language isn't there, add a function to it that asks for the forms of your language's CLDR plural rules (`one`, `few`, `many`, `other`...; see the [CLDR plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html)), and import it as `plural`.
 4. In `index.ts`, set `meta`: the language's own name and its locale for dates and numbers (`{ name: "Français", locale: "fr-FR" }`).
-5. Run `npx tsc --noEmit -p .`: it names every text your folder is missing.
+5. Run `npm run build`: it names every text your folder is missing.
 
 The app finds the folder by itself: the language appears in **Settings → Language**, and **System** picks it for people whose system language it is.
 
@@ -22,10 +22,12 @@ The app finds the folder by itself: the language appears in **Settings → Langu
 2. In `mod.rs`, add `mod <code>;` and an entry in `LANGS` with the locale prefix (`("fr", &fr::LANG)`).
 3. `cargo test -p detour-cli` checks that the tables have every key.
 
-### iOS: `ios/Detour/Resources/<code>.lproj/`
+### iPhone, iPad and Android: `ios/Detour/Resources/<code>.lproj/`
 
-1. Copy `ru.lproj/Localizable.strings` and `InfoPlist.strings`, and translate the right-hand side (the English text is the key on the left).
+1. Copy `ru.lproj/Localizable.strings` and `InfoPlist.strings`, and translate the right-hand side (the English text is the key on the left). Apple's codes name the folder: `pt-BR`, `zh-Hans`.
 2. Add the code to `CFBundleLocalizations` in `ios/project.yml`.
+3. The Android app copies these folders when it is built and reads them as they are; its own texts are at the end of each file, under `/* Android */`, and are translated the same way.
+4. Add the language to `android/app/src/main/res/xml/locales_config.xml`, so Android offers it in the app's language setting.
 
 ## Style
 
