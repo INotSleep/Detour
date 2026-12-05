@@ -176,7 +176,8 @@ object HistoryText {
         "password" -> t("Password")
         "command" -> t("Command")
         "target" -> t("Target")
-        "viaHostId" -> t("Via host")
+        "viaHostId", "jumpHostId" -> t("Via host")
+        "proxyId", "proxy" -> t("Proxy")
         "kind", "algorithm" -> t("Type")
         "passphrase" -> t("Passphrase")
         "fingerprint" -> t("Fingerprint")
@@ -194,6 +195,9 @@ object HistoryText {
             }
         }
         if (coll == "tunnel" && field == "viaHostId" && v is String) return hosts[v] ?: "?"
+        // A group's or a host's jump host by its name.
+        if (field == "jumpHostId" && v is String) return hosts[v] ?: "?"
+        if (field == "proxy" && v is Map<*, *> && v["type"] == "jump") return (v["hostId"] as? String)?.let { hosts[it] } ?: "?"
         // A host's login by the words its editor uses, not the stored type.
         if (field == "auth" && v is Map<*, *>) {
             when (v["type"]) {

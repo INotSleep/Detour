@@ -170,7 +170,8 @@ enum HistoryText {
         case "password": String(localized: "Password")
         case "command": String(localized: "Command")
         case "target": String(localized: "Target")
-        case "viaHostId": String(localized: "Via host")
+        case "viaHostId", "jumpHostId": String(localized: "Via host")
+        case "proxyId", "proxy": String(localized: "Proxy")
         case "kind", "algorithm": String(localized: "Type")
         case "passphrase": String(localized: "Passphrase")
         case "fingerprint": String(localized: "Fingerprint")
@@ -190,6 +191,9 @@ enum HistoryText {
             }
         }
         if coll == "tunnel", field == "viaHostId", let id = v as? String { return hosts[id] ?? "?" }
+        // A group's or a host's jump host by its name.
+        if field == "jumpHostId", let id = v as? String { return hosts[id] ?? "?" }
+        if field == "proxy", let o = v as? [String: Any], o["type"] as? String == "jump" { return (o["hostId"] as? String).flatMap { hosts[$0] } ?? "?" }
         // A host's login by the words its editor uses, not the stored type.
         if field == "auth", let o = v as? [String: Any] {
             switch o["type"] as? String {

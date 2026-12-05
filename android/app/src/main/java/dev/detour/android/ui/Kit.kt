@@ -231,14 +231,14 @@ fun CellIcon(icon: ImageVector, tint: Color = colors.accent) {
     Spacer(Modifier.width(14.dp))
 }
 
-/** A cell's title and a line under it. */
+/** A cell's title and a line under it (or a few, for a detail that must be read whole). */
 @Composable
-fun RowScope.CellText(title: String, detail: String? = null, mono: Boolean = false) {
+fun RowScope.CellText(title: String, detail: String? = null, mono: Boolean = false, detailLines: Int = 1) {
     Column(Modifier.weight(1f)) {
         Text(title, color = colors.label, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (detail != null) {
             Text(
-                detail, color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                detail, color = colors.secondary, fontSize = 13.sp, maxLines = detailLines, overflow = TextOverflow.Ellipsis,
                 fontFamily = if (mono) androidx.compose.ui.text.font.FontFamily.Monospace else null,
             )
         }

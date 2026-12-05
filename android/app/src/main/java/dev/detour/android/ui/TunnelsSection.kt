@@ -88,7 +88,7 @@ private fun TunnelRow(tunnel: Tunnel, last: Boolean, edit: (Tunnel?) -> Unit, hi
                 CellIcon(Icons.Outlined.SwapHoriz, if (on) colors.green else colors.accent)
                 val detail = error ?: status?.error?.let { TerminalSession.describe(it) }
                     ?: if (on) t("Connections: %@", status.connections) else route(tunnel)
-                CellText(tunnel.name, detail, mono = error == null && status?.error == null && !on)
+                CellText(tunnel.name, detail, mono = error == null && status?.error == null && !on, detailLines = 2)
                 if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = colors.accent, strokeWidth = 2.dp)
                 else IosSwitch(on, { want -> if (want) start() else scope.launch { Tunnels.stop(tunnel) } })
             }
@@ -134,8 +134,8 @@ private fun route(t: Tunnel): String {
     val via = AppModel.sections.flatMap { it.hosts }.firstOrNull { it.id == t.viaHostId && it.vaultId == t.vaultId }?.label ?: "?"
     return when (t.kind) {
         "remote" -> "$via:${t.bindPort} → ${t.target ?: ""}"
-        "dynamic" -> "SOCKS5 127.0.0.1:${t.bindPort} · $via"
-        else -> "127.0.0.1:${t.bindPort} → ${t.target ?: ""} · $via"
+        "dynamic" -> "SOCKS5 ${t.bindPort} · $via"
+        else -> "${t.bindPort} → ${t.target ?: ""} · $via"
     }
 }
 

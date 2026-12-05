@@ -15,7 +15,18 @@ function recordName(ws: Workspace, coll: Coll, id: string) {
 export function show(v: unknown): string {
   const empty = tr().teams.conflicts.empty;
   if (Array.isArray(v)) return v.join(", ") || empty;
-  if (v && typeof v === "object") return "type" in v ? String((v as { type: string }).type) : JSON.stringify(v);
+  if (v && typeof v === "object" && "type" in v) {
+    const o = v as { type: string; address?: string; port?: number };
+    const t = tr();
+    // A login, or a way to the host.
+    if (o.type === "key") return t.common.key;
+    if (o.type === "password") return t.common.password;
+    if (o.type === "agent") return "ssh-agent";
+    if (o.type === "jump") return t.teams.conflicts.field.viaHostId;
+    if ((o.type === "socks5" || o.type === "http") && o.address) return `${o.type === "socks5" ? "SOCKS5" : "HTTP"} ${o.address}:${o.port}`;
+    return o.type;
+  }
+  if (v && typeof v === "object") return JSON.stringify(v);
   if (v === null || v === undefined || v === "") return empty;
   return String(v);
 }

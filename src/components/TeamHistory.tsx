@@ -63,6 +63,16 @@ function useFieldValue(vault: Vault) {
     if (coll === "tunnel" && field === "kind" && typeof v === "string" && v in t.tunnels.kinds) return t.tunnels.kinds[v as Tunnel["kind"]];
     if (coll === "tunnel" && field === "viaHostId" && typeof v === "string") return ws.hosts.find((h) => h.vaultId === vault.id && h.id === v)?.label ?? "?";
     if (coll === "key" && field === "algorithm" && typeof v === "string") return algorithmLabel({ algorithm: v as SshKey["algorithm"], bits: typeof fields?.bits === "number" ? fields.bits : undefined });
+    const hostName = (id: unknown) => ws.hosts.find((h) => h.vaultId === vault.id && h.id === id)?.label ?? "?";
+    // A host's login by the key's name; its way by the proxy's or the jump host's name.
+    if (field === "auth" && v && typeof v === "object" && (v as { type?: string }).type === "key") {
+      const keyId = (v as { keyId?: string }).keyId;
+      const name = ws.keys.find((k) => k.id === keyId)?.name;
+      return name ? `${t.common.key} ${name}` : t.common.key;
+    }
+    if (field === "proxyId" && typeof v === "string") return ws.proxies.find((p) => p.vaultId === vault.id && p.id === v)?.name ?? "?";
+    if (field === "jumpHostId" && typeof v === "string") return hostName(v);
+    if (field === "proxy" && v && typeof v === "object" && (v as { type?: string }).type === "jump") return hostName((v as { hostId?: string }).hostId);
     return show(v);
   };
 }
