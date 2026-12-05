@@ -13,6 +13,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use age::secrecy::{ExposeSecret, SecretString};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Key as AeadKey, Nonce};
+use rand::RngExt;
+use sha2::{Digest, Sha256};
 
 use crate::identity::{Identity, PublicIdentity};
 use crate::model::*;
@@ -29,6 +35,34 @@ pub const PERSONAL: &str = "personal";
 
 const IDENTITY_FILE: &str = "identity.age";
 const PERSONAL_FILE: &str = "vaults/personal.age";
+/// The identity once more, sealed with a key from a secret the system keeps (Windows Hello).
+const QUICK_FILE: &str = "quick-unlock.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct QuickFile {
+    credential: String,
+    challenge: String,
+    /// Nonce (12 bytes) and ChaCha20-Poly1305 ciphertext of the identity, base64.
+    sealed: String,
+}
+
+/// What a client asks the system for to get the quick unlock secret.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickUnlock {
+    /// The name of the system's key (a Windows Hello key credential).
+    pub credential: String,
+    /// What that key signs, base64: the signature is the secret.
+    pub challenge: String,
+}
+
+/// The key that seals the identity, from the system's secret.
+fn quick_key(secret: &[u8]) -> AeadKey {
+    let mut h = Sha256::new();
+    h.update(b"detour quick unlock v1\0");
+    h.update(secret);
+    h.finalize()
+}
 
 struct Unlocked {
     identity: age::x25519::Identity,
@@ -193,7 +227,19 @@ impl Store {
         let plain = age::decrypt(&scrypt, &sealed).map_err(|_| Error::WrongMasterPassword)?;
         let text = String::from_utf8(plain).map_err(|_| Error::WrongMasterPassword)?;
         let identity = age::x25519::Identity::from_str(text.trim()).map_err(|e| Error::Internal { message: e.to_string() })?;
+        self.unlock_with(identity)
+    }
 
+    /// Unlocks with the secret the system gave for quick unlock, as the master password would.
+    pub fn unlock_quick(&mut self, secret: &[u8]) -> Result<()> {
+        if !self.is_initialized() {
+            return Err(Error::NotInitialized);
+        }
+        let identity = self.quick_identity(secret)?;
+        self.unlock_with(identity)
+    }
+
+    fn unlock_with(&mut self, identity: age::x25519::Identity) -> Result<()> {
         let vault_path = self.dir.join(PERSONAL_FILE);
         let vault = if vault_path.exists() {
             let plain = age::decrypt(&identity, &std::fs::read(vault_path)?).map_err(|e| Error::Internal { message: format!("personal vault: {e}") })?;
@@ -241,6 +287,54 @@ impl Store {
             age::x25519::Identity::from_str(String::from_utf8_lossy(&plain).trim()).map_err(|e| Error::Internal { message: e.to_string() })?
         };
         self.write_identity(&identity, new)
+    }
+
+    /// What a client needs to get the quick unlock secret from the system; `None` when it is off.
+    pub fn quick_unlock(&self) -> Option<QuickUnlock> {
+        self.quick_file().map(|f| QuickUnlock { credential: f.credential, challenge: f.challenge })
+    }
+
+    /// Turns quick unlock on: from now on `secret` opens the vault as the master password does.
+    /// `credential` names the system's key and `challenge` is what it signs to give `secret`.
+    pub fn quick_unlock_enable(&self, credential: &str, challenge: &str, secret: &[u8]) -> Result<()> {
+        let identity = &self.unlocked()?.identity;
+        let nonce: [u8; 12] = rand::rng().random();
+        let ct = ChaCha20Poly1305::new(&quick_key(secret))
+            .encrypt(Nonce::from_slice(&nonce), Payload { msg: identity.to_string().expose_secret().as_bytes(), aad: credential.as_bytes() })
+            .map_err(|_| Error::Internal { message: "quick unlock: encrypt".into() })?;
+        let file = QuickFile { credential: credential.to_owned(), challenge: challenge.to_owned(), sealed: B64.encode([nonce.as_slice(), &ct].concat()) };
+        write_atomic(&self.dir.join(QUICK_FILE), &serde_json::to_vec(&file)?)
+    }
+
+    /// Turns quick unlock off. The vault must be open: a locked one only takes the master password or quick unlock.
+    pub fn quick_unlock_disable(&self) -> Result<()> {
+        self.unlocked()?;
+        match std::fs::remove_file(self.dir.join(QUICK_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Does this quick unlock secret open the vault? (A client proves it is the person without unlocking again.)
+    pub fn check_quick(&self, secret: &[u8]) -> Result<()> {
+        self.quick_identity(secret).map(|_| ())
+    }
+
+    fn quick_file(&self) -> Option<QuickFile> {
+        serde_json::from_slice(&std::fs::read(self.dir.join(QUICK_FILE)).ok()?).ok()
+    }
+
+    fn quick_identity(&self, secret: &[u8]) -> Result<age::x25519::Identity> {
+        let file = self.quick_file().ok_or(Error::QuickUnlockFailed)?;
+        let raw = B64.decode(&file.sealed).map_err(|_| Error::QuickUnlockFailed)?;
+        if raw.len() < 12 {
+            return Err(Error::QuickUnlockFailed);
+        }
+        let plain = ChaCha20Poly1305::new(&quick_key(secret))
+            .decrypt(Nonce::from_slice(&raw[..12]), Payload { msg: &raw[12..], aad: file.credential.as_bytes() })
+            .map_err(|_| Error::QuickUnlockFailed)?;
+        let text = String::from_utf8(plain).map_err(|_| Error::QuickUnlockFailed)?;
+        age::x25519::Identity::from_str(text.trim()).map_err(|_| Error::QuickUnlockFailed)
     }
 
     fn write_identity(&self, identity: &age::x25519::Identity, master_password: &str) -> Result<()> {
@@ -1756,6 +1850,37 @@ mod tests {
         s.lock();
         assert!(s.unlock("old").is_err());
         s.unlock("new").unwrap();
+    }
+
+    #[test]
+    fn quick_unlock_opens_the_vault_as_the_master_password_does() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("master").unwrap();
+        s.put(update(vec![host("h1", Auth::Agent)], vec![])).unwrap();
+        assert!(s.quick_unlock().is_none());
+        s.quick_unlock_enable("Detour abc", "Y2hhbGxlbmdl", b"signature").unwrap();
+        let info = s.quick_unlock().unwrap();
+        assert_eq!((info.credential.as_str(), info.challenge.as_str()), ("Detour abc", "Y2hhbGxlbmdl"));
+        assert!(!String::from_utf8_lossy(&std::fs::read(dir.join(QUICK_FILE)).unwrap()).contains("AGE-SECRET-KEY"));
+
+        // A new process (the core started again) and a changed master password: it still opens.
+        s.change_master_password("master", "new").unwrap();
+        let mut s2 = Store::open(&dir);
+        assert!(matches!(s2.unlock_quick(b"other"), Err(Error::QuickUnlockFailed)));
+        assert!(!s2.is_unlocked());
+        s2.unlock_quick(b"signature").unwrap();
+        assert_eq!(s2.view().unwrap().hosts.len(), 1);
+        s2.check_quick(b"signature").unwrap();
+
+        s2.lock();
+        assert!(matches!(s2.quick_unlock_disable(), Err(Error::Locked)));
+        s2.unlock("new").unwrap();
+        s2.quick_unlock_disable().unwrap();
+        s2.lock();
+        assert!(s2.quick_unlock().is_none());
+        assert!(matches!(s2.unlock_quick(b"signature"), Err(Error::QuickUnlockFailed)));
+        assert!(matches!(s2.quick_unlock_enable("x", "y", b"z"), Err(Error::Locked)));
     }
 }
 

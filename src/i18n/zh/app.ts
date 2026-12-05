@@ -79,6 +79,7 @@ const zh: typeof en = {
     noRecovery: "主密码忘记后无法找回。",
     create: "创建保险库",
     unlock: "解锁",
+    hello: "Windows Hello",
   },
 };
 

@@ -49,6 +49,7 @@ const de: typeof en = {
     alreadyInitialized: "Tresor existiert bereits",
     notInitialized: "Tresor existiert noch nicht",
     wrongMasterPassword: "Falsches Master-Passwort",
+    quickUnlockFailed: "Windows Hello öffnet den Tresor nicht mehr: Master-Passwort verwenden",
     notFound: (what: string) => `Nicht gefunden: ${what}`,
     passphraseRequired: "Der Schlüssel ist mit einer Passphrase geschützt",
     wrongPassphrase: "Falsche Passphrase",

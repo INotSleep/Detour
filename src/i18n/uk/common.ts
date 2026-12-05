@@ -49,6 +49,7 @@ const uk: typeof en = {
     alreadyInitialized: "Сховище вже створено",
     notInitialized: "Сховище ще не створено",
     wrongMasterPassword: "Неправильний майстер-пароль",
+    quickUnlockFailed: "Windows Hello більше не відкриває сховище: увійдіть з майстер-паролем",
     notFound: (what: string) => `Не знайдено: ${what}`,
     passphraseRequired: "Ключ захищено паролем",
     wrongPassphrase: "Неправильний пароль ключа",

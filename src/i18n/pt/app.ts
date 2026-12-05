@@ -79,6 +79,7 @@ const pt: typeof en = {
     noRecovery: "Uma senha mestra esquecida não pode ser recuperada.",
     create: "Criar cofre",
     unlock: "Desbloquear",
+    hello: "Windows Hello",
   },
 };
 

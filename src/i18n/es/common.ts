@@ -49,6 +49,7 @@ const es: typeof en = {
     alreadyInitialized: "La bóveda ya existe",
     notInitialized: "La bóveda aún no existe",
     wrongMasterPassword: "Contraseña maestra incorrecta",
+    quickUnlockFailed: "Windows Hello ya no abre la bóveda: usa la contraseña maestra",
     notFound: (what: string) => `No encontrado: ${what}`,
     passphraseRequired: "La clave está protegida con una frase de contraseña",
     wrongPassphrase: "Frase de contraseña incorrecta",

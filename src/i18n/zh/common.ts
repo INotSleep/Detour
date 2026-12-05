@@ -49,6 +49,7 @@ const zh: typeof en = {
     alreadyInitialized: "保险库已存在",
     notInitialized: "保险库尚未创建",
     wrongMasterPassword: "主密码错误",
+    quickUnlockFailed: "Windows Hello 已无法打开保险库：请使用主密码",
     notFound: (what: string) => `未找到：${what}`,
     passphraseRequired: "该密钥受密码短语保护",
     wrongPassphrase: "密钥密码短语错误",

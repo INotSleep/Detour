@@ -28,7 +28,7 @@ export interface CoreInfo {
 
 /** Errors from detour-core, see `detour_core::Error`. */
 export type CoreError =
-  | { kind: "locked" | "alreadyInitialized" | "notInitialized" | "wrongMasterPassword" | "passphraseRequired" | "wrongPassphrase" | "agentUnavailable" }
+  | { kind: "locked" | "alreadyInitialized" | "notInitialized" | "wrongMasterPassword" | "quickUnlockFailed" | "passphraseRequired" | "wrongPassphrase" | "agentUnavailable" }
   | { kind: "notFound"; what: string }
   | { kind: "invalidKey"; reason: string }
   | { kind: "needSecret"; secret: SecretKind; prompt: string }
@@ -73,6 +73,7 @@ export function errorText(e: unknown): string {
     case "alreadyInitialized": return t.alreadyInitialized;
     case "notInitialized": return t.notInitialized;
     case "wrongMasterPassword": return t.wrongMasterPassword;
+    case "quickUnlockFailed": return t.quickUnlockFailed;
     case "notFound": return t.notFound(e.what);
     case "invalidKey": return keyReason(e.reason);
     case "passphraseRequired": return t.passphraseRequired;
@@ -520,6 +521,9 @@ export interface OpenedSession {
 /* ---------- demo backend (browser, team vaults) ---------- */
 
 const demoUnlocked = () => !/[?&](setup|locked)\b/.test(location.search);
+/** `?hello` in the address: the demo has Windows Hello, turned on. */
+const demoHello = /[?&]hello\b/.test(location.search);
+let demoQuickUnlock = demoHello;
 
 function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], privateKey: string, passphrase: string | null, remember: boolean): SshKey {
   const m = fakeKeyMaterial(algorithm === "rsa" ? "rsa" : "ed25519", name);
@@ -543,7 +547,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "local_modified", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_show", "cli_status", "cli_install", "window_failure", "core_restart"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "local_modified", "quick_unlock_available", "quick_unlock", "quick_unlock_enable", "quick_unlock_disable", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_show", "cli_status", "cli_install", "window_failure", "core_restart"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -797,10 +801,10 @@ export const api = {
 
   /* vault */
 
-  /** `trusted`: the core lets this window use the vault; when it doesn't, the master password does. */
-  async vaultStatus(): Promise<{ initialized: boolean; unlocked: boolean; trusted?: boolean }> {
+  /** `trusted`: the core lets this window use the vault; when it doesn't, the master password does. `quickUnlock`: Windows Hello opens this vault too. */
+  async vaultStatus(): Promise<{ initialized: boolean; unlocked: boolean; trusted?: boolean; quickUnlock: boolean }> {
     if (real) return invoke("vault_status");
-    return { initialized: !/[?&]setup\b/.test(location.search), unlocked: demoUnlocked(), trusted: true };
+    return { initialized: !/[?&]setup\b/.test(location.search), unlocked: demoUnlocked(), trusted: true, quickUnlock: demoQuickUnlock };
   },
 
   async vaultCreate(masterPassword: string): Promise<VaultView | null> {
@@ -812,6 +816,26 @@ export const api = {
     if (real) return invoke("vault_unlock", { masterPassword });
     if (masterPassword === "wrong") throw { kind: "wrongMasterPassword" } satisfies CoreError;
     return null;
+  },
+
+  /** Can Windows Hello be used on this computer? */
+  async quickUnlockAvailable(): Promise<boolean> {
+    return real ? invoke("quick_unlock_available") : demoHello;
+  },
+
+  /** Unlocks with Windows Hello, as with the master password. */
+  async vaultUnlockQuick(): Promise<VaultView | null> {
+    if (real) return invoke("quick_unlock");
+    await demoDelay(800);
+    return null;
+  },
+
+  /** Turns Windows Hello on (it asks for the face, finger or PIN to make its key) or off. */
+  async quickUnlockSet(on: boolean, masterPassword = ""): Promise<void> {
+    if (real) return on ? invoke("quick_unlock_enable", { masterPassword }) : invoke("quick_unlock_disable");
+    if (on && masterPassword === "wrong") throw { kind: "wrongMasterPassword" } satisfies CoreError;
+    await demoDelay(on ? 800 : 0);
+    demoQuickUnlock = on;
   },
 
   async vaultGet(): Promise<VaultView> {
