@@ -11,7 +11,7 @@ encrypted end to end and signed on every change.
 
 [![CI](https://github.com/INotSleep/Detour/actions/workflows/ci.yml/badge.svg)](https://github.com/INotSleep/Detour/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-6e9bff)](LICENSE)
-![macOS | Windows | Linux | iOS](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-3ecf8e)
+![macOS | Windows | Linux | iOS | Android](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-3ecf8e)
 [![INotSleep/Detour MCP server](https://glama.ai/mcp/servers/INotSleep/Detour/badges/score.svg)](https://glama.ai/mcp/servers/INotSleep/Detour)
 
 [**Download**](https://github.com/INotSleep/Detour/releases/latest) · [Website](https://detourssh.com) · [App Store](https://apps.apple.com/app/id6836001774) · [Android beta](#android-beta) · [Docs](https://inotsleep.com/projects/detour/wiki) · [Discussions](https://github.com/INotSleep/Detour/discussions) · [Security design](docs/teams.md) · [Build from source](#build-from-source)
@@ -26,10 +26,10 @@ encrypted end to end and signed on every change.
 - **SFTP.** Files and whole folders with progress and cancel, permissions, a terminal in the current folder. A failed transfer never leaves a half-written file.
 - **Tunnels.** Local (`-L`), remote (`-R`) and SOCKS (`-D`) forwarding.
 - **Proxies.** Chains of jump hosts (`-J`), and saved proxies hosts go through: SOCKS5, HTTP, WireGuard (only for Detour, no system VPN) and VLESS over TCP or XHTTP with TLS, REALITY and Vision. From a `vless://` link or a `.conf` file.
-- **Import.** `~/.ssh/config` with `Include`, patterns and `ProxyJump`, keys and `known_hosts`.
+- **Import.** `~/.ssh/config` with `Include`, patterns and `ProxyJump`, keys and `known_hosts`, and hosts from PuTTY, KiTTY, MobaXterm, SecureCRT, and the CSV export of Termius, Royal TS and Remote Desktop Manager.
 - **All your devices.** Your vault syncs between them. A new device joins with a one-time code.
-- **iPhone and iPad.** [Detour SSH](https://apps.apple.com/app/id6836001774) on the App Store: the terminal with a key bar of your own, files over SFTP, keys, snippets, Face ID, sync and teams.
-- **Teams.** Access per host, key and snippet, per person.
+- **iPhone, iPad and Android.** [Detour SSH](https://apps.apple.com/app/id6836001774) on the App Store, and in [beta](#android-beta) on Google Play: the terminal with a key bar of your own, files over SFTP, keys, snippets, unlocking with Face ID or a fingerprint, sync and teams.
+- **Teams.** Access per host, key and snippet, per person. Every change is in the history: who made it, from which device, and a way back.
 - **Command line.** `detour` does everything the app does, in a terminal and on servers without a desktop. [More](https://inotsleep.com/projects/detour/wiki/command-line/cli)
 - **AI agents.** Claude Code, Codex, Cursor and others work on your servers over MCP, only where and for as long as you allow, without ever seeing a password or key. [More](https://inotsleep.com/projects/detour/wiki/command-line/agents)
 
@@ -69,6 +69,8 @@ The full design, including what cryptography can't protect against: [docs/teams.
 
 Installers for macOS, Windows and Linux are on the [Releases](https://github.com/INotSleep/Detour/releases/latest) page. Detour updates itself from there. They put the `detour` command line on your `PATH` too; for servers without a desktop, the release has it alone (`detour-cli-<version>-<system>`).
 
+On macOS, Homebrew works too: `brew install --cask inotsleep/tap/detour`.
+
 For iPhone and iPad, get [Detour SSH](https://apps.apple.com/app/id6836001774) from the App Store.
 
 The interface is in English, Ukrainian, German, Spanish, Brazilian Portuguese, Simplified Chinese and Russian.
@@ -87,7 +89,7 @@ Detour sends nothing to anyone except the servers, repositories and folders you 
 
 ## Build from source
 
-Requirements: Node 20+, Rust (stable), and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
+Requirements: Node 20.19+ or 22.12+, Rust (stable), and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
 
 ```bash
 npm install
@@ -112,21 +114,11 @@ CI builds the macOS and Linux installers and the command line archives for every
 
 </details>
 
-### Layout
-
-```
-crates/detour-core/   SSH, SFTP, vaults, team sync, crypto. No UI dependencies.
-crates/detour-ipc/    the protocol between the core and its clients
-crates/detour-daemon/ the core as a process: sessions, tunnels, sync, AI agents
-crates/detour-cli/    the `detour` command line and MCP server
-src-tauri/            Tauri 2 shell: the window, the tray, a proxy to the core
-src/                  React + TypeScript UI, xterm.js terminal
-  lib/api.ts          the only boundary between the UI and the core
-```
+How the code is laid out, and the rules it follows: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Contributing
 
-Issues and pull requests are welcome. Contributions are published under the project's license. `cargo test --workspace` and `npx tsc --noEmit` must pass.
+Issues, translations and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how a change gets in and what it has to follow. AI coding agents have their instructions in [AGENTS.md](AGENTS.md).
 
 ## License
 

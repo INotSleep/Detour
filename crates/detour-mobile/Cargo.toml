@@ -1,6 +1,6 @@
 [package]
 name = "detour-mobile"
-description = "Detour's core inside a phone app (iOS), for Swift through UniFFI."
+description = "Detour's core inside the phone apps, for Swift (iOS) and Kotlin (Android) through UniFFI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
