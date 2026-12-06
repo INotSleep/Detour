@@ -307,14 +307,17 @@ jobs:
       - name: Disk space
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
 
-      # bubblewrap (the build's sandbox) needs user namespaces, which Ubuntu gives only to
-      # programs AppArmor names.
+      # Flathub's own flatpak-builder (Ubuntu's is older and installs CMake libraries where the
+      # next module doesn't look). bubblewrap, the build's sandbox, needs user namespaces, which
+      # Ubuntu gives only to programs AppArmor names.
       - name: flatpak-builder
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
+          sudo apt-get install -y flatpak dbus-daemon
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+          flatpak run --command=flatpak-builder org.flatpak.Builder --version
 
       # The tray's library, from Flathub's shared modules at a known commit.
       - name: Shared modules
@@ -327,7 +330,7 @@ jobs:
       - name: Build
         working-directory: packaging/flatpak
         run: |
-          flatpak-builder --user --force-clean --disable-rofiles-fuse --install-deps-from=flathub --repo=repo build io.github.INotSleep.Detour.yml
+          dbus-run-session -- flatpak run --filesystem=home org.flatpak.Builder --user --force-clean --disable-rofiles-fuse --install-deps-from=flathub --repo=repo build io.github.INotSleep.Detour.yml
           version=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' ../../src-tauri/tauri.conf.json | head -1)
           name=Detour_${version}_x86_64.flatpak
           flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "$name" io.github.INotSleep.Detour
