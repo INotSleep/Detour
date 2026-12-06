@@ -25,11 +25,12 @@ encrypted end to end and signed on every change.
 - **Terminal.** Tabs, split panes, search, themes. Output that comes without colours gets them: the prompt, paths, addresses, sizes and status words. Copy and paste like your system terminal, or like Termius.
 - **SFTP.** Files and whole folders with progress and cancel, permissions, a terminal in the current folder. A failed transfer never leaves a half-written file.
 - **Tunnels.** Local (`-L`), remote (`-R`) and SOCKS (`-D`) forwarding.
-- **Proxies.** Chains of jump hosts (`-J`), and saved proxies hosts go through: SOCKS5, HTTP, WireGuard (only for Detour, no system VPN) and VLESS over TCP or XHTTP with TLS, REALITY and Vision. From a `vless://` link or a `.conf` file.
+- **Keys and certificates.** Ed25519 and RSA keys with passphrases, ssh-agent and agent forwarding, and OpenSSH user certificates: Detour logs in with a key's certificate and warns before it expires or when it doesn't let in the host's user.
+- **Proxies.** Chains of jump hosts (`-J`), a jump host or proxy for a whole group of hosts, and saved proxies hosts go through: SOCKS5, HTTP, WireGuard (only for Detour, no system VPN) and VLESS over TCP or XHTTP with TLS, REALITY and Vision. From a `vless://` link or a `.conf` file.
 - **Import.** `~/.ssh/config` with `Include`, patterns and `ProxyJump`, keys and `known_hosts`, and hosts from PuTTY, KiTTY, MobaXterm, SecureCRT, and the CSV export of Termius, Royal TS and Remote Desktop Manager.
 - **All your devices.** Your vault syncs between them. A new device joins with a one-time code.
 - **iPhone, iPad and Android.** [Detour SSH](https://apps.apple.com/app/id6836001774) on the App Store, and in [beta](#android-beta) on Google Play: the terminal with a key bar of your own, files over SFTP, keys, snippets, unlocking with Face ID or a fingerprint, sync and teams.
-- **Teams.** Access per host, key and snippet, per person. Every change is in the history: who made it, from which device, and a way back.
+- **Teams.** Access per host, key and snippet, per person. Every change is in the history: who made it, from which device, every version of a host, key, snippet or tunnel, and a way back.
 - **Command line.** `detour` does everything the app does, in a terminal and on servers without a desktop. [More](https://inotsleep.com/projects/detour/wiki/command-line/cli)
 - **AI agents.** Claude Code, Codex, Cursor and others work on your servers over MCP, only where and for as long as you allow, without ever seeing a password or key. [More](https://inotsleep.com/projects/detour/wiki/command-line/agents)
 
@@ -53,6 +54,7 @@ Detour treats the storage, the network and every other member's computer as host
 | a Detour ID is swapped on its way to an admin | the fingerprints you compare don't match. |
 | someone publishes a fake update | the app refuses it: updates must carry the project's signature. |
 | an AI agent goes further than asked | it reaches only the hosts and rights you allowed, for the time you chose, never sees a password or key, can't accept a new server key unless you allow it, and its files on your computer stay in a folder of its own. |
+| the storage of your synced vault loses changes, or another device deletes many records at once | sync stops instead of taking that over, and the deletions wait until you confirm them here. |
 | a host is pointed at another server | its saved password stays behind until you type it again, and the new server's key shows as changed until you accept it. |
 
 **Built on** [age](https://age-encryption.org) (X25519, scrypt), ChaCha20-Poly1305, Ed25519 signatures and per-device hash chains, [russh](https://github.com/Eugeny/russh) and [rustls](https://github.com/rustls/rustls). No accounts, no telemetry.
@@ -70,6 +72,8 @@ The full design, including what cryptography can't protect against: [docs/teams.
 Installers for macOS, Windows and Linux are on the [Releases](https://github.com/INotSleep/Detour/releases/latest) page. Detour updates itself from there. They put the `detour` command line on your `PATH` too; for servers without a desktop, the release has it alone (`detour-cli-<version>-<system>`).
 
 On macOS, Homebrew works too: `brew install --cask inotsleep/tap/detour`.
+
+On Linux there's also a Flatpak in the release: `flatpak install --user Detour_<version>_x86_64.flatpak`. It doesn't update itself: install the next release's file the same way.
 
 For iPhone and iPad, get [Detour SSH](https://apps.apple.com/app/id6836001774) from the App Store.
 
