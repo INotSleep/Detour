@@ -120,6 +120,7 @@ const en = {
   downloading: "Downloading",
   downloadingShare: (percent: number) => `Downloading ${percent}%`,
   install: (version: string) => `Install ${version}`,
+  download: (version: string) => `Download ${version}`,
   check: "Check",
   checkAtStart: "Check at startup",
   master: {

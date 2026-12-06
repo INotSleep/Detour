@@ -1,5 +1,5 @@
-# Tests on every push and pull request that touches code. Installers for macOS and Linux,
-# and the command line alone for servers, on a tag `v*` (signed, into a draft release) or when
+# Tests on every push and pull request that touches code. Installers for macOS and Linux, the
+# Flatpak, and the command line alone for servers, on a tag `v*` (signed, into a draft release) or when
 # run by hand (unsigned, as workflow artifacts only): macOS minutes are expensive on private
 # repositories. Windows installers are signed with a code signing certificate that lives in
 # SimplySign, so they are built and added to the release on the maintainer's computer:
@@ -72,6 +72,11 @@ jobs:
 
       - name: Rust tests
         run: cargo test --workspace --locked
+
+      # The Flatpak builds offline from these sources: a tag would fail an hour in otherwise.
+      - name: Flatpak sources match the lockfiles
+        if: runner.os == 'Linux'
+        run: python3 packaging/flatpak/flathub.py check
 
   bundle:
     name: Installers (${{ matrix.os }})
@@ -283,3 +288,71 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "$GITHUB_REF_NAME" "$ARCHIVE" "$ARCHIVE.sha256" --clobber -R "$GITHUB_REPOSITORY"
+
+  # The Flatpak (Linux x86_64) as one file to download and open: built offline from the crates
+  # and npm packages in packaging/flatpak, as Flathub would. It is not on Flathub, and the app
+  # in its sandbox can't replace itself, so it offers this file of a newer release instead.
+  flatpak:
+    name: Flatpak
+    needs: test
+    if: ${{ !cancelled() && needs.test.result != 'failure' && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The SDK and a release build of every crate need more room than the runner has free.
+      - name: Disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+      # bubblewrap (the build's sandbox) needs user namespaces, which Ubuntu gives only to
+      # programs AppArmor names.
+      - name: flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      # The tray's library, from Flathub's shared modules at a known commit.
+      - name: Shared modules
+        working-directory: packaging/flatpak
+        run: |
+          git init -q shared-modules
+          git -C shared-modules fetch -q --depth 1 https://github.com/flathub/shared-modules.git 34add58f536223b780a3c9f077980cdaa51fc81f
+          git -C shared-modules checkout -q FETCH_HEAD
+
+      - name: Build
+        working-directory: packaging/flatpak
+        run: |
+          flatpak-builder --user --force-clean --disable-rofiles-fuse --install-deps-from=flathub --repo=repo build io.github.INotSleep.Detour.yml
+          version=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' ../../src-tauri/tauri.conf.json | head -1)
+          name=Detour_${version}_x86_64.flatpak
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "$name" io.github.INotSleep.Detour
+          sha256sum "$name" > "$name.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: detour-flatpak
+          path: packaging/flatpak/Detour_*.flatpak*
+          if-no-files-found: error
+
+  # Into the draft release the installers' job made (the build above may finish first).
+  flatpak-release:
+    name: Flatpak into the release
+    needs: [bundle, flatpak]
+    if: ${{ !cancelled() && needs.bundle.result == 'success' && needs.flatpak.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: detour-flatpak
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" Detour_*.flatpak Detour_*.flatpak.sha256 --clobber -R "$GITHUB_REPOSITORY"

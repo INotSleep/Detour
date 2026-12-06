@@ -1,11 +1,15 @@
 // Updates from the project's GitHub releases (Tauri's updater: signed, checked against the key built into the app).
+// The Flatpak can't replace itself: it finds the new release's bundle, which the person downloads and opens.
 import { tr } from "../i18n";
+import { api, errorText } from "./api";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
 export interface UpdateInfo {
   version: string;
   notes?: string;
+  /** Flatpak: the new bundle (or its release's page), to open in the browser instead of installing. */
+  url?: string;
 }
 
 /** The update found by the last check, to install. */
@@ -26,6 +30,13 @@ export function updateErrorText(e: unknown): string {
 
 /** The newest release if it is newer than this app; null if this is the newest. */
 export async function checkForUpdate(): Promise<UpdateInfo | null> {
+  if (api.flatpak) {
+    try {
+      return await api.newerRelease();
+    } catch (e) {
+      throw new Error(errorText(e));
+    }
+  }
   found = await check();
   return found ? { version: found.version, notes: found.body } : null;
 }

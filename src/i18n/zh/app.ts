@@ -44,6 +44,7 @@ const zh: typeof en = {
   joinTeam: "加入团队",
   updateAvailable: (version: string) => `新版本 ${version} 可用`,
   update: "更新",
+  download: "下载",
   tray: {
     open: "打开 Detour",
     lock: "锁定",

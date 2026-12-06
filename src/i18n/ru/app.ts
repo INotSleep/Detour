@@ -44,6 +44,7 @@ const ru: typeof en = {
   joinTeam: "Подключить команду",
   updateAvailable: (version: string) => `Доступна версия ${version}`,
   update: "Обновить",
+  download: "Скачать",
   tray: {
     open: "Открыть Detour",
     lock: "Заблокировать",
