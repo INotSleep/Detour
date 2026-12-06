@@ -900,3 +900,21 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod tests {
+    /// The UI sends a command to the window only if it is in api.ts's WINDOW_COMMANDS, and every
+    /// other one to the core, which doesn't know the window's commands.
+    #[test]
+    fn the_ui_knows_every_window_command() {
+        let lib = include_str!("lib.rs");
+        let list = lib.split("generate_handler![").nth(1).and_then(|s| s.split(']').next()).expect("generate_handler!");
+        let api = include_str!("../../src/lib/api.ts");
+        let known = api.split("const WINDOW_COMMANDS = new Set([").nth(1).and_then(|s| s.split(']').next()).expect("WINDOW_COMMANDS in api.ts");
+        for command in list.split(',').map(|c| c.trim().rsplit("::").next().unwrap_or_default()).filter(|c| !c.is_empty()) {
+            if command != "core_call" && command != "core_stream" {
+                assert!(known.contains(&format!("\"{command}\"")), "{command} is not in WINDOW_COMMANDS (src/lib/api.ts)");
+            }
+        }
+    }
+}
