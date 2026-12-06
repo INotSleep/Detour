@@ -308,8 +308,6 @@ export default function App() {
   const installUpdate = useCallback(async () => {
     const st = updateStateRef.current;
     if (st.kind !== "available") return;
-    // The Flatpak: the browser downloads the new bundle, which the system's software center installs.
-    if (st.info.url) return void api.openInBrowser(st.info.url).catch((e) => toaster.push({ text: errorText(e), tone: "error" }));
     setUpdateState({ kind: "installing", info: st.info, share: null });
     try {
       // The app restarts into the new version when this finishes.
@@ -317,7 +315,7 @@ export default function App() {
     } catch (e) {
       setUpdateState({ kind: "error", text: updateErrorText(e) });
     }
-  }, [toaster.push]);
+  }, []);
   const updateStateRef = useRef(updateState);
   updateStateRef.current = updateState;
 
@@ -327,7 +325,7 @@ export default function App() {
     try {
       const info = await checkForUpdate();
       setUpdateState(info ? { kind: "available", info } : { kind: "latest" });
-      if (info && quiet) toaster.push({ text: tr().app.updateAvailable(info.version), duration: 15000, action: { label: info.url ? tr().app.download : tr().app.update, run: () => void installUpdate() } });
+      if (info && quiet) toaster.push({ text: tr().app.updateAvailable(info.version), duration: 15000, action: { label: tr().app.update, run: () => void installUpdate() } });
     } catch (e) {
       // A check at start that fails says nothing; one asked for says why.
       setUpdateState(quiet ? { kind: "idle" } : { kind: "error", text: updateErrorText(e) });
@@ -336,7 +334,7 @@ export default function App() {
 
   // Look for a new version a little after start.
   useEffect(() => {
-    if (!api.real || phase !== "ready" || !settings.autoUpdate) return;
+    if (!api.real || api.flatpak || phase !== "ready" || !settings.autoUpdate) return;
     const timer = setTimeout(() => void checkUpdate(true), 8000);
     return () => clearTimeout(timer);
     // Once per unlock.

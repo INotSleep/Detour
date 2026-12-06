@@ -44,7 +44,6 @@ const uk: typeof en = {
   joinTeam: "Приєднатися до команди",
   updateAvailable: (version: string) => `Доступна версія ${version}`,
   update: "Оновити",
-  download: "Завантажити",
   tray: {
     open: "Відкрити Detour",
     lock: "Заблокувати",

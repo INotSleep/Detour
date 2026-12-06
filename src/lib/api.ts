@@ -579,7 +579,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "newer_release", "cli_status", "cli_install", "window_failure", "core_restart"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -724,7 +724,7 @@ async function demoTransfer(transfer: string, total: number, onProgress: OnProgr
 /* ---------- api ---------- */
 
 const real = isTauri();
-/** Installed as a Flatpak (the window says so before the page loads): it can't replace itself, and the sandbox can't start other programs. */
+/** Installed as a Flatpak (the window says so before the page loads): it has no updater, and the sandbox can't start other programs. */
 const flatpak = real && (window as { __DETOUR_FLATPAK__?: boolean }).__DETOUR_FLATPAK__ === true;
 
 /* Demo agents: an access given ahead, and the AI clients of a typical computer. */
@@ -750,7 +750,7 @@ const demoClients: McpClient[] = [
 export const api = {
   /** True inside the Tauri window. */
   real,
-  /** In the Flatpak sandbox: a new version is downloaded, not installed by the app; no other programs to open files in. */
+  /** In the Flatpak sandbox: no built-in updates, no other programs to open files in. */
   flatpak,
 
   /** Does this vault live in detour-core (as opposed to demo data)? */
@@ -1126,11 +1126,6 @@ export const api = {
   async openWebLink(url: string): Promise<void> {
     if (real) return invoke("open_web_link", { url });
     window.open(url, "_blank", "noopener");
-  },
-
-  /** In the Flatpak sandbox: a release newer than this app and the address of its bundle; null if this is the newest. */
-  newerRelease(): Promise<{ version: string; url: string } | null> {
-    return invoke("newer_release");
   },
 
   /** Native folder picker; null if cancelled or not in the app window. */

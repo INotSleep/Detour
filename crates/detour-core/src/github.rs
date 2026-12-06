@@ -167,8 +167,8 @@ async fn post_form<T: serde::de::DeserializeOwned + Send + 'static>(url: String,
     .await
 }
 
-/// Detour's latest release as GitHub describes it, asked without a login.
-fn latest() -> Result<serde_json::Value> {
+/// The version of Detour's latest release (`0.6.1`), asked of GitHub without a login.
+pub fn latest_release() -> Result<String> {
     let mut resp = AGENT
         .get("https://api.github.com/repos/INotSleep/Detour/releases/latest")
         .header("Accept", "application/vnd.github+json")
@@ -177,36 +177,7 @@ fn latest() -> Result<serde_json::Value> {
         .map_err(net_error)?;
     let body = resp.body_mut().read_to_string().map_err(net_error)?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| git(&format!("github answered {}", resp.status().as_u16())))?;
-    if v["tag_name"].is_string() { Ok(v) } else { Err(git(&format!("github answered {}", resp.status().as_u16()))) }
-}
-
-/// The version of Detour's latest release (`0.6.1`), asked of GitHub without a login.
-pub fn latest_release() -> Result<String> {
-    Ok(release_version(&latest()?))
-}
-
-fn release_version(v: &serde_json::Value) -> String {
-    v["tag_name"].as_str().unwrap_or_default().trim_start_matches('v').to_string()
-}
-
-/// Where Detour's releases are; a link GitHub gives that leads elsewhere is not followed.
-const RELEASES: &str = "https://github.com/INotSleep/Detour/releases/";
-
-/// Detour's latest release: its version and the address of its file whose name ends with
-/// `suffix` (`_x86_64.flatpak`), or of the release's page when it has no such file.
-pub fn latest_release_file(suffix: &str) -> Result<(String, String)> {
-    let v = latest()?;
-    Ok((release_version(&v), release_file(&v, suffix)))
-}
-
-fn release_file(v: &serde_json::Value, suffix: &str) -> String {
-    let ours = |u: &str| u.starts_with(RELEASES) && !u.chars().any(|c| c.is_whitespace() || c.is_control());
-    let file = v["assets"].as_array().into_iter().flatten().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(suffix)));
-    [file.and_then(|a| a["browser_download_url"].as_str()), v["html_url"].as_str()]
-        .into_iter()
-        .flatten()
-        .find(|u| ours(u))
-        .map_or_else(|| format!("{RELEASES}latest"), str::to_string)
+    v["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| git(&format!("github answered {}", resp.status().as_u16())))
 }
 
 /// Whether version `a` (`0.6.10`) is newer than `b` (`0.6.9`).
@@ -335,25 +306,6 @@ mod tests {
 
     fn reply(json: &str) -> TokenReply {
         serde_json::from_str(json).unwrap()
-    }
-
-    #[test]
-    fn a_release_file_is_its_download_else_the_release_page() {
-        let v: serde_json::Value = serde_json::from_str(
-            r#"{"tag_name":"v0.8.0","html_url":"https://github.com/INotSleep/Detour/releases/tag/v0.8.0","assets":[
-                {"name":"Detour_0.8.0_amd64.deb","browser_download_url":"https://github.com/INotSleep/Detour/releases/download/v0.8.0/Detour_0.8.0_amd64.deb"},
-                {"name":"Detour_0.8.0_x86_64.flatpak","browser_download_url":"https://github.com/INotSleep/Detour/releases/download/v0.8.0/Detour_0.8.0_x86_64.flatpak"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(release_version(&v), "0.8.0");
-        assert_eq!(release_file(&v, "_x86_64.flatpak"), "https://github.com/INotSleep/Detour/releases/download/v0.8.0/Detour_0.8.0_x86_64.flatpak");
-        assert_eq!(release_file(&v, "_aarch64.flatpak"), "https://github.com/INotSleep/Detour/releases/tag/v0.8.0");
-        // Links that lead away from the project's releases are not opened.
-        let elsewhere: serde_json::Value = serde_json::from_str(
-            r#"{"tag_name":"v0.8.0","html_url":"https://example.com/x","assets":[{"name":"a_x86_64.flatpak","browser_download_url":"https://example.com/a_x86_64.flatpak"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(release_file(&elsewhere, "_x86_64.flatpak"), "https://github.com/INotSleep/Detour/releases/latest");
     }
 
     #[test]

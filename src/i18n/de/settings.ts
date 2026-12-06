@@ -121,7 +121,6 @@ const de: typeof en = {
   downloading: "Wird geladen",
   downloadingShare: (percent: number) => `Wird geladen ${percent}%`,
   install: (version: string) => `${version} installieren`,
-  download: (version: string) => `${version} herunterladen`,
   check: "Prüfen",
   checkAtStart: "Beim Start prüfen",
   master: {

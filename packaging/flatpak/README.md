@@ -38,8 +38,7 @@ python3 packaging/flatpak/flathub.py sources
 
 The app knows it from `FLATPAK_ID` and then:
 
-- can't replace itself: instead of the updater it asks GitHub for the latest release and offers its
-  `.flatpak` to download (Settings, Updates; a toast after start);
+- has no built-in updater: the next release's `.flatpak` is installed over it;
 - opens files with the system's chooser (portal): no list of editors, no "Edit in";
 - adds itself to AI clients (their configs are in the home folder) as
   `flatpak run --command=detour io.github.INotSleep.Detour mcp`;

@@ -243,7 +243,7 @@ export function SettingsView() {
             <Button size="sm" onClick={() => void api.logTail(0).then((l) => api.openLocal(l.dir)).catch((e) => toast({ text: errorText(e), tone: "error" }))}>{t.openLog}</Button>
           </div>
         )}
-        {api.real && (
+        {api.real && !api.flatpak && (
           <>
             <div className="setting">
               <span>{t.updates}</span>
@@ -253,7 +253,7 @@ export function SettingsView() {
                 {update.kind === "installing" && <span className="muted small">{update.share === null ? t.downloading : t.downloadingShare(Math.round(update.share * 100))}</span>}
                 {update.kind === "available" || update.kind === "installing" ? (
                   <Button size="sm" variant="primary" icon={Download} loading={update.kind === "installing"} onClick={() => void installUpdate()}>
-                    {update.info.url ? t.download(update.info.version) : t.install(update.info.version)}
+                    {t.install(update.info.version)}
                   </Button>
                 ) : (
                   <Button size="sm" icon={RefreshCw} loading={update.kind === "checking"} onClick={() => void checkUpdate()}>{t.check}</Button>

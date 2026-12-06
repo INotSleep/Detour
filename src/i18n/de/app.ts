@@ -44,7 +44,6 @@ const de: typeof en = {
   joinTeam: "Team beitreten",
   updateAvailable: (version: string) => `Version ${version} ist verfügbar`,
   update: "Aktualisieren",
-  download: "Herunterladen",
   tray: {
     open: "Detour öffnen",
     lock: "Sperren",

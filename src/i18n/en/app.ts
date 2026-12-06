@@ -43,7 +43,6 @@ const en = {
   joinTeam: "Join team",
   updateAvailable: (version: string) => `Version ${version} is available`,
   update: "Update",
-  download: "Download",
   tray: {
     open: "Open Detour",
     lock: "Lock",

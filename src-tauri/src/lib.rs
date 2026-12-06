@@ -266,27 +266,6 @@ fn open_web_link(url: String) -> Result<()> {
     tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| Error::Io { message: e.to_string() })
 }
 
-/* ---------- new versions in the Flatpak sandbox ---------- */
-
-/// A release newer than this app, and where to get it.
-#[derive(Serialize)]
-struct NewRelease {
-    version: String,
-    url: String,
-}
-
-/// In the Flatpak sandbox, which has no updater: a newer release than this app and its bundle
-/// for this computer (or the release's page), to download and open; None if this is the newest.
-#[tauri::command]
-async fn newer_release() -> Result<Option<NewRelease>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let (version, url) = detour_core::github::latest_release_file(&format!("_{}.flatpak", std::env::consts::ARCH))?;
-        Ok(detour_core::github::newer(&version, detour_core::VERSION).then_some(NewRelease { version, url }))
-    })
-    .await
-    .map_err(|e| Error::Internal { message: e.to_string() })?
-}
-
 /* ---------- opening files in other apps ---------- */
 
 /// Opens a file on this computer with the app the system uses for it.
@@ -825,7 +804,6 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             tray_set,
             window_attention,
             open_web_link,
-            newer_release,
             cli_status,
             cli_install,
             webview::window_failure,
@@ -850,7 +828,7 @@ pub fn run() {
         app = app.plugin(single.build());
     }
     // The updater reads its key and address from tauri.conf.json, which test builds don't have.
-    // The Flatpak can't replace itself: the window offers the new bundle instead (newer_release).
+    // The Flatpak has no updater: the next release's bundle is installed over it.
     if flatpak_id().is_none() {
         app = app.plugin(tauri_plugin_updater::Builder::new().build());
     }
@@ -870,7 +848,7 @@ pub fn run() {
             if std::env::var_os("DETOUR_DATA_DIR").is_some() {
                 window = window.data_directory(data_dir().join("webview"));
             }
-            // The UI leaves out what a sandbox can't do (install updates, other programs), see `api.flatpak`.
+            // The UI leaves out what a sandbox can't do (updates, other programs), see `api.flatpak`.
             if flatpak_id().is_some() {
                 window = window.initialization_script("window.__DETOUR_FLATPAK__ = true;");
             }

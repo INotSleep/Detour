@@ -73,7 +73,7 @@ Installers for macOS, Windows and Linux are on the [Releases](https://github.com
 
 On macOS, Homebrew works too: `brew install --cask inotsleep/tap/detour`.
 
-On Linux there's also a Flatpak in the release: `flatpak install --user Detour_<version>_x86_64.flatpak`. It can't update itself: when there's a new version it offers the file to download, which installs the same way.
+On Linux there's also a Flatpak in the release: `flatpak install --user Detour_<version>_x86_64.flatpak`. It doesn't update itself: install the next release's file the same way.
 
 For iPhone and iPad, get [Detour SSH](https://apps.apple.com/app/id6836001774) from the App Store.
 
