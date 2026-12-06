@@ -579,7 +579,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "newer_release", "cli_status", "cli_install", "window_failure", "core_restart"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
