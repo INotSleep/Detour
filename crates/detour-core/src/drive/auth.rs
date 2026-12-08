@@ -239,7 +239,11 @@ fn listen(p: Provider, w: Listen, first: Option<tokio::net::TcpListener>) {
         let got = match waited {
             Ok(Ok(code)) => {
                 let (client, verifier, redirect) = (w.client.clone(), w.verifier.clone(), w.redirect.clone());
-                blocking(move || exchange(p, &client, &code, &verifier, Some(&redirect))).await
+                until_reachable(SWAP_RETRY, || {
+                    let (client, code, verifier, redirect) = (client.clone(), code.clone(), verifier.clone(), redirect.clone());
+                    blocking(move || exchange(p, &client, &code, &verifier, Some(&redirect)))
+                })
+                .await
             }
             Ok(Err(e)) => Err(e),
             Err(_) => Err(Error::Drive { provider: p.id().into(), message: "the sign-in timed out".into() }),
@@ -270,6 +274,27 @@ async fn bind(p: Provider, port: u16) -> Result<tokio::net::TcpListener> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Err(Error::Drive { provider: p.id().into(), message: "can't listen for the sign-in".into() })
+}
+
+/// How long, and how often, a swap for tokens that found no network is tried again.
+const SWAP_RETRY: (Duration, Duration) = (Duration::from_secs(45), Duration::from_secs(1));
+
+/// Runs `attempt` again while it finds no network, for up to `retry.0`, every `retry.1`. On a
+/// phone the code arrives while the browser is still in front, and the system may keep an app
+/// behind it off the network (Android's background limits) until it comes back: the swap must
+/// not fail for that. The code is good for minutes, and a request that never got out didn't use it.
+async fn until_reachable<T, F, Fut>(retry: (Duration, Duration), mut attempt: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let until = tokio::time::Instant::now() + retry.0;
+    loop {
+        match attempt().await {
+            Err(Error::Unreachable { .. }) if tokio::time::Instant::now() + retry.1 < until => tokio::time::sleep(retry.1).await,
+            other => return other,
+        }
+    }
 }
 
 /// When a token given now runs out, by the drive's `expires_in` (seconds), kept to a sane range.
@@ -468,6 +493,34 @@ mod tests {
         assert!(expiry(Some(i64::MAX)) <= now_ms() + 365 * 24 * 3600 * 1000);
         assert!(expiry(Some(i64::MIN)) >= now);
         assert!(expiry(None) >= now + 3600 * 1000);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_swap_without_network_is_tried_again_until_it_gets_through() {
+        let unreachable = || Error::Unreachable { endpoint: "login.microsoftonline.com".into() };
+        let retry = (Duration::from_secs(90), Duration::from_secs(1));
+        // Off the network for a few seconds (the app behind the browser), then through.
+        let mut tries = 0;
+        let got = until_reachable(retry, || {
+            tries += 1;
+            let n = tries;
+            async move { if n < 4 { Err(unreachable()) } else { Ok(n) } }
+        })
+        .await;
+        assert_eq!(got.unwrap(), 4);
+        // Another failure is not tried again.
+        let mut tries = 0;
+        let got: Result<()> = until_reachable(retry, || {
+            tries += 1;
+            async { Err(Error::Drive { provider: "onedrive".into(), message: "invalid_grant".into() }) }
+        })
+        .await;
+        assert!(matches!(got, Err(Error::Drive { .. })) && tries == 1);
+        // No network at all: it gives up in time, with that error.
+        let start = tokio::time::Instant::now();
+        let got: Result<()> = until_reachable(retry, || async { Err(unreachable()) }).await;
+        assert!(matches!(got, Err(Error::Unreachable { .. })));
+        assert!(start.elapsed() <= retry.0);
     }
 
     #[tokio::test]
