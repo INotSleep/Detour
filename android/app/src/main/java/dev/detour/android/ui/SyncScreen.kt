@@ -302,6 +302,7 @@ fun syncErrorText(e: ErrorDetail): String = when (e.kind) {
     "syncDamaged" -> t("Paused: the storage lost or altered changes")
     "syncDeletes" -> t("Deleted on another device: %@", (e.count ?: 0).toString())
     "unreachable", "io" -> t("No connection")
+    "git" -> dev.detour.android.core.gitErrorText(e.message ?: "")
     else -> e.message ?: e.kind
 }
 
@@ -391,11 +392,11 @@ fun QrImage(text: String) {
 /** A new way into the sync repository: GitHub again, or a new token. */
 @Composable
 fun RepoLoginSheet(url: String, close: () -> Unit) {
-    val model = remember { StorageModel() }
+    val model = remember { StorageModel().also { it.url = url } }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val ready = if (model.login == StorageModel.Login.Github) model.github != null else model.token.isNotEmpty()
+    val ready = model.ready
 
     fun save() {
         busy = true

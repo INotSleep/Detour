@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files the app hands to another app (Settings, Share log). -->
+<paths>
+    <cache-path name="shared" path="shared/" />
+</paths>

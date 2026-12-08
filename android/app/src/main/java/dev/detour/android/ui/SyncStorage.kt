@@ -10,6 +10,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.detour.android.core.Core
 import dev.detour.android.core.Drives
+import dev.detour.android.core.GITHUB_INSTALL_URL
 import dev.detour.android.core.PersonalVault
 import dev.detour.android.core.SshKey
 import dev.detour.android.core.StorageModel
@@ -137,10 +140,23 @@ fun RepoLoginRows(model: StorageModel) {
         val signIn = model.signIn
         val error = model.signInError
         when {
-            github != null -> Cell(last = error == null) {
-                Icon(Icons.Filled.CheckCircle, null, tint = colors.green, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(12.dp))
-                Text(github, color = colors.green, fontSize = 17.sp)
+            github != null -> {
+                val repo = model.githubRepo
+                val access = model.access
+                LaunchedEffect(github, repo) { model.watchAccess() }
+                Cell(last = error == null && (repo == null || access == true)) {
+                    Icon(Icons.Filled.CheckCircle, null, tint = colors.green, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text(github, color = colors.green, fontSize = 17.sp)
+                }
+                if (repo != null && access == null) Cell(last = error == null) {
+                    Text(t("Checking access…"), color = colors.secondary, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                    CircularProgressIndicator(Modifier.size(16.dp), color = colors.secondary, strokeWidth = 2.dp)
+                }
+                if (repo != null && access == false) {
+                    Cell { Text(t("Detour Sync isn't installed on %@", repo), color = colors.red, fontSize = 15.sp) }
+                    ButtonCell(t("Install on GitHub"), icon = Icons.AutoMirrored.Outlined.OpenInNew, last = error == null) { Drives.open(context, GITHUB_INSTALL_URL) }
+                }
             }
             signIn != null -> {
                 Cell(onClick = { Clipboard.copy(signIn.code); copies++ }) {

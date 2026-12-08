@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.StarOutline
@@ -59,6 +60,8 @@ fun SettingsScreen() {
     var biometry by remember { mutableStateOf(Biometry.isSaved) }
     var askPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var sharingLog by remember { mutableStateOf(false) }
+    var logError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val active = AppModel.tab == MainTab.Settings
@@ -118,6 +121,14 @@ fun SettingsScreen() {
             }
             section(key = "version") {
                 ValueCell(t("Version"), version)
+                ButtonCell(t("Share log"), icon = Icons.AutoMirrored.Outlined.Article, busy = sharingLog) {
+                    sharingLog = true
+                    scope.launch {
+                        logError = runCatching { shareLog(context, version) }.exceptionOrNull()?.let { dev.detour.android.core.coreErrorText(it) }
+                        sharingLog = false
+                    }
+                }
+                logError?.let { ErrorCell(it, last = false) }
                 // A quiet way to help: no prompt, just these rows. Rating only where it can be done:
                 // installed from Google Play.
                 val fromPlay = remember { installedFromPlay(context) }
@@ -174,4 +185,23 @@ private fun open(context: android.content.Context, url: String) {
     runCatching {
         context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+}
+
+/**
+ * Hands the core's log to another app (mail, a messenger) as a file, with this app's version and
+ * the phone it runs on first: what a bug report needs, and never a secret (the log holds none).
+ */
+private suspend fun shareLog(context: android.content.Context, version: String) {
+    val log = Core.call("log_tail", mapOf("bytes" to 1024 * 1024)).let { (it as? Map<*, *>)?.get("text") as? String } ?: ""
+    val head = "Detour for Android $version, ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})\n\n"
+    val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        java.io.File(context.cacheDir, "shared").apply { mkdirs() }.resolve("detour-log.txt").apply { writeText(head + log) }
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        .putExtra(android.content.Intent.EXTRA_SUBJECT, t("Detour log"))
+        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
 }

@@ -432,3 +432,12 @@
 
 /* Android */
 "Folder not found" = "找不到文件夹";
+
+/* GitHub access and the log */
+"Checking access…" = "正在检查访问权限…";
+"Detour Sync isn't installed on %@" = "%@ 未安装 Detour Sync";
+"Install on GitHub" = "在 GitHub 上安装";
+"Detour Sync isn't installed on this repository" = "此仓库未安装 Detour Sync";
+"Sign in with GitHub again" = "重新使用 GitHub 登录";
+"Share log" = "分享日志";
+"Detour log" = "Detour 日志";

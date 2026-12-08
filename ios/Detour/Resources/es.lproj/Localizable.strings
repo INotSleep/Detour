@@ -432,3 +432,12 @@
 
 /* Android */
 "Folder not found" = "Carpeta no encontrada";
+
+/* GitHub access and the log */
+"Checking access…" = "Comprobando el acceso…";
+"Detour Sync isn't installed on %@" = "Detour Sync no está instalado en %@";
+"Install on GitHub" = "Instalar en GitHub";
+"Detour Sync isn't installed on this repository" = "Detour Sync no está instalado en este repositorio";
+"Sign in with GitHub again" = "Vuelve a iniciar sesión con GitHub";
+"Share log" = "Compartir registro";
+"Detour log" = "Registro de Detour";

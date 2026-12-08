@@ -51,6 +51,11 @@ final class Core: @unchecked Sendable {
         }
     }
 
+    /// A line for the log from this side of the app, what the core doesn't see. Never a secret.
+    func note(_ message: String, level: String = "info") {
+        Task.detached { _ = try? await self.call("log_write", ["level": level, "message": message]) }
+    }
+
     /// Calls the core and decodes its answer.
     func call<T: Decodable>(_ method: String, _ params: [String: Any?] = [:], as type: T.Type) async throws -> T {
         let value = try await call(method, params)

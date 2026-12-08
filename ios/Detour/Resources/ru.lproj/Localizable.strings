@@ -432,3 +432,12 @@
 
 /* Android */
 "Folder not found" = "Папка не найдена";
+
+/* GitHub access and the log */
+"Checking access…" = "Проверяю доступ…";
+"Detour Sync isn't installed on %@" = "Detour Sync не установлен на %@";
+"Install on GitHub" = "Установить на GitHub";
+"Detour Sync isn't installed on this repository" = "Detour Sync не установлен на этот репозиторий";
+"Sign in with GitHub again" = "Войдите через GitHub снова";
+"Share log" = "Отправить журнал";
+"Detour log" = "Журнал Detour";

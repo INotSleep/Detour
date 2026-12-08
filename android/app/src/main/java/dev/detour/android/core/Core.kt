@@ -1,5 +1,6 @@
 package dev.detour.android.core
 
+import kotlinx.coroutines.launch
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -89,6 +90,22 @@ object Core {
             throw CoreFailure.from(e.json)
         }
         return if (out.isBlank()) null else Json.parse(out)
+    }
+
+    private val notes = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+
+    /** A line for the log from this side of the app, what the core doesn't see. Never a secret. */
+    fun note(message: String, level: String = "info") {
+        notes.launch { runCatching { call("log_write", mapOf("level" to level, "message" to message)) } }
+    }
+
+    /** A crash of the app, into the core's log at once (the process is about to end). */
+    fun crashed(context: Context, e: Throwable) {
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss'Z'", java.util.Locale.ROOT).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date())
+        val body = "crash: ${e.stackTraceToString()}".trimEnd().replace("\n", "\n    ")
+        val log = File(dataDir ?: File(context.filesDir, "Detour").path, "logs/detour.log")
+        log.parentFile?.mkdirs()
+        log.appendText("$stamp error app[${android.os.Process.myPid()}] $body\n")
     }
 
     /** A stream id for a session's output. */

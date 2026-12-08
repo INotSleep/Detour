@@ -64,6 +64,9 @@ struct SettingsView: View {
                 }
                 Section {
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                    ShareLink(item: LogFile(), preview: SharePreview(String(localized: "Detour log"))) {
+                        Label("Share log", systemImage: "doc.text")
+                    }
                     // A quiet way to help: no prompt, just these two rows.
                     Link(destination: URL(string: "https://github.com/INotSleep/Detour")!) {
                         Label("Star on GitHub", systemImage: "star")
@@ -181,5 +184,25 @@ struct ThemePicker: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
         }
+    }
+}
+
+/// The core's log as a file to send (mail, a messenger), with this app's version and the device
+/// first: what a bug report needs, and never a secret (the log holds none). Made when shared.
+struct LogFile: Transferable {
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .plainText) { _ in SentTransferredFile(try await write()) }
+    }
+
+    static func write() async throws -> URL {
+        let tail = try await Core.shared.call("log_tail", ["bytes": 1024 * 1024]) as? [String: Any]
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        var machine = utsname()
+        uname(&machine)
+        let model = withUnsafeBytes(of: &machine.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let head = "Detour for iOS \(version), \(model), \(ProcessInfo.processInfo.operatingSystemVersionString)\n\n"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("detour-log.txt")
+        try (head + (tail?["text"] as? String ?? "")).write(to: url, atomically: true, encoding: .utf8)
+        return url
     }
 }

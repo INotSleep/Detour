@@ -73,6 +73,7 @@ class DriveSignInFlow {
             val start = Drives.start(p)
             when (Drives.browse(context, start.url)) {
                 "0" -> {
+                    Core.note("${p.id} sign-in: the page came back without access")
                     error = t("The sign-in did not go through")
                     return null
                 }
@@ -80,6 +81,7 @@ class DriveSignInFlow {
                     // Closed without the way back: the sign-in may have gone through all the same.
                     val got = runCatching { Drives.poll(p) }.getOrNull()
                     if (!got.isNullOrEmpty()) return done(got)
+                    Core.note("${p.id} sign-in: back in the app without the page's answer")
                     if (start.paste) paste = true
                     return null
                 }
@@ -132,6 +134,8 @@ class StorageModel {
     /** A GitHub sign-in under way: the code to enter and where. */
     var signIn by mutableStateOf<GithubCode?>(null)
     var signInError by mutableStateOf<String?>(null)
+    /** Whether the Detour Sync app reaches the repository with the GitHub sign-in; null while not known. */
+    var access by mutableStateOf<Boolean?>(null)
     val drive = DrivePick()
     /** The personal key a repository over SSH is reached with. */
     var keyId by mutableStateOf<String?>(null)
@@ -147,11 +151,15 @@ class StorageModel {
             return u.isNotEmpty() && !u.startsWith("https://") && !u.startsWith("http://")
         }
 
+    /** `owner/repo` of a repository on github.com, which the GitHub sign-in reaches through Detour Sync. */
+    val githubRepo: String?
+        get() = GITHUB_REPO.find(trimmedURL)?.let { "${it.groupValues[1]}/${it.groupValues[2]}" }
+
     /** Everything needed is filled in. */
     val ready: Boolean
         get() = when (kind) {
             Kind.Drive -> drive.folder != null && drive.account != null
-            Kind.Git -> trimmedURL.isNotEmpty() && (if (overSSH) keyId != null else if (login == Login.Github) github != null else token.isNotEmpty())
+            Kind.Git -> trimmedURL.isNotEmpty() && (if (overSSH) keyId != null else if (login == Login.Github) github != null && (githubRepo == null || access == true) else token.isNotEmpty())
         }
 
     /** The repository as the core takes it (`url`, `auth`, `token`, `github`). */
@@ -165,6 +173,38 @@ class StorageModel {
 
     suspend fun loadGithub() {
         github = runCatching { Core.call("github_user") as? String }.getOrNull()
+    }
+
+    /**
+     * Whether Detour Sync reaches the repository, checked again every few seconds while it
+     * doesn't (the person is installing it on GitHub meanwhile).
+     */
+    suspend fun watchAccess() {
+        access = null
+        if (githubRepo == null || github == null) return
+        // Still being typed.
+        delay(400)
+        while (true) {
+            val ok = try {
+                Core.call("github_repo_access", mapOf("url" to trimmedURL)) == true
+            } catch (e: CoreFailure) {
+                when {
+                    e.kind == "unreachable" -> false
+                    e.kind == "git" && "sign-in needed" in (e["message"] ?: "") -> {
+                        github = null
+                        return
+                    }
+                    else -> {
+                        signInError = coreErrorText(e)
+                        return
+                    }
+                }
+            }
+            if (!ok && access == null) Core.note("GitHub: Detour Sync has no access to ${githubRepo}")
+            access = ok
+            if (ok) return
+            delay(4000)
+        }
     }
 
     /** Signs this device in with GitHub: a code to enter on GitHub's page, then waits. */
@@ -219,6 +259,19 @@ fun coreErrorText(e: Throwable, folder: Boolean = false): String {
         "hostKeyUnknown" -> t("New server key")
         "hostKeyChanged" -> t("The server's key has changed")
         "authFailed" -> t("The server didn't accept the login")
+        "git" -> gitErrorText(f["message"] ?: "")
         else -> Drives.errorText(f)
     }
+}
+
+/** Where Detour Sync is installed on a person's repositories. */
+const val GITHUB_INSTALL_URL = "https://github.com/apps/detour-sync/installations/new"
+
+private val GITHUB_REPO = Regex("""^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?/?$""", RegexOption.IGNORE_CASE)
+
+/** A Git refusal in words: the ones about the GitHub sign-in or Detour Sync, else as the core said it. */
+fun gitErrorText(message: String): String = when {
+    "github app has no access" in message -> t("Detour Sync isn't installed on this repository")
+    "github sign-in needed" in message -> t("Sign in with GitHub again")
+    else -> message
 }

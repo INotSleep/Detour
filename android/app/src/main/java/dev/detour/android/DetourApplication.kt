@@ -16,5 +16,11 @@ class DetourApplication : Application() {
         dev.detour.android.keys.KeysKeyboardStore.load(this)
         Native.init(this)
         Core.start(this)
+        // What crashed the app goes in the log (Settings, Share log), then on as before.
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            runCatching { Core.crashed(this, e) }
+            before?.uncaughtException(thread, e)
+        }
     }
 }

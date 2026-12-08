@@ -184,6 +184,7 @@ func syncErrorText(_ e: CoreErrorInfo) -> String {
     case "syncDamaged": return String(localized: "Paused: the storage lost or altered changes")
     case "syncDeletes": return String(localized: "Deleted on another device: \(String(e.count ?? 0))")
     case "unreachable", "io": return String(localized: "No connection")
+    case "git": return gitErrorText(e.message ?? "")
     default: return e.message ?? e.kind
     }
 }
@@ -278,6 +279,7 @@ struct RepoLoginSheet: View {
             Form {
                 Section { Text(url).font(.callout.monospaced()) }
                 RepoLoginSection(model: model)
+                    .onAppear { model.url = url }
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             }
             .navigationTitle("Repository login")
@@ -285,7 +287,7 @@ struct RepoLoginSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    if busy { ProgressView() } else { Button("Save") { Task { await save() } }.disabled(model.login == .github ? model.github == nil : model.token.isEmpty) }
+                    if busy { ProgressView() } else { Button("Save") { Task { await save() } }.disabled(!model.ready) }
                 }
             }
         }

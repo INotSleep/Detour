@@ -432,3 +432,12 @@
 
 /* Android */
 "Folder not found" = "Ordner nicht gefunden";
+
+/* GitHub access and the log */
+"Checking access…" = "Prüfe Zugriff…";
+"Detour Sync isn't installed on %@" = "Detour Sync ist auf %@ nicht installiert";
+"Install on GitHub" = "Auf GitHub installieren";
+"Detour Sync isn't installed on this repository" = "Detour Sync ist in diesem Repository nicht installiert";
+"Sign in with GitHub again" = "Erneut mit GitHub anmelden";
+"Share log" = "Protokoll teilen";
+"Detour log" = "Detour-Protokoll";

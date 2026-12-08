@@ -17,6 +17,8 @@ final class StorageModel: ObservableObject {
     /// A GitHub sign-in under way: the code to enter and where.
     @Published var signIn: GithubCode?
     @Published var signInError: String?
+    /// Whether the Detour Sync app reaches the repository with the GitHub sign-in; nil while not known.
+    @Published var access: Bool?
     @Published var provider: DriveProvider = .onedrive
     @Published var folder: DriveFolderRef?
     @Published var driveAccount: String?
@@ -36,11 +38,17 @@ final class StorageModel: ObservableObject {
         return !u.isEmpty && !u.hasPrefix("https://") && !u.hasPrefix("http://")
     }
 
+    /// `owner/repo` of a repository on github.com, which the GitHub sign-in reaches through Detour Sync.
+    var githubRepo: String? {
+        guard let m = trimmedURL.wholeMatch(of: #/(?i)https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?/?/#) else { return nil }
+        return "\(m.1)/\(m.2)"
+    }
+
     /// Everything needed is filled in.
     var ready: Bool {
         switch kind {
         case .drive: folder != nil && driveAccount != nil
-        case .git: !trimmedURL.isEmpty && (overSSH ? keyId != nil : login == .github ? github != nil : !token.isEmpty)
+        case .git: !trimmedURL.isEmpty && (overSSH ? keyId != nil : login == .github ? github != nil && (githubRepo == nil || access == true) : !token.isEmpty)
         }
     }
 
@@ -59,6 +67,34 @@ final class StorageModel: ObservableObject {
 
     func loadGithub() async {
         github = try? await Core.shared.call("github_user") as? String
+    }
+
+    /// Whether Detour Sync reaches the repository, checked again every few seconds while it
+    /// doesn't (the person is installing it on GitHub meanwhile). Ends when its task is cancelled.
+    func watchAccess() async {
+        access = nil
+        guard let repo = githubRepo, github != nil else { return }
+        // Still being typed.
+        try? await Task.sleep(for: .milliseconds(400))
+        while !Task.isCancelled {
+            let ok: Bool
+            do {
+                ok = try await Core.shared.call("github_repo_access", ["url": trimmedURL]) as? Bool ?? false
+            } catch let e as CoreFailure where e.kind == "unreachable" {
+                ok = false
+            } catch let e as CoreFailure where e.kind == "git" && (e["message"] ?? "").contains("sign-in needed") {
+                github = nil
+                return
+            } catch {
+                signInError = coreErrorText(error)
+                return
+            }
+            if Task.isCancelled { return }
+            if !ok && access == nil { Core.shared.note("GitHub: Detour Sync has no access to \(repo)") }
+            access = ok
+            if ok { return }
+            try? await Task.sleep(for: .seconds(4))
+        }
     }
 
     /// Signs this device in with GitHub: a code to enter on GitHub's page, then waits.
@@ -218,6 +254,21 @@ struct RepoLoginSection: View {
             if model.login == .github {
                 if let github = model.github {
                     Label(github, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    if let repo = model.githubRepo {
+                        switch model.access {
+                        case nil:
+                            HStack {
+                                Text("Checking access…").foregroundStyle(.secondary)
+                                Spacer()
+                                ProgressView()
+                            }
+                        case false?:
+                            Text("Detour Sync isn't installed on \(repo)").foregroundStyle(.red)
+                            Button { openURL(githubInstallURL) } label: { Label("Install on GitHub", systemImage: "arrow.up.right.square") }
+                        default:
+                            EmptyView()
+                        }
+                    }
                 } else if let signIn = model.signIn {
                     Button {
                         UIPasteboard.general.string = signIn.code
@@ -246,7 +297,18 @@ struct RepoLoginSection: View {
             }
         }
         .task { await model.loadGithub() }
+        .task(id: "\(model.github ?? "")|\(model.githubRepo ?? "")") { await model.watchAccess() }
     }
+}
+
+/// Where Detour Sync is installed on a person's repositories.
+let githubInstallURL = URL(string: "https://github.com/apps/detour-sync/installations/new")!
+
+/// A Git refusal in words: the ones about the GitHub sign-in or Detour Sync, else as the core said it.
+func gitErrorText(_ message: String) -> String {
+    if message.contains("github app has no access") { return String(localized: "Detour Sync isn't installed on this repository") }
+    if message.contains("github sign-in needed") { return String(localized: "Sign in with GitHub again") }
+    return message
 }
 
 /// What a refusal of the core means, in words.
@@ -262,6 +324,7 @@ func coreErrorText(_ e: Error, folder: Bool = false) -> String {
     case "hostKeyUnknown": return String(localized: "New server key")
     case "hostKeyChanged": return String(localized: "The server's key has changed")
     case "authFailed": return String(localized: "The server didn't accept the login")
+    case "git": return gitErrorText(f["message"] ?? "")
     default: return Drives.errorText(f)
     }
 }

@@ -21,10 +21,12 @@ final class DriveSignInFlow: ObservableObject {
                 let back = try await webAuth.authenticate(using: start.url, callbackURLScheme: "detour")
                 let ok = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "ok" }?.value
                 if ok == "0" {
+                    Core.shared.note("\(p.rawValue) sign-in: the page came back without access")
                     error = String(localized: "The sign-in did not go through")
                     return nil
                 }
             } catch let e where ASWebAuthenticationSessionError.isCancel(e) {
+                Core.shared.note("\(p.rawValue) sign-in: the page was closed without an answer")
                 if start.paste { paste = true }
                 return nil
             }
