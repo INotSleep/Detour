@@ -16,7 +16,7 @@ encrypted end to end and signed on every change.
 
 [**Download**](https://github.com/INotSleep/Detour/releases/latest) · [Website](https://detourssh.com) · [App Store](https://apps.apple.com/app/id6836001774) · [Android beta](#android-beta) · [Docs](https://inotsleep.com/projects/detour/wiki) · [Discussions](https://github.com/INotSleep/Detour/discussions) · [Security design](docs/teams.md) · [Build from source](#build-from-source)
 
-<img src="docs/images/demo.gif" alt="Importing a key, adding a host, connecting, splitting the terminal and browsing files" width="100%">
+<img src="docs/images/demo.gif" alt="Connecting to a server, running commands, opening its files below the terminal and giving a teammate access to a host" width="100%">
 
 </div>
 
