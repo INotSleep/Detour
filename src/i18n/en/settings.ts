@@ -136,6 +136,8 @@ const en = {
     create: "New snippet",
     empty: "No snippets",
     runOn: "Run on",
+    byAgent: (agent: string) => `Changed by ${agent}`,
+    agentTitle: (agent: string) => `${agent} changed this snippet`,
     run: "Run",
     unavailable: "unavailable",
     more: "More",

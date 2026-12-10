@@ -4,6 +4,55 @@ struct Snippet: Decodable, Identifiable, Hashable {
     let id: String
     let name: String
     let command: String
+    /// The AI agent that last made or changed it, until a person changes it or says to run it.
+    var byAgent: AgentMark?
+
+    struct AgentMark: Decodable, Hashable {
+        let agent: String
+    }
+}
+
+/// A snippet an agent changed, before the person first runs it: who changed it (nil when no agent
+/// did, or the person already said yes), and the yes itself.
+enum SnippetMark {
+    static func agent(_ s: Snippet, vault: String) async -> String? {
+        guard s.byAgent != nil else { return nil }
+        let mark = try? await Core.shared.call("snippet_mark", ["vaultId": vault, "id": s.id]) as? [String: Any]
+        return mark?["agent"] as? String
+    }
+
+    static func seen(_ s: Snippet, vault: String) async {
+        _ = try? await Core.shared.call("snippet_ack", ["vaultId": vault, "id": s.id])
+    }
+}
+
+/// What a snippet an agent changed runs, and the person's yes before it does.
+struct AgentSnippetAsk: Identifiable {
+    let snippet: Snippet
+    let vault: String
+    let agent: String
+    var id: String { snippet.id }
+}
+
+extension View {
+    /// Asks before running a snippet an agent changed: its command, Run or Cancel.
+    func agentSnippetAlert(_ ask: Binding<AgentSnippetAsk?>, run: @escaping (AgentSnippetAsk) -> Void) -> some View {
+        alert(
+            ask.wrappedValue.map { String(localized: "\($0.agent) changed this snippet") } ?? "",
+            isPresented: Binding(get: { ask.wrappedValue != nil }, set: { if !$0 { ask.wrappedValue = nil } }),
+            presenting: ask.wrappedValue
+        ) { a in
+            Button("Cancel", role: .cancel) {}
+            Button("Run") {
+                Task {
+                    await SnippetMark.seen(a.snippet, vault: a.vault)
+                    run(a)
+                }
+            }
+        } message: { a in
+            Text(a.snippet.command).monospaced()
+        }
+    }
 }
 
 private struct SnippetsData: Decodable {
@@ -66,6 +115,8 @@ struct SnippetsView: View {
     @State private var historyOf: TeamSnippet?
     @State private var adding = false
     @State private var error: String?
+    /// A snippet an agent changed, waiting for the person's yes before it runs.
+    @State private var asking: AgentSnippetAsk?
     /// A snippet just deleted, for Undo.
     @State private var deleted: Snippet?
     @State private var deletedAt = Date.distantPast
@@ -76,7 +127,7 @@ struct SnippetsView: View {
                 if let mine {
                     Section {
                         ForEach(mine) { s in
-                            row(s, open: { editing = s })
+                            row(s, vault: "personal", open: { editing = s })
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) { Task { await delete(s) } } label: { Label("Delete", systemImage: "trash") }
                                         .tint(.red)
@@ -95,7 +146,7 @@ struct SnippetsView: View {
                 ForEach(teams) { t in
                     Section(t.name) {
                         ForEach(t.snippets) { s in
-                            row(s, open: { viewing = s }).contextMenu {
+                            row(s, vault: t.id, open: { viewing = s }).contextMenu {
                                 Button { UIPasteboard.general.string = s.command; Haptics.success() } label: { Label("Copy", systemImage: "doc.on.doc") }
                                 Button { historyOf = TeamSnippet(team: t.id, snippet: s) } label: { Label("History", systemImage: "clock.arrow.circlepath") }
                             }
@@ -133,6 +184,10 @@ struct SnippetsView: View {
             .sheet(item: $viewing) { s in SnippetViewer(snippet: s) }
             .sheet(item: $historyOf, onDismiss: { Task { await load() } }) { h in RecordHistoryView(vault: h.team, record: h.snippet.id, name: h.snippet.name) }
             .safeAreaInset(edge: .bottom) { undoBar }
+            .agentSnippetAlert($asking) { a in
+                session?.run(a.snippet.command)
+                dismiss()
+            }
             .task {
                 await load()
                 #if DEBUG
@@ -143,15 +198,24 @@ struct SnippetsView: View {
         }
     }
 
-    private func row(_ s: Snippet, open: @escaping () -> Void) -> some View {
+    private func row(_ s: Snippet, vault: String, open: @escaping () -> Void) -> some View {
         Button {
             guard let session else { return open() }
-            session.run(s.command)
-            dismiss()
+            Task {
+                if let agent = await SnippetMark.agent(s, vault: vault) {
+                    asking = AgentSnippetAsk(snippet: s, vault: vault, agent: agent)
+                } else {
+                    session.run(s.command)
+                    dismiss()
+                }
+            }
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(s.name).font(.body.weight(.medium)).foregroundStyle(.primary)
                 Text(s.command).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                if let by = s.byAgent {
+                    Label(String(localized: "Changed by \(by.agent)"), systemImage: "cpu").font(.caption2).foregroundStyle(.secondary)
+                }
             }
         }
         // A row, not a link: iOS 26 tints a list's buttons with the accent colour.

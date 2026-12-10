@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
-import { Code, Download, Ellipsis, Heart, History, Lock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Bot, Code, Download, Ellipsis, Heart, History, Lock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { languages, locale, useT } from "../i18n";
 import { api, errorText, isCoreError } from "../lib/api";
 import { uid, useStore } from "../lib/store";
 import { atLeast, writable } from "../lib/teams";
 import { ShortcutsSetting } from "./Shortcuts";
-import type { Snippet } from "../lib/types";
+import type { AgentMark, Snippet } from "../lib/types";
 import { Button, Empty, Field, IconButton, Menu, Modal, PageHeader, PasswordInput, Segmented, Switch } from "./ui";
-import { AgentsSettings, McpClients } from "./Agents";
+import { AgentsSettings, McpClients, marked } from "./Agents";
 import { SyncSettings } from "./SyncSettings";
 import { useEditors } from "./Editors";
 import { ThemeSetting } from "./Themes";
@@ -26,6 +26,17 @@ export function SnippetsView() {
   const canCreate = writable(vault);
   const [editing, setEditing] = useState<Snippet | "new" | null>(null);
   const [historyOf, setHistoryOf] = useState<Snippet | null>(null);
+  // A snippet an agent changed, before it first runs: its command, shown, and a yes.
+  const [asking, setAsking] = useState<{ snippet: Snippet; hostId: string; mark: AgentMark } | null>(null);
+  const run = async (s: Snippet, hostId: string) => {
+    try {
+      const mark = await api.snippetMark(s);
+      if (mark) return setAsking({ snippet: s, hostId, mark });
+    } catch (e) {
+      return toast({ text: errorText(e), tone: "error" });
+    }
+    connect(hostId, s.command);
+  };
   // A team keeps every version; the demo has no team history to show.
   const history = vault.kind === "team" && api.real;
   const snippets = ws.snippets.filter((s) => s.vaultId === vault.id);
@@ -54,12 +65,18 @@ export function SnippetsView() {
               <span className="item-title">{s.name}</span>
               <span className="item-sub mono">{s.command}</span>
             </div>
+            {s.byAgent && (
+              <span className="agent-mark" title={t.byAgent(s.byAgent.agent)}>
+                <Bot size={13} />
+                {s.byAgent.agent}
+              </span>
+            )}
             <div className="row-actions visible">
               {hosts.length > 0 && (
                 <Menu
                   header={t.runOn}
                   trigger={(toggle, open) => <Button size="sm" icon={Play} className={open ? "pressed" : ""} onClick={toggle}>{t.run}</Button>}
-                  items={hosts.map((h) => ({ label: h.label, hint: h.online === false ? t.unavailable : undefined, onSelect: () => connect(h.id, s.command) }))}
+                  items={hosts.map((h) => ({ label: h.label, hint: h.online === false ? t.unavailable : undefined, onSelect: () => void run(s, h.id) }))}
                 />
               )}
               {(canEdit || history) && (
@@ -80,6 +97,30 @@ export function SnippetsView() {
 
       {editing && <SnippetDialog snippet={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       {historyOf && <RecordHistoryDialog vault={vault} record={historyOf.id} name={historyOf.name} onClose={() => setHistoryOf(null)} />}
+      {asking && (
+        <Modal
+          title={t.agentTitle(asking.mark.agent)}
+          width={480}
+          guarded
+          onClose={() => setAsking(null)}
+          onSubmit={() => {
+            const { snippet, hostId } = asking;
+            setAsking(null);
+            void api.snippetAck(snippet).then(
+              () => connect(hostId, snippet.command),
+              (e) => toast({ text: errorText(e), tone: "error" }),
+            );
+          }}
+          footer={
+            <>
+              <Button type="button" variant="ghost" onClick={() => setAsking(null)}>{all.common.cancel}</Button>
+              <Button type="submit" variant="primary" icon={Play}>{t.run}</Button>
+            </>
+          }
+        >
+          <pre className="export-preview mono agent-command">{marked(asking.snippet.command, true)}</pre>
+        </Modal>
+      )}
     </div>
   );
 }

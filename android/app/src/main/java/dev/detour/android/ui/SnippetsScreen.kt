@@ -171,6 +171,7 @@ private fun SnippetRow(s: Snippet, last: Boolean, open: () -> Unit, edit: (() ->
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(s.name, color = colors.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s.command, color = colors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    s.byAgent?.let { Text(t("Changed by %@", it), color = colors.secondary, fontSize = 12.sp) }
                 }
             }
         }

@@ -1,9 +1,25 @@
 package dev.detour.android.core
 
-/** A command kept to run again. */
-data class Snippet(val id: String, val name: String, val command: String) {
+/**
+ * A command kept to run again. `byAgent`: the AI agent that last made or changed it, until a
+ * person changes it or says to run it.
+ */
+data class Snippet(val id: String, val name: String, val command: String, val byAgent: String? = null) {
     companion object {
-        fun from(m: Map<String, Any?>) = Snippet(m.str("id") ?: "", m.str("name") ?: "", m.str("command") ?: "")
+        fun from(m: Map<String, Any?>) = Snippet(m.str("id") ?: "", m.str("name") ?: "", m.str("command") ?: "", m["byAgent"]?.obj()?.str("agent"))
+    }
+}
+
+/** A snippet an agent changed, before the person first runs it: who changed it, and the yes. */
+object SnippetMark {
+    /** The agent, while the person hasn't said yes to what it wrote; null otherwise. */
+    suspend fun agent(s: Snippet, vault: String): String? {
+        if (s.byAgent == null) return null
+        return runCatching { Core.call("snippet_mark", mapOf("vaultId" to vault, "id" to s.id))?.obj()?.str("agent") }.getOrNull()
+    }
+
+    suspend fun seen(s: Snippet, vault: String) {
+        runCatching { Core.call("snippet_ack", mapOf("vaultId" to vault, "id" to s.id)) }
     }
 }
 

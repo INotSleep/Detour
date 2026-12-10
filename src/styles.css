@@ -1214,6 +1214,8 @@ body.resizing-col, body.resizing-col * { cursor: row-resize !important; }
 .agent-group .segmented { align-self: flex-start; }
 .agent-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 2px; }
 .agent-command { margin: 8px 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; }
+/* A snippet an agent changed: who, until a person changes it or says to run it. */
+.agent-mark { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 2px 8px; border-radius: 999px; background: var(--hover); color: var(--text-2); font-size: 11.5px; white-space: nowrap; }
 .agent-token { justify-content: flex-start; }
 .agent-icon { flex: none; color: var(--muted); }
 .agent-token-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

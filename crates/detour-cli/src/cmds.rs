@@ -1561,7 +1561,23 @@ pub async fn snippet_rm(ctx: &Ctx, name: &str) -> Res<()> {
 
 pub async fn snippet_run(ctx: &Ctx, name: &str, host: &str) -> Res<i32> {
     let d = data(ctx).await?;
-    let command = s(&find(&d["snippets"], name, "name", t().unknown_snippet)?["command"]);
+    let snippet = find(&d["snippets"], name, "name", t().unknown_snippet)?.clone();
+    let command = s(&snippet["command"]);
+    // One an agent changed runs after the person at this terminal saw it and said yes: never a
+    // pipe, which an agent could answer itself.
+    let mark = ctx.c.call("snippet_mark", json!({ "vaultId": ctx.vault, "id": snippet["id"] })).await?;
+    if !mark.is_null() {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return fail(t().snippet_needs_terminal);
+        }
+        eprintln!("{} {}", crate::conn::visible(&s(&mark["agent"])), t().snippet_by_agent);
+        eprintln!("  {}", crate::conn::visible_lines(&command).replace('\n', "\n  "));
+        if !crate::agents::yes(&crate::agents::ask(t().snippet_run_question)) {
+            return Ok(1);
+        }
+        ctx.c.call("snippet_ack", json!({ "vaultId": ctx.vault, "id": snippet["id"] })).await?;
+    }
     exec(ctx, host, &command).await
 }
 

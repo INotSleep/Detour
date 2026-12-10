@@ -97,7 +97,8 @@ export const mockWorkspace = (): Workspace => {
     { id: "s1", vaultId: "acme", name: t.snippets.restartApi, command: "sudo systemctl restart acme-api && journalctl -u acme-api -n 50 -f", access: "edit" },
     { id: "s2", vaultId: "acme", name: t.snippets.diskSpace, command: "df -h", access: "edit" },
     { id: "s3", vaultId: "acme", name: t.snippets.load, command: "uptime", access: "edit" },
-    { id: "s4", vaultId: "personal", name: t.snippets.upgrade, command: "sudo apt update && sudo apt upgrade -y" },
+    // ?agentMark: one an agent changed, as the window shows it before it runs.
+    { id: "s4", vaultId: "personal", name: t.snippets.upgrade, command: "sudo apt update && sudo apt upgrade -y", byAgent: /[?&]agentMark\b/.test(location.search) ? { agent: "Claude Code", at: 1 } : null },
   ],
 
   tunnels: [

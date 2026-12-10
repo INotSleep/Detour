@@ -553,6 +553,18 @@ fn check_snippets(s: &Store, t: &AgentToken, vault: &str, params: &Value) -> Res
     Ok(added)
 }
 
+/// Signs the snippets an agent's edit makes or changes with its name and the time: the person (and
+/// a team's members) see the command before they run it, whatever the agent wrote there itself.
+fn mark_snippets(params: &mut Value, agent: &str) {
+    let before = params["base"]["snippets"].as_array().cloned().unwrap_or_default();
+    let at = now_ms();
+    for n in params["update"]["snippets"].as_array_mut().into_iter().flatten() {
+        if !before.iter().any(|b| *b == *n) {
+            n["byAgent"] = json!({ "agent": agent, "at": at });
+        }
+    }
+}
+
 /// The personal vault as far as a token reaches it: its hosts and the tunnels through them,
 /// the keys, proxies and groups they use (all of those to change them, with `vault:edit`), and
 /// the snippets it names (with `snippets:run` or `snippets:edit`).
@@ -1030,6 +1042,7 @@ async fn agent_call(core: &Arc<Core>, ctx: &Ctx, t: &AgentToken, inner: &str, mu
                 let mut s = core.store.lock().map_err(poisoned)?;
                 let marks = check_edit(&s, t, &vault, &mut params)?;
                 let added = check_snippets(&s, t, &vault, &params)?;
+                mark_snippets(&mut params, &t.agent);
                 // Marked before the edit is saved: no moment where a new key there is the agent's to accept.
                 s.mark_agent_endpoints(&vault, &marks).map_err(err)?;
                 added

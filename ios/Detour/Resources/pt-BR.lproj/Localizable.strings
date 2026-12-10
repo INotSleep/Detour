@@ -441,3 +441,5 @@
 "Sign in with GitHub again" = "Entre com o GitHub de novo";
 "Share log" = "Compartilhar registro";
 "Detour log" = "Registro do Detour";
+"%@ changed this snippet" = "%@ alterou este snippet";
+"Changed by %@" = "Alterado por %@";

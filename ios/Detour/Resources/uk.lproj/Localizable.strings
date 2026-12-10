@@ -441,3 +441,5 @@
 "Sign in with GitHub again" = "Увійдіть через GitHub знову";
 "Share log" = "Надіслати журнал";
 "Detour log" = "Журнал Detour";
+"%@ changed this snippet" = "%@ змінив цей сніпет";
+"Changed by %@" = "Змінено: %@";

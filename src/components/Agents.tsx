@@ -13,7 +13,7 @@ const hidden = (code: number) => code < 0x20 || (code >= 0x7f && code <= 0x9f) |
 
 /** What an agent sent (or a team named), with control and direction characters shown as marks: they
  *  could otherwise hide part of it or show it in another order. Line breaks stay in commands. */
-function marked(text: string, lines = false): string {
+export function marked(text: string, lines = false): string {
   let out = "";
   for (const c of text) {
     const code = c.codePointAt(0) ?? 0;

@@ -137,6 +137,8 @@ const ru: typeof en = {
     create: "Создать сниппет",
     empty: "Нет сниппетов",
     runOn: "Запустить на",
+    byAgent: (agent: string) => `Изменён: ${agent}`,
+    agentTitle: (agent: string) => `${agent} изменил этот сниппет`,
     run: "Запустить",
     unavailable: "недоступен",
     more: "Ещё",

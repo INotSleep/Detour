@@ -389,7 +389,9 @@ impl Store {
             .collect();
         trash_keys.extend(old_keys);
 
-        vault.snippets = update.snippets;
+        let mut snippets = update.snippets;
+        crate::model::settle_snippet_marks(&vault.snippets, &mut snippets);
+        vault.snippets = snippets;
         vault.tunnels = update.tunnels;
         if let Some(groups) = update.groups {
             vault.groups = groups;
@@ -744,8 +746,9 @@ impl Store {
         self.after_team(id)
     }
 
-    pub fn team_put(&mut self, id: &str, update: VaultUpdate) -> Result<TeamView> {
+    pub fn team_put(&mut self, id: &str, mut update: VaultUpdate) -> Result<TeamView> {
         check_team_update(&self.team(id)?.data(), &update)?;
+        crate::model::settle_snippet_marks(&self.team(id)?.view().data.snippets, &mut update.snippets);
         // Agent forwarding is this person's choice, kept here; the team never sees it.
         let forward: Vec<(String, bool)> = update.hosts.iter().map(|h| (format!("{id}/{}", h.id), h.forward_agent)).collect();
         self.team_mut(id)?.put(update)?;
@@ -762,6 +765,36 @@ impl Store {
             self.save()?;
         }
         self.after_team(id)
+    }
+
+    /// The mark of a snippet an agent changed that this person hasn't said to run yet; none for
+    /// one no agent changed, or one said yes to.
+    pub fn snippet_mark(&self, vault: &str, snippet_id: &str) -> Result<Option<crate::model::AgentMark>> {
+        let found = if vault == PERSONAL { self.view()?.snippets } else { self.team(vault)?.view().data.snippets };
+        let s = found.into_iter().find(|s| s.id == snippet_id).ok_or_else(|| not_found("snippet"))?;
+        Ok(s.by_agent.filter(|m| !self.vault().is_ok_and(|v| v.seen_agent_snippets.contains(&format!("{vault}/{snippet_id}/{}", m.at)))))
+    }
+
+    /// The person saw a snippet an agent changed and runs it: the mark goes from the snippet (for
+    /// every device and member), or, in a team where they may not change it, stays seen here.
+    pub fn snippet_ack(&mut self, vault: &str, snippet_id: &str) -> Result<()> {
+        let Some(mark) = self.snippet_mark(vault, snippet_id)? else { return Ok(()) };
+        if vault == PERSONAL {
+            if let Some(s) = self.vault_mut()?.snippets.iter_mut().find(|s| s.id == snippet_id) {
+                s.by_agent = None;
+            }
+            return self.save();
+        }
+        if self.team(vault)?.level(snippet_id) >= Level::Edit {
+            let mut update: VaultUpdate = self.team(vault)?.view().data.into();
+            for s in update.snippets.iter_mut().filter(|s| s.id == snippet_id) {
+                s.by_agent = None;
+            }
+            self.team_mut(vault)?.put(update)?;
+            return self.after_team(vault).map(|_| ());
+        }
+        self.vault_mut()?.seen_agent_snippets.insert(format!("{vault}/{snippet_id}/{}", mark.at));
+        self.save()
     }
 
     /// A client's edit of a team as it saw it (`base`): only what it changed is applied.

@@ -18,6 +18,8 @@ enum KeysPanel: String, CaseIterable, Identifiable {
 struct SnippetsPanel: View {
     @ObservedObject var session: TerminalSession
     @State private var groups: [SnippetGroup]?
+    /// A snippet an agent changed, waiting for the person's yes before it runs.
+    @State private var asking: AgentSnippetAsk?
 
     var body: some View {
         ScrollView {
@@ -31,7 +33,15 @@ struct SnippetsPanel: View {
                             Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
                         }
                         ForEach(g.snippets) { s in
-                            PanelRow(title: s.name, detail: s.command) { session.run(s.command) }
+                            PanelRow(title: s.name, detail: s.command) {
+                                Task {
+                                    if let agent = await SnippetMark.agent(s, vault: g.id) {
+                                        asking = AgentSnippetAsk(snippet: s, vault: g.id, agent: agent)
+                                    } else {
+                                        session.run(s.command)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {
@@ -41,6 +51,7 @@ struct SnippetsPanel: View {
             .padding(.vertical, 4)
         }
         .task { groups = await SnippetGroup.load() }
+        .agentSnippetAlert($asking) { a in session.run(a.snippet.command) }
     }
 }
 

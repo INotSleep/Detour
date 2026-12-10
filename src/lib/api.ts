@@ -16,7 +16,7 @@ import { fakeKeyMaterial, parseCertificate, parsePrivateKey } from "./keys";
 import { mockSecrets, mockWorkspace } from "./mockData";
 import { mockFiles } from "./mockFiles";
 import { mockLocal } from "./mockLocal";
-import type { ActivityItem, Coll, Conflict, Group, GroupPrefs, Host, KeyCertificate, Layout, Level, OwnLogin, Problem, ProxyKind, ProxySecret, Role, SavedProxy, Snippet, SshKey, Tunnel } from "./types";
+import type { ActivityItem, AgentMark, Coll, Conflict, Group, GroupPrefs, Host, KeyCertificate, Layout, Level, OwnLogin, Problem, ProxyKind, ProxySecret, Role, SavedProxy, Snippet, SshKey, Tunnel } from "./types";
 import { demoSync } from "./mockSync";
 
 export interface CoreInfo {
@@ -987,6 +987,16 @@ export const api = {
   /** Answers a terminal that asked to use Detour (`detour` run in a terminal not trusted yet). */
   trustAnswer(id: number, allow: boolean): Promise<void> {
     return real ? invoke("trust_answer", { id, allow }) : Promise.resolve();
+  },
+
+  /** A snippet an agent changed that the person hasn't said to run yet: who and when, or null. */
+  snippetMark(s: Snippet): Promise<AgentMark | null> {
+    return real ? invoke("snippet_mark", { vaultId: s.vaultId, id: s.id }) : Promise.resolve(s.byAgent ?? null);
+  },
+
+  /** The person saw what such a snippet runs and runs it: the mark goes. */
+  snippetAck(s: Snippet): Promise<void> {
+    return real ? invoke("snippet_ack", { vaultId: s.vaultId, id: s.id }) : Promise.resolve();
   },
 
   /** What agents wait on: requests for access, commands of tokens that ask each time. */

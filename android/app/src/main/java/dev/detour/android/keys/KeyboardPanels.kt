@@ -52,6 +52,26 @@ import kotlinx.coroutines.yield
 @Composable
 fun SnippetsPanel(session: TerminalSession) {
     var groups by remember { mutableStateOf<List<SnippetGroup>?>(null) }
+    // A snippet an agent changed, with its vault and agent, waiting for the person's yes.
+    var asking by remember { mutableStateOf<Triple<dev.detour.android.core.Snippet, String, String>?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    asking?.let { (s, vault, agent) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(t("%@ changed this snippet", agent)) },
+            text = { Text(s.command, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    asking = null
+                    scope.launch {
+                        dev.detour.android.core.SnippetMark.seen(s, vault)
+                        session.run(s.command)
+                    }
+                }) { Text(t("Run")) }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { asking = null }) { Text(t("Cancel")) } },
+        )
+    }
     LaunchedEffect(Unit) { groups = runCatching { SnippetGroup.load() }.getOrDefault(emptyList()) }
     val g = groups
     if (g == null) {
@@ -65,7 +85,14 @@ fun SnippetsPanel(session: TerminalSession) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (group in g) {
             group.name?.let { name -> item { Text(name, color = colors.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp)) } }
-            items(group.snippets) { s -> PanelRow(s.name, s.command) { session.run(s.command) } }
+            items(group.snippets) { s ->
+                PanelRow(s.name, s.command) {
+                    scope.launch {
+                        val agent = dev.detour.android.core.SnippetMark.agent(s, group.id)
+                        if (agent != null) asking = Triple(s, group.id, agent) else session.run(s.command)
+                    }
+                }
+            }
         }
     }
 }

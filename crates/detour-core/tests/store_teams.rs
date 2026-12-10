@@ -350,3 +350,25 @@ fn a_teams_group_shares_its_jump_host() {
     }
     assert!(matches!(bob.connect_request_in(&id, "bastion", None, None).unwrap().route, detour_core::ssh::Route::Direct));
 }
+
+#[test]
+fn a_snippet_an_agent_changed_asks_each_member_once_and_a_person_who_may_edit_clears_it_for_all() {
+    use detour_core::model::{AgentMark, Snippet};
+    let (mut alice, mut bob, id) = team_with_bob(Level::View);
+    let marked = Snippet { id: "s1".into(), name: "deploy".into(), command: "make deploy".into(), by_agent: Some(AgentMark { agent: "Codex".into(), at: 5 }) };
+    let data = alice.team_view(&id).unwrap().data;
+    alice.team_put(&id, VaultUpdate { hosts: data.hosts, keys: vec![], snippets: vec![marked], tunnels: vec![], proxies: None, groups: None }).unwrap();
+
+    // Bob may only view it: his yes is kept on his device, the mark stays for the others.
+    bob.sync_team(&id).unwrap();
+    assert_eq!(bob.snippet_mark(&id, "s1").unwrap().map(|m| m.agent), Some("Codex".into()));
+    bob.snippet_ack(&id, "s1").unwrap();
+    assert!(bob.snippet_mark(&id, "s1").unwrap().is_none());
+    assert!(alice.snippet_mark(&id, "s1").unwrap().is_some());
+
+    // Alice may change it: her yes takes the mark off the snippet, for Bob too.
+    alice.snippet_ack(&id, "s1").unwrap();
+    assert!(alice.snippet_mark(&id, "s1").unwrap().is_none());
+    bob.sync_team(&id).unwrap();
+    assert!(bob.team_view(&id).unwrap().data.snippets[0].by_agent.is_none());
+}

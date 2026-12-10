@@ -137,6 +137,8 @@ const es: typeof en = {
     create: "Nuevo fragmento",
     empty: "No hay fragmentos",
     runOn: "Ejecutar en",
+    byAgent: (agent: string) => `Modificado por ${agent}`,
+    agentTitle: (agent: string) => `${agent} modificó este fragmento`,
     run: "Ejecutar",
     unavailable: "no disponible",
     more: "Más",

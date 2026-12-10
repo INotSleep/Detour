@@ -137,6 +137,8 @@ const zh: typeof en = {
     create: "新建代码片段",
     empty: "没有代码片段",
     runOn: "运行于",
+    byAgent: (agent: string) => `由 ${agent} 修改`,
+    agentTitle: (agent: string) => `${agent} 修改了这个代码片段`,
     run: "运行",
     unavailable: "不可用",
     more: "更多",

@@ -441,3 +441,5 @@
 "Sign in with GitHub again" = "重新使用 GitHub 登录";
 "Share log" = "分享日志";
 "Detour log" = "Detour 日志";
+"%@ changed this snippet" = "%@ 修改了这个代码片段";
+"Changed by %@" = "由 %@ 修改";

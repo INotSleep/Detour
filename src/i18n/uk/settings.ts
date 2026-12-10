@@ -137,6 +137,8 @@ const uk: typeof en = {
     create: "Створити сніпет",
     empty: "Немає сніпетів",
     runOn: "Запустити на",
+    byAgent: (agent: string) => `Змінено: ${agent}`,
+    agentTitle: (agent: string) => `${agent} змінив цей сніпет`,
     run: "Запустити",
     unavailable: "недоступний",
     more: "Ще",

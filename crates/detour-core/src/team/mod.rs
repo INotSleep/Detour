@@ -740,10 +740,14 @@ impl TeamVault {
             self.create_record(d, coll, rid, new);
             return Ok(());
         }
-        // Every field is always present (absent options serialize as null), so a plain comparison finds removals too.
+        // Absent options mostly serialize as null; a field left out when empty (a snippet's agent
+        // mark) is set to null when it goes.
         let changed: BTreeMap<String, Value> = match old {
             None => new,
-            Some(old) => new.into_iter().filter(|(k, v)| old.get(k) != Some(v)).collect(),
+            Some(old) => {
+                let gone: Vec<(String, Value)> = old.keys().filter(|k| !new.contains_key(*k)).map(|k| (k.clone(), Value::Null)).collect();
+                new.into_iter().filter(|(k, v)| old.get(k) != Some(v)).chain(gone).collect()
+            }
         };
         if changed.is_empty() {
             return Ok(());

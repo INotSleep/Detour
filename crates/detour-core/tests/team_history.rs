@@ -245,7 +245,7 @@ fn the_log_marks_changes_that_did_not_count() {
 fn keys_snippets_and_tunnels_go_back_to_a_version_and_come_back_deleted() {
     use detour_core::model::{KeyAlgorithm, KeyEntry, KeyView, Snippet, Tunnel, TunnelKind};
     let (_p, mut a) = team();
-    let snippet = |command: &str| Snippet { id: "s1".into(), name: "disk".into(), command: command.into() };
+    let snippet = |command: &str| Snippet { id: "s1".into(), name: "disk".into(), command: command.into(), by_agent: None };
     let tunnel = |port: u16| Tunnel { id: "t1".into(), name: "db".into(), kind: TunnelKind::Local, bind_port: port, via_host_id: "h1".into(), target: Some("localhost:5432".into()) };
     let update = |keys: Vec<KeyView>, snippets: Vec<Snippet>, tunnels: Vec<Tunnel>| VaultUpdate { hosts: vec![host("h1", "web", "10.0.0.1")], keys, snippets, tunnels, proxies: None, groups: None };
     a.put(update(vec![], vec![snippet("df -h")], vec![tunnel(5432)])).unwrap();

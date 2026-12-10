@@ -618,12 +618,40 @@ impl From<&KeyEntry> for KeyView {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snippet {
     pub id: String,
     pub name: String,
     pub command: String,
+    /// The AI agent that last made or changed it, until a person changes it or says to run it:
+    /// whoever runs it first sees its command and who wrote it. Part of the record, so it reaches
+    /// the person's other devices and a team's members (older versions drop it). Written as null
+    /// when there is none, so its going syncs too.
+    #[serde(default)]
+    pub by_agent: Option<AgentMark>,
+}
+
+/// Who changed a snippet, and when: a new change has a new time, so a person's edit that keeps
+/// the mark it was shown (`settle_snippet_marks`) is told apart from an agent's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMark {
+    pub agent: String,
+    pub at: Millis,
+}
+
+/// A person's edit of snippets: one whose name or command it changes and whose agent's mark it
+/// only carried along is theirs now, the mark goes. An agent's edit sets a new mark (`at`) itself.
+pub fn settle_snippet_marks(old: &[Snippet], new: &mut [Snippet]) {
+    for n in new.iter_mut() {
+        if let Some(o) = old.iter().find(|o| o.id == n.id)
+            && (o.name != n.name || o.command != n.command)
+            && n.by_agent == o.by_agent
+        {
+            n.by_agent = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -708,6 +736,10 @@ pub struct VaultData {
     /// server key for them is the person's to accept, whatever the agent's token allows.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub agent_endpoints: std::collections::BTreeSet<String>,
+    /// A team's snippets an agent changed that this person said to run on this device without
+    /// the right to change them (`<team id>/<snippet id>/<mark's time>`); others lose the mark itself.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub seen_agent_snippets: std::collections::BTreeSet<String>,
     /// Team hosts this person forwards ssh-agent to (`<team id>/<host id>`). Never shared:
     /// whoever edits a team host must not be able to reach its members' keys.
     #[serde(default)]

@@ -604,6 +604,25 @@ async fn an_agent_sees_and_changes_only_the_snippets_it_was_given() {
     let command = |id: &str| mine["snippets"].as_array().unwrap().iter().find(|x| x["id"] == id).unwrap()["command"].clone();
     assert_eq!((command("s1"), command("s2")), (json!("systemctl restart api web"), json!("curl -H 'Authorization: x' ...")));
 
+    // What it changed carries its name until the person changes it or says to run it.
+    let mark = |v: &Value, id: &str| v["snippets"].as_array().unwrap().iter().find(|x| x["id"] == id).unwrap()["byAgent"].clone();
+    assert_eq!((mark(&mine, "s1")["agent"].clone(), mark(&mine, "s2").clone()), (json!("Codex"), Value::Null));
+    assert_eq!(ok(&me, "snippet_mark", json!({ "vaultId": "personal", "id": "s3" })).await["agent"], "Codex");
+    assert_eq!(ok(&me, "snippet_mark", json!({ "vaultId": "personal", "id": "s2" })).await, Value::Null);
+    // The agent can't take its own mark away: a change of it is a change, signed again.
+    let before = mark(&mine, "s3")["at"].clone();
+    assert_eq!(kind(agent_edit(&agent, &edit, |v| v["snippets"][1].as_object_mut().unwrap().remove("byAgent").map(drop).unwrap_or(())).await), "ok");
+    assert!(ok(&me, "snippet_mark", json!({ "vaultId": "personal", "id": "s3" })).await["at"].as_i64() >= before.as_i64());
+    // The person's own change takes it off; so does their yes before running it.
+    my_edit(&me, |v| {
+        let i = v["snippets"].as_array().unwrap().iter().position(|x| x["id"] == "s1").unwrap();
+        v["snippets"][i]["command"] = json!("systemctl restart api");
+    })
+    .await;
+    ok(&me, "snippet_ack", json!({ "vaultId": "personal", "id": "s3" })).await;
+    let mine = ok(&me, "vault_get", json!({})).await;
+    assert_eq!((mark(&mine, "s1"), mark(&mine, "s3")), (Value::Null, Value::Null));
+
     // Asked by name, with no host: the person sees which snippet, and the token names it.
     let asked = ok(&agent, "agent_request", json!({ "agent": "A", "snippets": ["token"], "scopes": ["snippets:run"] })).await;
     let pending = ok(&me, "agents_pending", json!({})).await;

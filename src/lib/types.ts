@@ -273,11 +273,19 @@ export interface KeyCertificate {
 
 export type CertState = "valid" | "expiresSoon" | "notYetValid" | "expired";
 
+/** Who changed a snippet, and when. */
+export interface AgentMark {
+  agent: string;
+  at: number;
+}
+
 export interface Snippet {
   id: string;
   vaultId: string;
   name: string;
   command: string;
+  /** The AI agent that last made or changed it, until a person changes it or says to run it. */
+  byAgent?: AgentMark | null;
   /** Team only: your access. */
   access?: Level;
 }

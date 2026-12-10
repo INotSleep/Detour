@@ -137,6 +137,8 @@ const pt: typeof en = {
     create: "Novo snippet",
     empty: "Nenhum snippet",
     runOn: "Executar em",
+    byAgent: (agent: string) => `Alterado por ${agent}`,
+    agentTitle: (agent: string) => `${agent} alterou este snippet`,
     run: "Executar",
     unavailable: "indisponível",
     more: "Mais",

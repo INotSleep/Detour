@@ -16,7 +16,7 @@ fn s(v: &Value) -> String {
 }
 
 /// A line typed in answer to a question on the terminal.
-fn ask(prompt: &str) -> String {
+pub(crate) fn ask(prompt: &str) -> String {
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
@@ -24,7 +24,7 @@ fn ask(prompt: &str) -> String {
     line.trim().to_lowercase()
 }
 
-fn yes(a: &str) -> bool {
+pub(crate) fn yes(a: &str) -> bool {
     matches!(a, "y" | "yes" | "д" | "да")
 }
 

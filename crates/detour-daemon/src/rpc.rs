@@ -73,7 +73,7 @@ pub(crate) const READ_ONLY: &[&str] = &[
     "files_open", "files_list", "files_resolve", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
     "settings_set", "activity", "log_write", "log_tail", "quit", "group_prefs", "trust_request", "trust_answer", "trust_with_password", "hosts_export",
     "hosts_file_counts", "hosts_file_export", "hosts_file_open",
-    "agents_pending", "agents_list", "agents_answer", "agents_set", "agents_revoke", "mcp_bundle",
+    "agents_pending", "agents_list", "agents_answer", "agents_set", "agents_revoke", "mcp_bundle", "snippet_mark",
 ];
 
 /// What a client may call before it is trusted: enough to become trusted.
@@ -318,6 +318,17 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             ok(s!().change_master_password(&a.current, &a.new))
         }
         "vault_get" => ok(s!().view()),
+        // A snippet an agent changed that the person hasn't said to run yet: its mark, or null.
+        "snippet_mark" => {
+            let a = args!(method, p, { vault_id: String, id: String });
+            ok(s!().snippet_mark(&a.vault_id, &a.id))
+        }
+        // The person saw what such a snippet runs and runs it.
+        "snippet_ack" => {
+            let a = args!(method, p, { vault_id: String, id: String });
+            let r = s!().snippet_ack(&a.vault_id, &a.id);
+            ok(pushed(core, &a.vault_id, r))
+        }
         "vault_put" => {
             // `base` is what the client last saw: only its own changes are applied.
             let a = args!(method, p, { update: VaultUpdate, base: Option<VaultUpdate> });
