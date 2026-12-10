@@ -37,6 +37,7 @@ const en = {
     added: (name: string) => `Theme "${name}" added`,
     done: "Done",
   },
+  uiScale: "Interface scale",
   language: "Language",
   languageSystem: "System",
   cli: { title: "Command line", command: "The detour command", install: "Install", installed: "Installed", done: "detour is installed: open a new terminal" },

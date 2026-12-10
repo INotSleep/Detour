@@ -38,6 +38,7 @@ const de: typeof en = {
     added: (name: string) => `Design „${name}“ hinzugefügt`,
     done: "Fertig",
   },
+  uiScale: "Oberflächenskalierung",
   language: "Sprache",
   languageSystem: "System",
   cli: { title: "Befehlszeile", command: "Der Befehl detour", install: "Installieren", installed: "Installiert", done: "detour ist installiert: öffne ein neues Terminal" },

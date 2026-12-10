@@ -43,6 +43,9 @@ interface Props {
   onFocus?: () => void;
 }
 
+/** The terminal's font in the window's pixels: the window's scale doesn't change a terminal's size. */
+const terminalFont = (s: { fontSize: number; uiScale: number }) => (s.fontSize * 100) / s.uiScale;
+
 type Question = HostKeyQuestion & { answer: (a: HostKeyAnswer) => void };
 
 const SEARCH_COLORS = {
@@ -84,7 +87,7 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
   useEffect(() => {
     const term = new Terminal({
       fontFamily: '"JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace',
-      fontSize: settings.fontSize,
+      fontSize: terminalFont(settings),
       lineHeight: 1.25,
       cursorBlink: true,
       scrollback: settings.scrollback,
@@ -229,14 +232,14 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    term.options.fontSize = settings.fontSize;
+    term.options.fontSize = terminalFont(settings);
     term.options.scrollback = settings.scrollback;
     term.options.theme = terminalColors(themes.terminal);
     // A hidden terminal has no size: fitting it would shrink it (and tell the server so).
     // It fits again when its tab comes forward.
     if (hostRef.current?.clientWidth) fitRef.current?.fit();
     term.refresh(0, term.rows - 1);
-  }, [settings.fontSize, settings.scrollback, themes.terminal]);
+  }, [settings.fontSize, settings.uiScale, settings.scrollback, themes.terminal]);
 
   useEffect(() => {
     if (!active) return;

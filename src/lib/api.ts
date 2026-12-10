@@ -1176,6 +1176,12 @@ export const api = {
   /** A proxy as a `vless://` link or a WireGuard config, secrets included. */
   proxyExport: (p: SavedProxy): Promise<{ text: string }> => (real ? invoke("proxy_export", { vaultId: p.vaultId, proxyId: p.id }) : Promise.resolve({ text: `${p.kind.type}://demo` })),
 
+  /** Scales the whole window, `percent` of its normal size (as a browser's zoom). */
+  async setUiScale(percent: number): Promise<void> {
+    if (real) return getCurrentWebview().setZoom(percent / 100);
+    document.documentElement.style.zoom = percent === 100 ? "" : String(percent / 100);
+  },
+
   /* clipboard: the system one in the app, the browser's in the demo */
 
   async clipboardRead(): Promise<string> {

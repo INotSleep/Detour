@@ -38,6 +38,7 @@ const ru: typeof en = {
     added: (name: string) => `Тема «${name}» добавлена`,
     done: "Готово",
   },
+  uiScale: "Масштаб интерфейса",
   language: "Язык",
   languageSystem: "Как в системе",
   cli: { title: "Командная строка", command: "Команда detour", install: "Установить", installed: "Установлена", done: "detour установлена: откройте новый терминал" },
