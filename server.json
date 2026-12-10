@@ -4,7 +4,7 @@
   "title": "Detour",
   "description": "Work on your SSH servers without seeing passwords or keys: you approve each host and right.",
   "version": "0.7.0",
-  "websiteUrl": "https://inotsleep.com/projects/detour/wiki/command-line/agents",
+  "websiteUrl": "https://detourssh.com/docs/command-line/agents/",
   "repository": {
     "url": "https://github.com/INotSleep/Detour",
     "source": "github"

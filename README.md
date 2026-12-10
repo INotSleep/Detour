@@ -14,7 +14,7 @@ encrypted end to end and signed on every change.
 ![macOS | Windows | Linux | iOS | Android](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-3ecf8e)
 [![INotSleep/Detour MCP server](https://glama.ai/mcp/servers/INotSleep/Detour/badges/score.svg)](https://glama.ai/mcp/servers/INotSleep/Detour)
 
-[**Download**](https://github.com/INotSleep/Detour/releases/latest) · [Website](https://detourssh.com) · [App Store](https://apps.apple.com/app/id6836001774) · [Android beta](#android-beta) · [Docs](https://inotsleep.com/projects/detour/wiki) · [Discussions](https://github.com/INotSleep/Detour/discussions) · [Security design](docs/teams.md) · [Build from source](#build-from-source)
+[**Download**](https://github.com/INotSleep/Detour/releases/latest) · [Website](https://detourssh.com) · [App Store](https://apps.apple.com/app/id6836001774) · [Android beta](#android-beta) · [Docs](https://detourssh.com/docs/) · [Discussions](https://github.com/INotSleep/Detour/discussions) · [Security design](docs/teams.md) · [Build from source](#build-from-source)
 
 <img src="docs/images/demo.gif" alt="Connecting to a server, running commands, opening its files below the terminal and giving a teammate access to a host" width="100%">
 
@@ -31,8 +31,8 @@ encrypted end to end and signed on every change.
 - **All your devices.** Your vault syncs between them. A new device joins with a one-time code.
 - **iPhone, iPad and Android.** [Detour SSH](https://apps.apple.com/app/id6836001774) on the App Store, and in [beta](#android-beta) on Google Play: the terminal with a key bar of your own, files over SFTP, keys, snippets, unlocking with Face ID or a fingerprint, sync and teams.
 - **Teams.** Access per host, key and snippet, per person. Every change is in the history: who made it, from which device, every version of a host, key, snippet or tunnel, and a way back.
-- **Command line.** `detour` does everything the app does, in a terminal and on servers without a desktop. [More](https://inotsleep.com/projects/detour/wiki/command-line/cli)
-- **AI agents.** Claude Code, Codex, Cursor and others work on your servers over MCP, only where and for as long as you allow, without ever seeing a password or key. [More](https://inotsleep.com/projects/detour/wiki/command-line/agents)
+- **Command line.** `detour` does everything the app does, in a terminal and on servers without a desktop. [More](https://detourssh.com/docs/command-line/cli/)
+- **AI agents.** Claude Code, Codex, Cursor and others work on your servers over MCP, only where and for as long as you allow, without ever seeing a password or key. [More](https://detourssh.com/docs/command-line/agents/)
 
 <p>
   <img src="docs/images/hosts.png" alt="Hosts" width="49%">
