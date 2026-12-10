@@ -1,7 +1,7 @@
 import { useT } from "../i18n";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { Check, Eye, EyeOff, Loader2, X, type LucideIcon } from "lucide-react";
+import { Check, Eye, EyeOff, Loader2, Minus, X, type LucideIcon } from "lucide-react";
 import type { ToastInput } from "../lib/store";
 
 /* ---------- buttons ---------- */
@@ -147,24 +147,30 @@ export function PasswordInput({ value, onChange, placeholder, invalid, autoFocus
   );
 }
 
-export function Checkbox({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
+/** `mixed`: some of what it stands for is picked (a vault with some of its hosts); clicking picks all. */
+export function Checkbox({ checked, mixed, onChange, children }: { checked: boolean; mixed?: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
+  const partly = mixed && !checked;
   return (
-    <label className="checkbox">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      <span className="checkbox-box"><Check size={12} strokeWidth={3} /></span>
-      <span>{children}</span>
+    <label className={`checkbox ${partly ? "mixed" : ""}`}>
+      <input type="checkbox" checked={checked} aria-checked={partly ? "mixed" : checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="checkbox-box">{partly ? <Minus size={12} strokeWidth={3} /> : <Check size={12} strokeWidth={3} />}</span>
+      <span className="checkbox-text">{children}</span>
     </label>
   );
 }
 
-export function Segmented<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+/** `marked`: an option to point out (what an agent asked for), with `markedTip` as its tooltip. */
+export function Segmented<T extends string>({ value, options, onChange, className, marked, markedTip }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; className?: string; marked?: T; markedTip?: string }) {
   return (
-    <div className="segmented" role="radiogroup">
-      {options.map((o) => (
-        <button type="button" role="radio" aria-checked={value === o.value} key={o.value} className={value === o.value ? "on" : ""} onClick={() => onChange(o.value)}>
-          {o.label}
-        </button>
-      ))}
+    <div className={`segmented ${className ?? ""}`} role="radiogroup">
+      {options.map((o) => {
+        const mark = marked === o.value && value !== o.value;
+        return (
+          <button type="button" role="radio" aria-checked={value === o.value} key={o.value} className={`${value === o.value ? "on" : ""} ${mark ? "marked" : ""}`} title={mark ? markedTip : undefined} onClick={() => onChange(o.value)}>
+            {o.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -188,6 +194,8 @@ interface ModalProps {
   onSubmit?: () => void;
   /** A question that gives something away (access, trust): nothing in it has the keyboard at first, so a key meant for another window answers nothing. */
   guarded?: boolean;
+  /** Tall content: the body scrolls within the window's height, the title and the buttons stay. */
+  scroll?: boolean;
 }
 
 /** How long a question that gives something away waits before it can be answered. */
@@ -227,7 +235,7 @@ const openModals: object[] = [];
 /** Whether a dialog is open: shortcuts for what lies behind it wait. */
 export const modalOpen = () => openModals.length > 0;
 
-export function Modal({ title, onClose, children, footer, width = 440, onSubmit, guarded }: ModalProps) {
+export function Modal({ title, onClose, children, footer, width = 440, onSubmit, guarded, scroll }: ModalProps) {
   const t = useT().common;
   const ref = useRef<HTMLFormElement>(null);
   const [self] = useState(() => ({}));
@@ -255,7 +263,7 @@ export function Modal({ title, onClose, children, footer, width = 440, onSubmit,
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <form
         ref={ref}
-        className="modal"
+        className={`modal ${scroll ? "modal-scroll" : ""}`}
         style={{ width }}
         tabIndex={guarded ? -1 : undefined}
         role="dialog"

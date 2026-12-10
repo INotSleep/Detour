@@ -355,6 +355,7 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .checkbox:hover .checkbox-box { border-color: color-mix(in srgb, var(--text) 30%, transparent); }
 .checkbox input:checked + .checkbox-box { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .checkbox input:focus-visible + .checkbox-box { outline: 2px solid var(--accent); outline-offset: 1px; }
+.checkbox.mixed .checkbox-box { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 
 .dropzone { display: flex; flex-direction: column; border-radius: var(--r); border: 1px solid var(--line-strong); background: var(--input); transition: border-color 0.12s, background 0.12s; }
 .dropzone:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -378,6 +379,11 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .segmented button { flex: 1; height: 26px; padding: 0 10px; border-radius: 6px; color: var(--muted); font-weight: 550; white-space: nowrap; transition: background 0.12s, color 0.12s; }
 .segmented button:hover { color: var(--text); }
 .segmented button.on { background: var(--press); color: var(--text); }
+/* Options of equal width, as wide as the place it fills. */
+.segmented.segmented-fill { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+/* What an agent asked for, when another option is picked. */
+.segmented button.marked { position: relative; }
+.segmented button.marked::after { content: ""; position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 
 .switch { width: 34px; height: 20px; border-radius: 10px; background: var(--press); position: relative; flex: none; transition: background 0.15s; }
 .switch .knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; display: grid; place-items: center; color: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: transform 0.15s var(--ease); }
@@ -758,6 +764,10 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 18px 20px 18px; }
 .modal-foot-left { margin-right: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
 .modal-foot-left .muted { display: inline-flex; align-items: center; gap: 6px; }
+/* Tall content: only the body scrolls, the title and the buttons stay in view. */
+.modal-scroll { display: flex; flex-direction: column; max-height: calc(100vh - 48px); }
+.modal-scroll .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 14px; }
+.modal-scroll .modal-foot { border-top: 1px solid var(--line); padding-top: 14px; }
 
 /* ============ menu ============ */
 
@@ -1225,11 +1235,25 @@ body.resizing-col, body.resizing-col * { cursor: row-resize !important; }
 .mcp-client-actions { display: flex; align-items: center; gap: 8px; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .section-head .section-title { margin: 0; }
-.agent-reach { display: flex; flex-direction: column; gap: 10px; max-height: 210px; overflow-y: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r); }
-.agent-vault { display: flex; flex-direction: column; gap: 6px; }
-.agent-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-left: 26px; }
-.agent-sub { width: 100%; font-size: 11.5px; color: var(--muted); }
-.agent-scopes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+.agent-sub { font-size: 11.5px; color: var(--muted); }
+.agent-group .segmented-fill { align-self: stretch; }
+.agent-search { position: relative; margin-bottom: 6px; }
+.agent-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.agent-search .input { padding-left: 30px; }
+.agent-tree { display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--line); border-radius: var(--r); }
+.agent-vault { display: flex; flex-direction: column; }
+.agent-vault-row { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 8px; border-radius: 6px; cursor: pointer; }
+.agent-vault-row:hover { background: var(--hover); }
+.agent-vault-row .checkbox { color: var(--text); }
+.agent-count { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.agent-chevron { flex: none; color: var(--muted); }
+.agent-vault-items { display: flex; flex-direction: column; gap: 6px; padding: 2px 8px 10px 34px; }
+.agent-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 16px; }
+.agent-grid .checkbox { max-width: 100%; min-width: 0; }
+.agent-grid .checkbox-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-levels { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px 16px; }
+.agent-level { display: contents; }
+.agent-level-name { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crash { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); color: var(--text); padding: 24px; }
 .crash-box { width: min(640px, 100%); display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
 .crash-box h1 { margin: 0; font-size: 20px; font-weight: 650; }

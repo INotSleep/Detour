@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Bot, Check, ChevronDown, ChevronUp, Loader2, Plus, TriangleAlert } from "lucide-react";
-import { AGENT_SCOPES, api, errorText, type AgentReach, type AgentRequest, type AgentRun, type McpClient, type AgentScope, type AgentToken, type AgentTtl } from "../lib/api";
+import { Bot, Check, ChevronDown, ChevronUp, Loader2, Plus, Search, TriangleAlert } from "lucide-react";
+import { api, errorText, type AgentReach, type AgentRequest, type AgentRun, type McpClient, type AgentScope, type AgentToken, type AgentTtl } from "../lib/api";
 import { copyText, formatAgo, useStore } from "../lib/store";
 import { listGroups } from "../lib/groups";
 import type { Workspace } from "../lib/types";
@@ -31,33 +31,18 @@ export function AgentRequestDialog({ request, onDone }: { request: AgentRequest;
 
 function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { type: "access" }>; onDone: () => void }) {
   const t = useT().agents;
-  const { ws, toast } = useStore();
-  const key = (h: { vaultId: string; hostId: string }) => `${h.vaultId}/${h.hostId}`;
-  const [hosts, setHosts] = useState(() => new Set(request.hosts.map(key)));
+  const { toast } = useStore();
+  const [picks, setPicks] = useState<Picks>(() => new Set(request.hosts.map((h) => `h|${h.vaultId}|${h.hostId}`)));
   const [scopes, setScopes] = useState(() => new Set(request.scopes));
   const [ttl, setTtl] = useState<AgentTtl>(request.ttl);
   const [busy, setBusy] = useState(false);
-  const toggle = <T,>(set: Set<T>, v: T, on: boolean) => {
-    const next = new Set(set);
-    if (on) next.add(v);
-    else next.delete(v);
-    return next;
-  };
-
-  // Instead of the hosts asked for: everything in their vault, or in their group, so the next ones don't ask.
-  const vaults = [...new Set(request.hosts.map((h) => h.vaultId))];
-  const vault = vaults.length === 1 ? ws.vaults.find((v) => v.id === vaults[0]) : undefined;
-  const groupsOf = [...new Set(request.hosts.map((h) => ws.hosts.find((x) => x.id === h.hostId && x.vaultId === h.vaultId)?.group ?? ""))];
-  const group = vault && groupsOf.length === 1 && groupsOf[0] ? groupsOf[0] : null;
-  const [wide, setWide] = useState<"asked" | "vault" | "group">("asked");
-  const reach: AgentReach[] = vault && wide === "vault" ? [{ type: "vault", vaultId: vault.id }] : vault && group && wide === "group" ? [{ type: "group", vaultId: vault.id, name: group }] : [];
 
   const answer = async (allow: boolean) => {
     if (busy) return;
     setBusy(true);
     try {
-      const picked = reach.length ? [] : request.hosts.filter((h) => hosts.has(key(h))).map((h) => ({ vaultId: h.vaultId, hostId: h.hostId }));
-      const got = await api.agentsAnswer(request.id, allow, allow ? { ttl, scopes: [...scopes], hosts: picked, reach } : {});
+      const { reach, hosts } = accessOf(picks);
+      const got = await api.agentsAnswer(request.id, allow, allow ? { ttl, scopes: [...scopes], hosts, reach } : {});
       if (allow && got) {
         toast({
           text: t.access.granted(marked(request.agent)),
@@ -72,12 +57,13 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
   };
 
   const settled = useSettled();
-  const canAllow = (reach.length > 0 || hosts.size > 0) && scopes.size > 0 && settled;
+  const canAllow = picks.size > 0 && scopes.size > 0 && settled;
   return (
     <Modal
       title={t.access.title(marked(request.agent))}
-      width={500}
+      width={520}
       guarded
+      scroll
       onClose={() => void answer(false)}
       onSubmit={() => canAllow && void answer(true)}
       footer={
@@ -90,39 +76,245 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
       {request.reason && <div className="agent-reason">{marked(request.reason)}</div>}
       <div className="agent-group">
         <span className="agent-label">{t.access.hosts}</span>
-        {vault && (
-          <Segmented
-            value={wide}
-            onChange={setWide}
-            options={[
-              { value: "asked" as const, label: t.widen.asked },
-              ...(group ? [{ value: "group" as const, label: t.widen.group(group) }] : []),
-              { value: "vault" as const, label: t.widen.vault(vault.name) },
-            ]}
-          />
-        )}
-        {wide === "asked" &&
-          request.hosts.map((h) => (
-            <Checkbox key={key(h)} checked={hosts.has(key(h))} onChange={(on) => setHosts((s) => toggle(s, key(h), on))}>
-              {hostName(h)}
-            </Checkbox>
-          ))}
+        <HostPicker picks={picks} setPicks={setPicks} only={request.hosts} />
       </div>
       <div className="agent-group">
         <span className="agent-label">{t.access.rights}</span>
-        <div className="agent-scopes">
-          {AGENT_SCOPES.map((sc) => (
-          <Checkbox key={sc} checked={scopes.has(sc)} onChange={(on) => setScopes((s) => toggle(s, sc, on))}>
-            {t.scopes[sc]}
-          </Checkbox>
-          ))}
-        </div>
+        <ScopeLevels scopes={scopes} setScopes={setScopes} asked={request.scopes} />
       </div>
       <div className="agent-group">
         <span className="agent-label">{t.access.ttl}</span>
-        <Segmented value={ttl} onChange={setTtl} options={TTLS.map((v) => ({ value: v, label: t.ttl[v] }))} />
+        <Segmented className="segmented-fill" value={ttl} onChange={setTtl} options={TTLS.map((v) => ({ value: v, label: t.ttl[v] }))} />
       </div>
     </Modal>
+  );
+}
+
+/* ---------- what an access covers: an agent's request and Settings → AI agents edit it alike ---------- */
+
+/** Picks by key: "all", "v|<vault>", "g|<vault>|<name>", "m|<vault>|<id>", "h|<vault>|<host>". */
+type Picks = Set<string>;
+
+function accessOf(picks: Picks): { reach: AgentReach[]; hosts: { vaultId: string; hostId: string }[] } {
+  const reach: AgentReach[] = [];
+  const hosts: { vaultId: string; hostId: string }[] = [];
+  for (const k of picks) {
+    const [kind, v = "", ...rest] = k.split("|");
+    const x = rest.join("|");
+    if (kind === "all") reach.push({ type: "all" });
+    else if (kind === "v") reach.push({ type: "vault", vaultId: v });
+    else if (kind === "g") reach.push({ type: "group", vaultId: v, name: x });
+    else if (kind === "m") reach.push({ type: "myGroup", vaultId: v, id: x });
+    else if (kind === "h") hosts.push({ vaultId: v, hostId: x });
+  }
+  return { reach, hosts };
+}
+
+/** Rights as levels, each holding the one before it: what the checkboxes of scopes meant one by one. */
+const LEVELS: { key: "terminal" | "files" | "tunnels" | "vault" | "hostkeys"; steps: ("terminalAsk" | "terminalFree" | "filesRead" | "filesWrite" | "tunnelsStart" | "vaultEdit" | "hostkeysAccept")[]; scopes: AgentScope[][] }[] = [
+  { key: "terminal", steps: ["terminalAsk", "terminalFree"], scopes: [["connect"], ["connect", "exec"]] },
+  { key: "files", steps: ["filesRead", "filesWrite"], scopes: [["files:read"], ["files:read", "files:write"]] },
+  { key: "tunnels", steps: ["tunnelsStart"], scopes: [["tunnels"]] },
+  { key: "vault", steps: ["vaultEdit"], scopes: [["vault:edit"]] },
+  { key: "hostkeys", steps: ["hostkeysAccept"], scopes: [["hostkeys:new"]] },
+];
+/** A row's level in a set of scopes: the highest whose own scope is there ("exec" alone is "without asking"). */
+const levelOf = (row: (typeof LEVELS)[number], scopes: Iterable<AgentScope>) => {
+  const have = new Set(scopes);
+  for (let i = row.scopes.length - 1; i >= 0; i--) if (have.has(row.scopes[i][row.scopes[i].length - 1])) return String(i + 1);
+  return "0";
+};
+/** The rows no level of `LEVELS` stands for are kept as they are. */
+function ScopeLevels({ scopes, setScopes, asked }: { scopes: Set<AgentScope>; setScopes: (s: Set<AgentScope>) => void; asked?: AgentScope[] }) {
+  const t = useT().agents.levels;
+  return (
+    <div className="agent-levels">
+      {LEVELS.map((row) => (
+        <div key={row.key} className="agent-level">
+          <span className="agent-level-name">{t[row.key]}</span>
+          <Segmented
+            className="segmented-fill"
+            value={levelOf(row, scopes)}
+            marked={asked ? levelOf(row, asked) : undefined}
+            markedTip={t.asked}
+            onChange={(v) => {
+              const next = new Set([...scopes].filter((s) => !row.scopes.flat().includes(s)));
+              if (v !== "0") for (const s of row.scopes[Number(v) - 1]) next.add(s);
+              setScopes(next);
+            }}
+            options={[{ value: "0", label: t.no }, ...row.steps.map((step, i) => ({ value: String(i + 1), label: t[step] }))]}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The hosts an access reaches, vault by vault. Settings (no `only`): a vault picked whole (its hosts
+ * to come too), its groups, hosts one by one, or every host. An agent's request (`only`: the hosts
+ * it asked for, the core gives no others by name): those hosts, a vault's checkbox picking all of
+ * its asked ones, nothing wider.
+ */
+function HostPicker({ picks, setPicks, only }: { picks: Picks; setPicks: (f: (p: Picks) => Picks) => void; only?: { vaultId: string; hostId: string; label: string }[] }) {
+  const tt = useT();
+  const t = tt.agents.rule;
+  const { ws } = useStore();
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const all = picks.has("all");
+
+  const vaults = [...ws.vaults]
+    .sort((a, b) => (a.kind === "personal" ? -1 : b.kind === "personal" ? 1 : 0))
+    .filter((v) => !only || only.some((h) => h.vaultId === v.id));
+  const rows = vaults.map((v) => {
+    const vHosts = ws.hosts.filter((h) => h.vaultId === v.id);
+    const offered = only ? only.filter((h) => h.vaultId === v.id).map((h) => ({ id: h.hostId, label: h.label, group: vHosts.find((x) => x.id === h.hostId)?.group ?? "" })) : vHosts.map((h) => ({ id: h.id, label: h.label, group: h.group }));
+    const shared = listGroups(vHosts, ws.groups.filter((g) => g.vaultId === v.id), false).filter((g) => g.name);
+    const mine = v.kind === "team" ? ws.layouts[v.id]?.groups ?? [] : [];
+    return { v, offered, shared: only ? [] : shared, mine: only ? [] : mine, size: vHosts.length };
+  });
+  const total = rows.reduce((n, r) => n + r.offered.length, 0);
+
+  const edit = (f: (next: Picks) => void) =>
+    setPicks((p) => {
+      const next = new Set(p);
+      f(next);
+      return next;
+    });
+  /** A vault picked whole becomes its hosts one by one, so one of them can be left out. */
+  const unwhole = (next: Picks, r: (typeof rows)[number]) => {
+    if (!next.delete(`v|${r.v.id}`)) return;
+    for (const h of r.offered) next.add(`h|${r.v.id}|${h.id}`);
+  };
+
+  return (
+    <div className="agent-hosts">
+      {total > 6 && (
+        <div className="agent-search">
+          <Search size={14} />
+          <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t.search} />
+        </div>
+      )}
+      <div className="agent-tree">
+        {!only && (
+          <div className="agent-vault-row">
+            <Checkbox checked={all} onChange={(on) => edit((n) => (on ? n.add("all") : n.delete("all")))}>{t.all}</Checkbox>
+          </div>
+        )}
+        {!all &&
+          rows.map((r) => {
+            const { v } = r;
+            const vMatch = !q || marked(v.name).toLowerCase().includes(q);
+            const hosts = r.offered.filter((h) => vMatch || h.label.toLowerCase().includes(q));
+            const shared = r.shared.filter((g) => vMatch || g.name.toLowerCase().includes(q));
+            const mine = r.mine.filter((g) => vMatch || g.name.toLowerCase().includes(q));
+            if (!r.offered.length || (!hosts.length && !shared.length && !mine.length)) return null;
+            const whole = picks.has(`v|${v.id}`);
+            const pickedGroups = new Set(r.shared.filter((g) => picks.has(`g|${v.id}|${g.name}`)).map((g) => g.name));
+            const pickedMine = r.mine.filter((g) => picks.has(`m|${v.id}|${g.id}`));
+            const covered = (h: { id: string; group: string }) => whole || picks.has(`h|${v.id}|${h.id}`) || pickedGroups.has(h.group) || pickedMine.some((g) => g.hosts.includes(h.id));
+            const count = r.offered.filter(covered).length;
+            const some = count > 0 || pickedGroups.size > 0 || pickedMine.length > 0;
+            const full = whole || count === r.offered.length;
+            const expanded = open.has(v.id) || !!q;
+            return (
+              <div key={v.id} className="agent-vault">
+                <div
+                  className="agent-vault-row"
+                  onClick={() => setOpen((s) => {
+                    const next = new Set(s);
+                    if (!next.delete(v.id)) next.add(v.id);
+                    return next;
+                  })}
+                >
+                  <span onClick={(e) => e.stopPropagation()}>
+                    <Checkbox
+                      checked={full}
+                      mixed={some}
+                      onChange={(on) =>
+                        edit((n) => {
+                          for (const k of [...n]) if (k.startsWith(`h|${v.id}|`) || k.startsWith(`g|${v.id}|`) || k.startsWith(`m|${v.id}|`)) n.delete(k);
+                          n.delete(`v|${v.id}`);
+                          if (on && only) for (const h of r.offered) n.add(`h|${v.id}|${h.id}`);
+                          else if (on) n.add(`v|${v.id}`);
+                        })
+                      }
+                    >
+                      {marked(v.name)}
+                    </Checkbox>
+                  </span>
+                  <span className="agent-count">{whole ? t.allCount(r.size) : t.count(count, r.offered.length)}</span>
+                  {expanded ? <ChevronUp size={15} className="agent-chevron" /> : <ChevronDown size={15} className="agent-chevron" />}
+                </div>
+                {expanded && (
+                  <div className="agent-vault-items">
+                    {(shared.length > 0 || mine.length > 0) && (
+                      <>
+                        <span className="agent-sub">{t.groups}</span>
+                        <div className="agent-grid">
+                          {shared.map((g) => (
+                            <Checkbox key={g.key} checked={whole || pickedGroups.has(g.name)} onChange={(on) => edit((n) => {
+                              unwhole(n, r);
+                              if (on) n.add(`g|${v.id}|${g.name}`);
+                              else {
+                                n.delete(`g|${v.id}|${g.name}`);
+                                for (const h of r.offered) if (h.group === g.name) n.delete(`h|${v.id}|${h.id}`);
+                              }
+                            })}>
+                              {marked(g.name)}
+                            </Checkbox>
+                          ))}
+                          {mine.map((g) => (
+                            <Checkbox key={g.id} checked={whole || picks.has(`m|${v.id}|${g.id}`)} onChange={(on) => edit((n) => {
+                              unwhole(n, r);
+                              if (on) n.add(`m|${v.id}|${g.id}`);
+                              else {
+                                n.delete(`m|${v.id}|${g.id}`);
+                                for (const id of g.hosts) n.delete(`h|${v.id}|${id}`);
+                              }
+                            })}>
+                              {marked(g.name)} <span className="muted">({t.mine})</span>
+                            </Checkbox>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                    {hosts.length > 0 && (
+                      <>
+                        <span className="agent-sub">{t.single}</span>
+                        <div className="agent-grid">
+                          {hosts.map((h) => (
+                            <Checkbox key={h.id} checked={covered(h)} onChange={(on) => edit((n) => {
+                              unwhole(n, r);
+                              if (on) n.add(`h|${v.id}|${h.id}`);
+                              else {
+                                n.delete(`h|${v.id}|${h.id}`);
+                                // Left out of a group picked as a whole: the group's other hosts stay, one by one.
+                                for (const g of [...r.shared.filter((x) => n.has(`g|${v.id}|${x.name}`) && x.name === h.group)]) {
+                                  n.delete(`g|${v.id}|${g.name}`);
+                                  for (const o of r.offered) if (o.group === g.name && o.id !== h.id) n.add(`h|${v.id}|${o.id}`);
+                                }
+                                for (const g of r.mine.filter((x) => n.has(`m|${v.id}|${x.id}`) && x.hosts.includes(h.id))) {
+                                  n.delete(`m|${v.id}|${g.id}`);
+                                  for (const id of g.hosts) if (id !== h.id && r.offered.some((o) => o.id === id)) n.add(`h|${v.id}|${id}`);
+                                }
+                              }
+                            })}>
+                              {marked(h.label)}
+                            </Checkbox>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+      </div>
+    </div>
   );
 }
 
@@ -252,15 +444,14 @@ const OTHER = "other:";
 function RuleDialog({ token, onClose, onSaved }: { token: AgentToken | null; onClose: () => void; onSaved: () => void }) {
   const tt = useT();
   const t = tt.agents;
-  const { ws, toast } = useStore();
+  const { toast } = useStore();
   const [clients, setClients] = useState<McpClient[] | null>(null);
   useEffect(() => void api.mcpClients().then((c) => setClients(c.filter((x) => x.installed))).catch(() => setClients([])), []);
   const [client, setClient] = useState<string | null>(null);
   const picked = client ?? clients?.[0]?.id ?? OTHER;
   const [name, setName] = useState("");
 
-  // Picks by key: "all", "v|<vault>", "g|<vault>|<name>", "m|<vault>|<id>", "h|<vault>|<host>".
-  const [picks, setPicks] = useState<Set<string>>(() => {
+  const [picks, setPicks] = useState<Picks>(() => {
     const out = new Set<string>();
     for (const r of token?.reach ?? []) {
       out.add(r.type === "all" ? "all" : r.type === "vault" ? `v|${r.vaultId}` : r.type === "group" ? `g|${r.vaultId}|${r.name}` : `m|${r.vaultId}|${r.id}`);
@@ -272,25 +463,7 @@ function RuleDialog({ token, onClose, onSaved }: { token: AgentToken | null; onC
   const [ttl, setTtl] = useState<AgentTtl | null>(token ? null : "never");
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
-  const pick = (k: string, on: boolean) =>
-    setPicks((s) => {
-      const next = new Set(s);
-      if (on) next.add(k);
-      else next.delete(k);
-      return next;
-    });
-
-  const reach: AgentReach[] = [];
-  const hosts: { vaultId: string; hostId: string }[] = [];
-  for (const k of picks) {
-    const [kind, v = "", ...rest] = k.split("|");
-    const x = rest.join("|");
-    if (kind === "all") reach.push({ type: "all" });
-    else if (kind === "v") reach.push({ type: "vault", vaultId: v });
-    else if (kind === "g") reach.push({ type: "group", vaultId: v, name: x });
-    else if (kind === "m") reach.push({ type: "myGroup", vaultId: v, id: x });
-    else if (kind === "h") hosts.push({ vaultId: v, hostId: x });
-  }
+  const { reach, hosts } = accessOf(picks);
   const agent = token?.agent ?? (picked === OTHER ? name.trim() : clients?.find((c) => c.id === picked)?.name ?? "");
   const error = !agent ? t.rule.nameRequired : !reach.length && !hosts.length ? t.rule.pickHosts : !scopes.size ? t.rule.pickRights : null;
 
@@ -319,13 +492,12 @@ function RuleDialog({ token, onClose, onSaved }: { token: AgentToken | null; onC
     setBusy(false);
   };
 
-  const all = picks.has("all");
-  const vaults = [...ws.vaults].sort((a, b) => (a.kind === "personal" ? -1 : b.kind === "personal" ? 1 : 0));
   if (!clients) return null;
   return (
     <Modal
       title={token ? t.rule.title(marked(token.agent)) : t.rule.titleNew}
-      width={560}
+      width={520}
+      scroll
       onClose={onClose}
       onSubmit={() => void save()}
       footer={
@@ -339,7 +511,7 @@ function RuleDialog({ token, onClose, onSaved }: { token: AgentToken | null; onC
       {!token && (
         <div className="agent-group">
           <span className="agent-label">{t.rule.agent}</span>
-          <Segmented value={picked} onChange={setClient} options={[...clients.map((c) => ({ value: c.id, label: c.name })), { value: OTHER, label: t.rule.other }]} />
+          <Segmented className="segmented-fill" value={picked} onChange={setClient} options={[...clients.map((c) => ({ value: c.id, label: c.name })), { value: OTHER, label: t.rule.other }]} />
           {picked === OTHER && (
             <Field label={t.rule.name}>
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Codex" autoFocus />
@@ -349,68 +521,15 @@ function RuleDialog({ token, onClose, onSaved }: { token: AgentToken | null; onC
       )}
       <div className="agent-group">
         <span className="agent-label">{t.rule.hosts}</span>
-        <div className="agent-reach">
-          <Checkbox checked={all} onChange={(on) => pick("all", on)}>{t.rule.all}</Checkbox>
-          {!all &&
-            vaults.map((v) => {
-              const whole = picks.has(`v|${v.id}`);
-              const vHosts = ws.hosts.filter((h) => h.vaultId === v.id);
-              const shared = listGroups(vHosts, ws.groups.filter((g) => g.vaultId === v.id), false).filter((g) => g.name);
-              const mine = v.kind === "team" ? ws.layouts[v.id]?.groups ?? [] : [];
-              if (!vHosts.length) return null;
-              return (
-                <div key={v.id} className="agent-vault">
-                  <Checkbox checked={whole} onChange={(on) => pick(`v|${v.id}`, on)}>{t.rule.whole(v.name)}</Checkbox>
-                  {!whole && (shared.length > 0 || mine.length > 0) && (
-                    <div className="agent-picks">
-                      <span className="agent-sub">{t.rule.groups}</span>
-                      {shared.map((g) => (
-                        <Checkbox key={g.key} checked={picks.has(`g|${v.id}|${g.name}`)} onChange={(on) => pick(`g|${v.id}|${g.name}`, on)}>{g.name}</Checkbox>
-                      ))}
-                      {mine.map((g) => (
-                        <Checkbox key={g.id} checked={picks.has(`m|${v.id}|${g.id}`)} onChange={(on) => pick(`m|${v.id}|${g.id}`, on)}>
-                          {g.name} <span className="muted">({t.rule.mine})</span>
-                        </Checkbox>
-                      ))}
-                    </div>
-                  )}
-                  {!whole && (
-                    <div className="agent-picks">
-                      <span className="agent-sub">{t.rule.single}</span>
-                      {vHosts.map((h) => (
-                        <Checkbox key={h.id} checked={picks.has(`h|${v.id}|${h.id}`)} onChange={(on) => pick(`h|${v.id}|${h.id}`, on)}>{h.label}</Checkbox>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-        </div>
+        <HostPicker picks={picks} setPicks={setPicks} />
       </div>
       <div className="agent-group">
         <span className="agent-label">{t.access.rights}</span>
-        <div className="agent-scopes">
-          {AGENT_SCOPES.map((sc) => (
-          <Checkbox
-            key={sc}
-            checked={scopes.has(sc)}
-            onChange={(on) =>
-              setScopes((s) => {
-                const next = new Set(s);
-                if (on) next.add(sc);
-                else next.delete(sc);
-                return next;
-              })
-            }
-          >
-            {t.scopes[sc]}
-          </Checkbox>
-          ))}
-        </div>
+        <ScopeLevels scopes={scopes} setScopes={setScopes} />
       </div>
       <div className="agent-group">
         <span className="agent-label">{t.access.ttl}</span>
-        <Segmented value={ttl ?? ("" as AgentTtl)} onChange={setTtl} options={TTLS.map((v) => ({ value: v, label: t.ttl[v] }))} />
+        <Segmented className="segmented-fill" value={ttl ?? ("" as AgentTtl)} onChange={setTtl} options={TTLS.map((v) => ({ value: v, label: t.ttl[v] }))} />
       </div>
     </Modal>
   );

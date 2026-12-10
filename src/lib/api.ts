@@ -13,7 +13,7 @@ import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { fakeKeyMaterial, parseCertificate, parsePrivateKey } from "./keys";
-import { mockSecrets } from "./mockData";
+import { mockSecrets, mockWorkspace } from "./mockData";
 import { mockFiles } from "./mockFiles";
 import { mockLocal } from "./mockLocal";
 import type { ActivityItem, Coll, Conflict, Group, GroupPrefs, Host, KeyCertificate, Layout, Level, OwnLogin, Problem, ProxyKind, ProxySecret, Role, SavedProxy, Snippet, SshKey, Tunnel } from "./types";
@@ -544,6 +544,12 @@ export interface OpenedSession {
 function demoAgentAsks(): AgentRequest[] {
   const host = { vaultId: "acme", hostId: "h10", label: "api-1", team: "Acme Infra" };
   if (/[?&]agentAsk\b/.test(location.search)) return [{ id: "r1", at: Date.now(), agent: "Claude Code", type: "access", hosts: [host], scopes: ["connect", "files:read"], ttl: "1d", reason: null }];
+  // Every host of the demo at once: how the request looks when an agent asks for many.
+  if (/[?&]agentAskMany\b/.test(location.search)) {
+    const ws = mockWorkspace();
+    const hosts = ws.hosts.map((h) => ({ vaultId: h.vaultId, hostId: h.id, label: h.label, team: ws.vaults.find((v) => v.id === h.vaultId && v.kind === "team")?.name ?? null }));
+    return [{ id: "r3", at: Date.now(), agent: "Claude Code", type: "access", hosts, scopes: ["connect"], ttl: "2h", reason: "Find out why the API returns 502 on every host" }];
+  }
   if (/[?&]agentCommand\b/.test(location.search)) return [{ id: "r2", at: Date.now(), agent: "Claude Code", type: "command", tokenId: "t1", host, command: "systemctl restart api" }];
   return [];
 }
