@@ -61,8 +61,14 @@ pub async fn approve(ctx: &Ctx) -> Res<()> {
         let agent = visible(&s(&p["agent"]));
         let answer = if p["type"] == "access" {
             let hosts: Vec<String> = p["hosts"].as_array().into_iter().flatten().map(host_name).collect();
+            let snippets: Vec<String> = if p["everySnippet"] == true { vec![t().all_snippets.to_string()] } else { p["snippets"].as_array().into_iter().flatten().map(snippet_name).collect() };
             eprintln!("\n{agent} {}", t().asks_access);
-            eprintln!("  {}: {}", t().label_hosts, hosts.join(", "));
+            if !hosts.is_empty() {
+                eprintln!("  {}: {}", t().label_hosts, hosts.join(", "));
+            }
+            if !snippets.is_empty() {
+                eprintln!("  {}: {}", t().label_snippets, snippets.join(", "));
+            }
             eprintln!("  {}: {}", t().label_scopes, scopes(&p["scopes"]));
             if let Some(reason) = p["reason"].as_str() {
                 eprintln!("  {}: {}", t().label_reason, visible(reason));
@@ -138,12 +144,37 @@ pub struct RuleOpts {
     pub edit: bool,
     #[arg(long)]
     pub accept_new_keys: bool,
+    #[arg(long = "snippet", value_name = "SNIPPET")]
+    pub snippets: Vec<String>,
+    #[arg(long)]
+    pub edit_snippets: bool,
     #[arg(long, value_parser = TTLS)]
     pub ttl: Option<String>,
 }
 
+/// Every snippet the person has, theirs and their teams', as `{ vaultId, id, name, team }`.
+async fn all_snippets(ctx: &Ctx) -> Res<Vec<Value>> {
+    let mine = ctx.c.call("vault_get", json!({})).await?;
+    let mut out: Vec<Value> = mine["snippets"].as_array().into_iter().flatten().map(|x| json!({ "vaultId": crate::cmds::PERSONAL, "id": x["id"], "name": x["name"], "team": null })).collect();
+    let teams = ctx.c.call("teams_list", json!({})).await.unwrap_or(json!([]));
+    for tm in teams.as_array().into_iter().flatten() {
+        for x in tm["view"]["data"]["snippets"].as_array().into_iter().flatten() {
+            out.push(json!({ "vaultId": tm["id"], "id": x["id"], "name": x["name"], "team": tm["view"]["name"] }));
+        }
+    }
+    Ok(out)
+}
+
+/// A snippet as shown: its name, `team/name` for a team's.
+fn snippet_name(x: &Value) -> String {
+    visible(&match x["team"].as_str() {
+        Some(team) => format!("{team}/{}", s(&x["name"])),
+        None => s(&x["name"]),
+    })
+}
+
 /// What the options reach and allow, in the core's words.
-async fn rule_of(ctx: &Ctx, o: &RuleOpts) -> Res<(Value, Value, Value)> {
+async fn rule_of(ctx: &Ctx, o: &RuleOpts) -> Res<(Value, Value, Value, Value)> {
     let mut reach = Vec::new();
     if o.all {
         reach.push(json!({ "type": "all" }));
@@ -179,23 +210,46 @@ async fn rule_of(ctx: &Ctx, o: &RuleOpts) -> Res<(Value, Value, Value)> {
             _ => return fail(format!("{}: {name}", t().which_host)),
         }
     }
-    if reach.is_empty() && hosts.is_empty() {
+    let mut snippets = Vec::new();
+    if !o.snippets.is_empty() {
+        let known = all_snippets(ctx).await?;
+        for name in &o.snippets {
+            if name == "*" {
+                snippets.push(json!({ "type": "all" }));
+                continue;
+            }
+            let n = name.to_lowercase();
+            let found: Vec<&Value> = known.iter().filter(|x| s(&x["id"]) == *name || s(&x["name"]).to_lowercase() == n || x["team"].as_str().is_some_and(|tm| format!("{}/{}", tm.to_lowercase(), s(&x["name"]).to_lowercase()) == n)).collect();
+            match found.as_slice() {
+                [x] => snippets.push(json!({ "type": "one", "vaultId": x["vaultId"], "id": x["id"] })),
+                [] => return fail(format!("{}: {name}", t().unknown_snippet)),
+                _ => return fail(format!("{}: {name}", t().which_host)),
+            }
+        }
+    }
+    if reach.is_empty() && hosts.is_empty() && snippets.is_empty() {
         return fail(t().rule_needs_hosts);
     }
-    let mut scopes = vec![if o.exec { "exec" } else { "connect" }];
+    let mut scopes = Vec::new();
+    if !reach.is_empty() || !hosts.is_empty() {
+        scopes.push(if o.exec { "exec" } else { "connect" });
+    }
     for (on, scope) in [(o.files || o.files_write, "files:read"), (o.files_write, "files:write"), (o.tunnels, "tunnels"), (o.edit, "vault:edit"), (o.accept_new_keys, "hostkeys:new")] {
         if on {
             scopes.push(scope);
         }
     }
-    Ok((json!(reach), json!(hosts), json!(scopes)))
+    if !snippets.is_empty() {
+        scopes.push(if o.edit_snippets { "snippets:edit" } else { "snippets:run" });
+    }
+    Ok((json!(reach), json!(hosts), json!(scopes), json!(snippets)))
 }
 
 /// Gives an agent access ahead of its asking. With `client`, the token goes into that AI
 /// client's config of Detour's MCP server; otherwise it is printed, once.
 pub async fn add(ctx: &Ctx, dir: &std::path::Path, agent: &str, o: RuleOpts, client: Option<&str>) -> Res<()> {
-    let (reach, hosts, scopes) = rule_of(ctx, &o).await?;
-    let made = ctx.c.call("agents_set", json!({ "agent": agent, "reach": reach, "hosts": hosts, "scopes": scopes, "ttl": o.ttl.as_deref().unwrap_or("never") })).await?;
+    let (reach, hosts, scopes, snippets) = rule_of(ctx, &o).await?;
+    let made = ctx.c.call("agents_set", json!({ "agent": agent, "reach": reach, "hosts": hosts, "scopes": scopes, "snippets": snippets, "ttl": o.ttl.as_deref().unwrap_or("never") })).await?;
     let token = s(&made["token"]);
     match client {
         Some(id) => {
@@ -228,8 +282,16 @@ pub async fn edit(ctx: &Ctx, which: &str, o: RuleOpts) -> Res<()> {
         [] => return fail(format!("{}: {which}", t().unknown_agent)),
         _ => return fail(format!("{}: {which}", t().which_agent)),
     };
-    let (reach, hosts, scopes) = rule_of(ctx, &o).await?;
+    let (reach, hosts, scopes, snippets) = rule_of(ctx, &o).await?;
     let mut p = json!({ "id": tk["id"], "reach": reach, "hosts": hosts, "scopes": scopes });
+    // Without --snippet the snippets it names stay as they are.
+    if !o.snippets.is_empty() {
+        p["snippets"] = snippets;
+    } else if let Some(keep) = tk["scopes"].as_array().map(|l| l.iter().filter(|x| x.as_str().is_some_and(|x| x.starts_with("snippets:"))).cloned().collect::<Vec<_>>())
+        && let Some(list) = p["scopes"].as_array_mut()
+    {
+        list.extend(keep);
+    }
     if let Some(ttl) = &o.ttl {
         p["ttl"] = json!(ttl);
     }
@@ -257,6 +319,14 @@ fn reach_text(tk: &Value, teams: &Value) -> String {
         })
         .collect();
     parts.extend(tk["named"].as_array().into_iter().flatten().map(host_name));
+    for r in tk["snippets"].as_array().into_iter().flatten() {
+        match s(&r["type"]).as_str() {
+            "all" => parts.push(t().all_snippets.to_string()),
+            "vault" => parts.push(format!("{}: {}", team(&s(&r["vaultId"])), t().label_snippets.to_lowercase())),
+            _ => {}
+        }
+    }
+    parts.extend(tk["snippetNames"].as_array().into_iter().flatten().map(snippet_name));
     parts.join(", ")
 }
 

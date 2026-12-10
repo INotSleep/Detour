@@ -32,13 +32,35 @@ pub enum Scope {
     FilesWrite,
     #[serde(rename = "tunnels")]
     Tunnels,
-    /// Change hosts, snippets and tunnels of the personal vault, create and import keys;
-    /// in a team, change the hosts the token reaches.
+    /// Change hosts and tunnels of the personal vault, create and import keys; in a team, change
+    /// the hosts the token reaches. Not snippets: they run anywhere, so they have rights of their own.
     #[serde(rename = "vault:edit")]
     VaultEdit,
     /// Accept the key of a server no one has connected to yet (never a changed one).
     #[serde(rename = "hostkeys:new")]
     HostKeysNew,
+    /// See and run the snippets the token names (`AgentToken::snippets`).
+    #[serde(rename = "snippets:run")]
+    SnippetsRun,
+    /// Change and remove the snippets the token names, and add new ones (which it names then).
+    #[serde(rename = "snippets:edit")]
+    SnippetsEdit,
+}
+
+/// Scopes as kept, without the ones this version doesn't know (a later one wrote them): a token
+/// is read with less, never not at all.
+fn known_scopes<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<BTreeSet<Scope>, D::Error> {
+    let raw: Vec<serde_json::Value> = Deserialize::deserialize(d)?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+/// Snippets a token names: every snippet, a vault's (its later ones too) or one by one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SnippetReach {
+    All,
+    Vault { vault_id: String },
+    One { vault_id: String, id: String },
 }
 
 /// Hosts a token reaches by what they are in, so hosts added there later are in it too.
@@ -75,7 +97,11 @@ pub struct AgentToken {
     /// Hosts reached by what they are in, besides `hosts`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reach: Vec<Reach>,
+    #[serde(deserialize_with = "known_scopes")]
     pub scopes: BTreeSet<Scope>,
+    /// The snippets it may see and run (`snippets:run`) or change (`snippets:edit`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippets: Vec<SnippetReach>,
     pub created_at: Millis,
     /// `None`: until revoked.
     pub expires_at: Option<Millis>,
@@ -99,6 +125,21 @@ impl AgentToken {
     pub fn reaches_vault(&self, vault_id: &str) -> bool {
         self.reach.iter().any(|r| matches!(r, Reach::All) || matches!(r, Reach::Vault { vault_id: v } if v == vault_id))
     }
+
+    /// Names this snippet (itself, by its vault or all of them). Seeing it needs `snippets:run`
+    /// or `snippets:edit` besides.
+    pub fn reaches_snippet(&self, vault_id: &str, id: &str) -> bool {
+        self.snippets.iter().any(|r| match r {
+            SnippetReach::All => true,
+            SnippetReach::Vault { vault_id: v } => v == vault_id,
+            SnippetReach::One { vault_id: v, id: i } => v == vault_id && i == id,
+        })
+    }
+
+    /// May see (and so run) snippets at all.
+    pub fn sees_snippets(&self) -> bool {
+        self.may(Scope::SnippetsRun) || self.may(Scope::SnippetsEdit)
+    }
 }
 
 /// Where agents' folders are, in the data folder.
@@ -120,9 +161,9 @@ impl Store {
     }
 
     /// Saves a new token and returns it with the one copy of its secret.
-    pub fn agent_token_add(&mut self, agent: &str, hosts: BTreeSet<HostRef>, reach: Vec<Reach>, scopes: BTreeSet<Scope>, expires_at: Option<Millis>) -> Result<(AgentToken, String)> {
+    pub fn agent_token_add(&mut self, agent: &str, hosts: BTreeSet<HostRef>, reach: Vec<Reach>, scopes: BTreeSet<Scope>, snippets: Vec<SnippetReach>, expires_at: Option<Millis>) -> Result<(AgentToken, String)> {
         let secret = new_secret();
-        let token = AgentToken { id: crate::new_id(), agent: agent.to_string(), hash: hash(&secret), hosts, reach, scopes, created_at: now_ms(), expires_at };
+        let token = AgentToken { id: crate::new_id(), agent: agent.to_string(), hash: hash(&secret), hosts, reach, scopes, snippets, created_at: now_ms(), expires_at };
         let agents = &mut self.vault_mut()?.agents;
         agents.retain(|t| !t.is_expired());
         agents.push(token.clone());
@@ -137,9 +178,9 @@ impl Store {
     }
 
     /// Changes what a token reaches and allows, and until when; its secret stays.
-    pub fn agent_token_set(&mut self, id: &str, hosts: BTreeSet<HostRef>, reach: Vec<Reach>, scopes: BTreeSet<Scope>, expires_at: Option<Millis>) -> Result<AgentToken> {
+    pub fn agent_token_set(&mut self, id: &str, hosts: BTreeSet<HostRef>, reach: Vec<Reach>, scopes: BTreeSet<Scope>, snippets: Vec<SnippetReach>, expires_at: Option<Millis>) -> Result<AgentToken> {
         let t = self.vault_mut()?.agents.iter_mut().find(|t| t.id == id).ok_or_else(|| Error::NotFound { what: "token".into() })?;
-        (t.hosts, t.reach, t.scopes, t.expires_at) = (hosts, reach, scopes, expires_at);
+        (t.hosts, t.reach, t.scopes, t.snippets, t.expires_at) = (hosts, reach, scopes, snippets, expires_at);
         let t = t.clone();
         self.save()?;
         Ok(t)
@@ -234,6 +275,21 @@ impl Store {
         Ok(path)
     }
 
+    /// Snippets an agent made: they are its to see and change from then on.
+    pub fn agent_token_snippets_add(&mut self, id: &str, vault_id: &str, snippet_ids: &[String]) -> Result<()> {
+        if snippet_ids.is_empty() {
+            return Ok(());
+        }
+        let t = self.vault_mut()?.agents.iter_mut().find(|t| t.id == id).ok_or_else(|| Error::NotFound { what: "token".into() })?;
+        for s in snippet_ids {
+            let r = SnippetReach::One { vault_id: vault_id.to_string(), id: s.clone() };
+            if !t.snippets.contains(&r) {
+                t.snippets.push(r);
+            }
+        }
+        self.save()
+    }
+
     pub fn agent_token_scope_add(&mut self, id: &str, scope: Scope) -> Result<()> {
         let t = self.vault_mut()?.agents.iter_mut().find(|t| t.id == id).ok_or_else(|| Error::NotFound { what: "token".into() })?;
         t.scopes.insert(scope);
@@ -256,6 +312,17 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_with_a_right_this_version_doesnt_know_is_read_without_it() {
+        let t: AgentToken = serde_json::from_value(serde_json::json!({
+            "id": "t", "agent": "A", "hash": "h", "hosts": [], "createdAt": 1, "expiresAt": null,
+            "scopes": ["connect", "snippets:run", "something:later"],
+        }))
+        .unwrap();
+        assert_eq!(t.scopes, BTreeSet::from([Scope::Connect, Scope::SnippetsRun]));
+        assert!(t.snippets.is_empty() && t.sees_snippets() && !t.reaches_snippet("personal", "s1"));
+    }
 
     #[test]
     fn an_agents_paths_stay_in_its_folder() {

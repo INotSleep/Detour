@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Bot, Check, ChevronDown, ChevronUp, Loader2, Plus, Search, TriangleAlert } from "lucide-react";
-import { api, errorText, type AgentReach, type AgentRequest, type AgentRun, type McpClient, type AgentScope, type AgentToken, type AgentTtl } from "../lib/api";
+import { api, errorText, type AgentReach, type AgentRequest, type AgentSnippet, type AgentSnippetReach, type AgentRun, type McpClient, type AgentScope, type AgentToken, type AgentTtl } from "../lib/api";
 import { copyText, formatAgo, useStore } from "../lib/store";
 import { listGroups } from "../lib/groups";
 import type { Workspace } from "../lib/types";
@@ -33,6 +33,7 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
   const t = useT().agents;
   const { toast } = useStore();
   const [picks, setPicks] = useState<Picks>(() => new Set(request.hosts.map((h) => `h|${h.vaultId}|${h.hostId}`)));
+  const [snippetPicks, setSnippetPicks] = useState<Picks>(() => new Set(request.everySnippet ? ["all"] : request.snippets.map((x) => `s|${x.vaultId}|${x.id}`)));
   const [scopes, setScopes] = useState(() => new Set(request.scopes));
   const [ttl, setTtl] = useState<AgentTtl>(request.ttl);
   const [busy, setBusy] = useState(false);
@@ -42,7 +43,7 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
     setBusy(true);
     try {
       const { reach, hosts } = accessOf(picks);
-      const got = await api.agentsAnswer(request.id, allow, allow ? { ttl, scopes: [...scopes], hosts, reach } : {});
+      const got = await api.agentsAnswer(request.id, allow, allow ? { ttl, scopes: [...scopes], hosts, reach, snippets: snippetsOf(snippetPicks) } : {});
       if (allow && got) {
         toast({
           text: t.access.granted(marked(request.agent)),
@@ -57,7 +58,8 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
   };
 
   const settled = useSettled();
-  const canAllow = picks.size > 0 && scopes.size > 0 && settled;
+  const canAllow = (picks.size > 0 || snippetPicks.size > 0) && scopes.size > 0 && settled;
+  const withSnippets = request.everySnippet || request.snippets.length > 0 || [...scopes].some(isSnippetScope);
   return (
     <Modal
       title={t.access.title(marked(request.agent))}
@@ -74,14 +76,22 @@ function AccessDialog({ request, onDone }: { request: Extract<AgentRequest, { ty
       }
     >
       {request.reason && <div className="agent-reason">{marked(request.reason)}</div>}
-      <div className="agent-group">
-        <span className="agent-label">{t.access.hosts}</span>
-        <HostPicker picks={picks} setPicks={setPicks} only={request.hosts} />
-      </div>
+      {request.hosts.length > 0 && (
+        <div className="agent-group">
+          <span className="agent-label">{t.access.hosts}</span>
+          <HostPicker picks={picks} setPicks={setPicks} only={request.hosts} />
+        </div>
+      )}
       <div className="agent-group">
         <span className="agent-label">{t.access.rights}</span>
         <ScopeLevels scopes={scopes} setScopes={setScopes} asked={request.scopes} />
       </div>
+      {withSnippets && (
+        <div className="agent-group">
+          <span className="agent-label">{t.access.snippets}</span>
+          <SnippetPicker picks={snippetPicks} setPicks={setSnippetPicks} only={request.everySnippet ? undefined : request.snippets} />
+        </div>
+      )}
       <div className="agent-group">
         <span className="agent-label">{t.access.ttl}</span>
         <Segmented className="segmented-fill" value={ttl} onChange={setTtl} options={TTLS.map((v) => ({ value: v, label: t.ttl[v] }))} />
@@ -111,13 +121,104 @@ function accessOf(picks: Picks): { reach: AgentReach[]; hosts: { vaultId: string
 }
 
 /** Rights as levels, each holding the one before it: what the checkboxes of scopes meant one by one. */
-const LEVELS: { key: "terminal" | "files" | "tunnels" | "vault" | "hostkeys"; steps: ("terminalAsk" | "terminalFree" | "filesRead" | "filesWrite" | "tunnelsStart" | "vaultEdit" | "hostkeysAccept")[]; scopes: AgentScope[][] }[] = [
+const LEVELS: { key: "terminal" | "files" | "tunnels" | "vault" | "snippets" | "hostkeys"; steps: ("terminalAsk" | "terminalFree" | "filesRead" | "filesWrite" | "tunnelsStart" | "vaultEdit" | "snippetsRun" | "snippetsEdit" | "hostkeysAccept")[]; scopes: AgentScope[][] }[] = [
   { key: "terminal", steps: ["terminalAsk", "terminalFree"], scopes: [["connect"], ["connect", "exec"]] },
   { key: "files", steps: ["filesRead", "filesWrite"], scopes: [["files:read"], ["files:read", "files:write"]] },
   { key: "tunnels", steps: ["tunnelsStart"], scopes: [["tunnels"]] },
   { key: "vault", steps: ["vaultEdit"], scopes: [["vault:edit"]] },
+  { key: "snippets", steps: ["snippetsRun", "snippetsEdit"], scopes: [["snippets:run"], ["snippets:run", "snippets:edit"]] },
   { key: "hostkeys", steps: ["hostkeysAccept"], scopes: [["hostkeys:new"]] },
 ];
+const isSnippetScope = (s: AgentScope) => s === "snippets:run" || s === "snippets:edit";
+
+/** Snippet picks by key: "all", "v|<vault>", "s|<vault>|<id>". */
+function snippetsOf(picks: Picks): AgentSnippetReach[] {
+  return [...picks].map((k) => {
+    const [kind, v = "", ...rest] = k.split("|");
+    return kind === "all" ? { type: "all" as const } : kind === "v" ? { type: "vault" as const, vaultId: v } : { type: "one" as const, vaultId: v, id: rest.join("|") };
+  });
+}
+
+/**
+ * The snippets an access names, vault by vault, as hosts are picked: in Settings every snippet, a
+ * vault's (its later ones too) or one by one; in an agent's request (`only`) those it asked for.
+ */
+function SnippetPicker({ picks, setPicks, only }: { picks: Picks; setPicks: (f: (p: Picks) => Picks) => void; only?: AgentSnippet[] }) {
+  const t = useT().agents.rule;
+  const { ws } = useStore();
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const all = picks.has("all");
+  const vaults = [...ws.vaults].sort((a, b) => (a.kind === "personal" ? -1 : b.kind === "personal" ? 1 : 0));
+  const rows = vaults
+    .map((v) => ({ v, offered: only ? only.filter((x) => x.vaultId === v.id) : ws.snippets.filter((x) => x.vaultId === v.id).map((x) => ({ vaultId: v.id, id: x.id, name: x.name, team: null })), size: ws.snippets.filter((x) => x.vaultId === v.id).length }))
+    .filter((r) => r.offered.length > 0);
+  const edit = (f: (next: Picks) => void) =>
+    setPicks((p) => {
+      const next = new Set(p);
+      f(next);
+      return next;
+    });
+  return (
+    <div className="agent-tree">
+      {!only && (
+        <div className="agent-vault-row">
+          <Checkbox checked={all} onChange={(on) => edit((n) => (on ? n.add("all") : n.delete("all")))}>{t.allSnippets}</Checkbox>
+        </div>
+      )}
+      {!all &&
+        rows.map(({ v, offered, size }) => {
+          const whole = picks.has(`v|${v.id}`);
+          const count = whole ? offered.length : offered.filter((x) => picks.has(`s|${v.id}|${x.id}`)).length;
+          const full = whole || count === offered.length;
+          const expanded = open.has(v.id);
+          return (
+            <div key={v.id} className="agent-vault">
+              <div className="agent-vault-row" onClick={() => setOpen((s) => {
+                const next = new Set(s);
+                if (!next.delete(v.id)) next.add(v.id);
+                return next;
+              })}>
+                <span onClick={(e) => e.stopPropagation()}>
+                  <Checkbox
+                    checked={full}
+                    mixed={count > 0}
+                    onChange={(on) =>
+                      edit((n) => {
+                        for (const k of [...n]) if (k.startsWith(`s|${v.id}|`)) n.delete(k);
+                        n.delete(`v|${v.id}`);
+                        if (on && only) for (const x of offered) n.add(`s|${v.id}|${x.id}`);
+                        else if (on) n.add(`v|${v.id}`);
+                      })
+                    }
+                  >
+                    {marked(v.name)}
+                  </Checkbox>
+                </span>
+                <span className="agent-count">{whole ? t.allCount(size) : t.count(count, offered.length)}</span>
+                {expanded ? <ChevronUp size={15} className="agent-chevron" /> : <ChevronDown size={15} className="agent-chevron" />}
+              </div>
+              {expanded && (
+                <div className="agent-vault-items">
+                  <div className="agent-grid">
+                    {offered.map((x) => (
+                      <Checkbox key={x.id} checked={whole || picks.has(`s|${v.id}|${x.id}`)} onChange={(on) => edit((n) => {
+                        // A vault picked whole becomes its snippets one by one, so one can be left out.
+                        if (n.delete(`v|${v.id}`)) for (const o of offered) n.add(`s|${v.id}|${o.id}`);
+                        if (on) n.add(`s|${v.id}|${x.id}`);
+                        else n.delete(`s|${v.id}|${x.id}`);
+                      })}>
+                        {marked(x.name)}
+                      </Checkbox>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+    </div>
+  );
+}
 /** A row's level in a set of scopes: the highest whose own scope is there ("exec" alone is "without asking"). */
 const levelOf = (row: (typeof LEVELS)[number], scopes: Iterable<AgentScope>) => {
   const have = new Set(scopes);
@@ -363,7 +464,8 @@ function reachParts(ws: Workspace, tk: AgentToken, t: ReturnType<typeof useT>["a
     const g = ws.layouts[r.vaultId]?.groups.find((x) => x.id === r.id);
     return `${vaultName(r.vaultId)}: ${g?.name ?? "?"} (${t.rule.mine})`;
   });
-  return [...parts, ...tk.named.map(hostName)];
+  const snippets = tk.snippets.flatMap((r) => (r.type === "all" ? [t.rule.allSnippets] : r.type === "vault" ? [t.settings.snippetsOf(vaultName(r.vaultId))] : []));
+  return [...parts, ...tk.named.map(hostName), ...snippets, ...tk.snippetNames.map((x) => marked(x.team ? `${x.team} / ${x.name}` : x.name))];
 }
 
 /** Settings → AI agents: who has access to what, changing it, giving it ahead and revoking it. */
@@ -459,20 +561,31 @@ function RuleDialog({ token, onClose, onSaved }: { token: AgentToken | null; onC
     for (const h of token?.named ?? []) out.add(`h|${h.vaultId}|${h.hostId}`);
     return out;
   });
+  const [snippetPicks, setSnippetPicks] = useState<Picks>(() => new Set([...(token?.snippets ?? []).map((r) => (r.type === "all" ? "all" : r.type === "vault" ? `v|${r.vaultId}` : `s|${r.vaultId}|${r.id}`))]));
   const [scopes, setScopes] = useState<Set<AgentScope>>(() => new Set(token?.scopes ?? ["exec", "hostkeys:new"]));
   const [ttl, setTtl] = useState<AgentTtl | null>(token ? null : "never");
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const { reach, hosts } = accessOf(picks);
   const agent = token?.agent ?? (picked === OTHER ? name.trim() : clients?.find((c) => c.id === picked)?.name ?? "");
-  const error = !agent ? t.rule.nameRequired : !reach.length && !hosts.length ? t.rule.pickHosts : !scopes.size ? t.rule.pickRights : null;
+  const withSnippets = [...scopes].some(isSnippetScope);
+  const snippets = withSnippets ? snippetsOf(snippetPicks) : [];
+  const error = !agent
+    ? t.rule.nameRequired
+    : !reach.length && !hosts.length && !snippets.length
+      ? t.rule.pickHosts
+      : !scopes.size
+        ? t.rule.pickRights
+        : withSnippets && !snippets.length
+          ? t.rule.pickSnippets
+          : null;
 
   const save = async () => {
     setTouched(true);
     if (error || busy) return;
     setBusy(true);
     try {
-      const got = await api.agentsSet({ id: token?.id, agent, reach, hosts, scopes: [...scopes], ttl: ttl ?? undefined });
+      const got = await api.agentsSet({ id: token?.id, agent, reach, hosts, scopes: [...scopes], snippets, ttl: ttl ?? undefined });
       if (token) toast({ text: t.rule.saved, tone: "success" });
       else if (picked !== OTHER && got.token) {
         // Not in the client's config, the access would only wait there unused.
@@ -527,6 +640,12 @@ function RuleDialog({ token, onClose, onSaved }: { token: AgentToken | null; onC
         <span className="agent-label">{t.access.rights}</span>
         <ScopeLevels scopes={scopes} setScopes={setScopes} />
       </div>
+      {withSnippets && (
+        <div className="agent-group">
+          <span className="agent-label">{t.access.snippets}</span>
+          <SnippetPicker picks={snippetPicks} setPicks={setSnippetPicks} />
+        </div>
+      )}
       <div className="agent-group">
         <span className="agent-label">{t.access.ttl}</span>
         <Segmented className="segmented-fill" value={ttl ?? ("" as AgentTtl)} onChange={setTtl} options={TTLS.map((v) => ({ value: v, label: t.ttl[v] }))} />

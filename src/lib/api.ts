@@ -543,12 +543,13 @@ export interface OpenedSession {
 /** What the demo's agents ask (`?agentAsk`, `?agentCommand`). */
 function demoAgentAsks(): AgentRequest[] {
   const host = { vaultId: "acme", hostId: "h10", label: "api-1", team: "Acme Infra" };
-  if (/[?&]agentAsk\b/.test(location.search)) return [{ id: "r1", at: Date.now(), agent: "Claude Code", type: "access", hosts: [host], scopes: ["connect", "files:read"], ttl: "1d", reason: null }];
+  if (/[?&]agentAsk\b/.test(location.search)) return [{ id: "r1", at: Date.now(), agent: "Claude Code", type: "access", hosts: [host], scopes: ["connect", "files:read"], snippets: [], everySnippet: false, ttl: "1d", reason: null }];
   // Every host of the demo at once: how the request looks when an agent asks for many.
   if (/[?&]agentAskMany\b/.test(location.search)) {
     const ws = mockWorkspace();
     const hosts = ws.hosts.map((h) => ({ vaultId: h.vaultId, hostId: h.id, label: h.label, team: ws.vaults.find((v) => v.id === h.vaultId && v.kind === "team")?.name ?? null }));
-    return [{ id: "r3", at: Date.now(), agent: "Claude Code", type: "access", hosts, scopes: ["connect"], ttl: "2h", reason: "Find out why the API returns 502 on every host" }];
+    const snippets = ws.snippets.slice(0, 2).map((x) => ({ vaultId: x.vaultId, id: x.id, name: x.name, team: ws.vaults.find((v) => v.id === x.vaultId && v.kind === "team")?.name ?? null }));
+    return [{ id: "r3", at: Date.now(), agent: "Claude Code", type: "access", hosts, scopes: ["connect", "snippets:run"], snippets, everySnippet: false, ttl: "2h", reason: "Find out why the API returns 502 on every host" }];
   }
   if (/[?&]agentCommand\b/.test(location.search)) return [{ id: "r2", at: Date.now(), agent: "Claude Code", type: "command", tokenId: "t1", host, command: "systemctl restart api" }];
   return [];
@@ -617,8 +618,17 @@ export interface CoreSession {
 }
 
 /** What an AI agent may do with a token (detour_core::tokens::Scope). */
-export type AgentScope = "connect" | "exec" | "files:read" | "files:write" | "tunnels" | "vault:edit" | "hostkeys:new";
-export const AGENT_SCOPES: AgentScope[] = ["connect", "exec", "files:read", "files:write", "tunnels", "vault:edit", "hostkeys:new"];
+export type AgentScope = "connect" | "exec" | "files:read" | "files:write" | "tunnels" | "vault:edit" | "hostkeys:new" | "snippets:run" | "snippets:edit";
+export const AGENT_SCOPES: AgentScope[] = ["connect", "exec", "files:read", "files:write", "tunnels", "vault:edit", "hostkeys:new", "snippets:run", "snippets:edit"];
+/** Snippets an access names: every one, a vault's (its later ones too) or one by one. */
+export type AgentSnippetReach = { type: "all" } | { type: "vault"; vaultId: string } | { type: "one"; vaultId: string; id: string };
+/** A snippet as an agent's request names it. */
+export interface AgentSnippet {
+  vaultId: string;
+  id: string;
+  name: string;
+  team: string | null;
+}
 /** Hosts a token reaches by what they are in (detour_core::tokens::Reach): hosts added there later too. */
 export type AgentReach = { type: "all" } | { type: "vault"; vaultId: string } | { type: "group"; vaultId: string; name: string } | { type: "myGroup"; vaultId: string; id: string };
 export type AgentTtl = "2h" | "1d" | "7d" | "never";
@@ -632,7 +642,7 @@ export interface AgentHost {
 
 /** Something an agent waits on the person for (detour_daemon::agents::PendingView). */
 export type AgentRequest = { id: string; at: number; agent: string } & (
-  | { type: "access"; hosts: AgentHost[]; scopes: AgentScope[]; ttl: AgentTtl; reason: string | null }
+  | { type: "access"; hosts: AgentHost[]; scopes: AgentScope[]; snippets: AgentSnippet[]; everySnippet: boolean; ttl: AgentTtl; reason: string | null }
   | { type: "command"; tokenId: string; host: AgentHost; command: string }
 );
 
@@ -646,6 +656,9 @@ export interface AgentToken {
   named: AgentHost[];
   reach: AgentReach[];
   scopes: AgentScope[];
+  /** The snippets it names, and those named one by one as they are called. */
+  snippets: AgentSnippetReach[];
+  snippetNames: AgentSnippet[];
   createdAt: number;
   expiresAt: number | null;
   expired: boolean;
@@ -742,6 +755,8 @@ let demoTokens: AgentToken[] = [
     named: [],
     reach: [{ type: "group", vaultId: "acme", name: "Staging" }],
     scopes: ["exec", "files:read", "hostkeys:new"],
+    snippets: [],
+    snippetNames: [],
     createdAt: Date.now() - 86_400_000 * 3,
     expiresAt: null,
     expired: false,
@@ -980,7 +995,7 @@ export const api = {
   },
 
   /** Allows or denies a request; for access the person may keep fewer hosts and rights. Returns the new token. */
-  agentsAnswer(id: string, allow: boolean, opts: { ttl?: AgentTtl; scopes?: AgentScope[]; hosts?: { vaultId: string; hostId: string }[]; reach?: AgentReach[]; always?: boolean } = {}): Promise<{ tokenId: string; token: string } | null> {
+  agentsAnswer(id: string, allow: boolean, opts: { ttl?: AgentTtl; scopes?: AgentScope[]; hosts?: { vaultId: string; hostId: string }[]; reach?: AgentReach[]; snippets?: AgentSnippetReach[]; always?: boolean } = {}): Promise<{ tokenId: string; token: string } | null> {
     if (!real) return Promise.resolve(null);
     return invoke("agents_answer", { id, allow, ...opts });
   },
@@ -990,15 +1005,17 @@ export const api = {
   },
 
   /** Makes (no `id`) or changes an access ahead of any request; a new one comes back with its token, once. */
-  agentsSet(rule: { id?: string; agent?: string; reach: AgentReach[]; hosts: { vaultId: string; hostId: string }[]; scopes: AgentScope[]; ttl?: AgentTtl }): Promise<{ tokenId: string; token?: string }> {
+  agentsSet(rule: { id?: string; agent?: string; reach: AgentReach[]; hosts: { vaultId: string; hostId: string }[]; scopes: AgentScope[]; snippets?: AgentSnippetReach[]; ttl?: AgentTtl }): Promise<{ tokenId: string; token?: string }> {
     if (real) return invoke("agents_set", rule);
     const named = rule.hosts.map((h) => ({ ...h, label: h.hostId, team: null }));
+    const snippets = rule.snippets ?? [];
+    const snippetNames = snippets.flatMap((r) => (r.type === "one" ? [{ vaultId: r.vaultId, id: r.id, name: r.id, team: null }] : []));
     if (rule.id) {
-      demoTokens = demoTokens.map((t) => (t.id === rule.id ? { ...t, reach: rule.reach, named, scopes: rule.scopes } : t));
+      demoTokens = demoTokens.map((t) => (t.id === rule.id ? { ...t, reach: rule.reach, named, scopes: rule.scopes, ...(rule.snippets ? { snippets, snippetNames } : {}) } : t));
       return Promise.resolve({ tokenId: rule.id });
     }
     const id = `t${demoTokens.length + 1}`;
-    demoTokens = [...demoTokens, { id, agent: rule.agent ?? "", hosts: named, named, reach: rule.reach, scopes: rule.scopes, createdAt: Date.now(), expiresAt: null, expired: false, lastUsed: null }];
+    demoTokens = [...demoTokens, { id, agent: rule.agent ?? "", hosts: named, named, reach: rule.reach, scopes: rule.scopes, snippets, snippetNames, createdAt: Date.now(), expiresAt: null, expired: false, lastUsed: null }];
     return Promise.resolve({ tokenId: id, token: "dtr_demo" });
   },
 

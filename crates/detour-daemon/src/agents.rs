@@ -14,10 +14,10 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use detour_core::model::{Auth, HostView, Millis, Tunnel, TunnelKind, normalize_address, now_ms};
+use detour_core::model::{Auth, HostView, Millis, Snippet, Tunnel, TunnelKind, normalize_address, now_ms};
 use detour_core::ssh;
 use detour_core::store::{PERSONAL, Store};
-use detour_core::tokens::{AgentToken, HostRef, Reach, Scope};
+use detour_core::tokens::{AgentToken, HostRef, Reach, Scope, SnippetReach};
 use detour_core::tunnel::TunnelSpec;
 use detour_core::{Error, new_id};
 use serde::{Deserialize, Serialize};
@@ -75,12 +75,23 @@ pub struct HostLabel {
     pub team: Option<String>,
 }
 
+/// A snippet as the person sees it when asked.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetLabel {
+    pub vault_id: String,
+    pub id: String,
+    pub name: String,
+    /// The team it is in; none for the personal vault.
+    pub team: Option<String>,
+}
+
 /// What an agent asks the person for.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Ask {
-    /// A token: hosts, what on them, for how long.
-    Access { agent: String, hosts: Vec<HostLabel>, scopes: Vec<Scope>, ttl: Ttl, reason: Option<String> },
+    /// A token: hosts, what on them, snippets (by name, or every one), for how long.
+    Access { agent: String, hosts: Vec<HostLabel>, scopes: Vec<Scope>, snippets: Vec<SnippetLabel>, every_snippet: bool, ttl: Ttl, reason: Option<String> },
     /// To run a command (or type something) in its session, for a token without `exec`.
     Command { token_id: String, agent: String, host: HostLabel, command: String },
 }
@@ -121,6 +132,9 @@ struct TokenView {
     named: Vec<HostLabel>,
     reach: Vec<Reach>,
     scopes: BTreeSet<Scope>,
+    /// The snippets it names, and those it names one by one as they are called.
+    snippets: Vec<SnippetReach>,
+    snippet_names: Vec<SnippetLabel>,
     created_at: Millis,
     expires_at: Option<Millis>,
     expired: bool,
@@ -295,6 +309,41 @@ fn resolve(s: &Store, name: &str) -> Result<HostLabel, Value> {
     }
 }
 
+/// Every snippet, the personal vault's and its teams', with where it is.
+fn all_snippets(s: &Store) -> Result<Vec<(SnippetLabel, Snippet)>, Value> {
+    let mut out = Vec::new();
+    for x in s.view().map_err(err)?.snippets {
+        out.push((SnippetLabel { vault_id: PERSONAL.into(), id: x.id.clone(), name: x.name.clone(), team: None }, x));
+    }
+    for t in s.teams() {
+        let Some(view) = t.view else { continue };
+        for x in view.data.snippets {
+            out.push((SnippetLabel { vault_id: t.id.clone(), id: x.id.clone(), name: x.name.clone(), team: Some(view.name.clone()) }, x));
+        }
+    }
+    Ok(out)
+}
+
+/// A snippet by its name or id; a name in several vaults needs `team/name`.
+fn resolve_snippet(s: &Store, name: &str) -> Result<SnippetLabel, Value> {
+    let lower = name.to_lowercase();
+    let matches = |l: &SnippetLabel| l.id == name || l.name.to_lowercase() == lower || l.team.as_ref().is_some_and(|t| format!("{}/{}", t.to_lowercase(), l.name.to_lowercase()) == lower);
+    let found: Vec<SnippetLabel> = all_snippets(s)?.into_iter().map(|(l, _)| l).filter(matches).collect();
+    match found.len() {
+        1 => Ok(found.into_iter().next().unwrap()),
+        0 => Err(json!({ "kind": "notFound", "what": format!("snippet {name}") })),
+        _ => Err(json!({ "kind": "ambiguousHost", "name": name, "options": found.iter().map(|l| match &l.team { Some(t) => format!("{t}/{}", l.name), None => l.name.clone() }).collect::<Vec<_>>() })),
+    }
+}
+
+/// The snippets a token sees now: none without `snippets:run` or `snippets:edit`.
+fn token_snippets(s: &Store, t: &AgentToken) -> Result<Vec<(SnippetLabel, Snippet)>, Value> {
+    if !t.sees_snippets() {
+        return Ok(vec![]);
+    }
+    Ok(all_snippets(s)?.into_iter().filter(|(l, _)| t.reaches_snippet(&l.vault_id, &l.id)).collect())
+}
+
 /* ---------- checking a token ---------- */
 
 fn token(core: &Core, secret: &str) -> Result<AgentToken, Value> {
@@ -378,7 +427,8 @@ fn same<T: Serialize>(a: &T, b: &T) -> bool {
 /// - ssh-agent forwarding stays as the person set it;
 /// - tunnels only through hosts it reaches, before and after, and no remote tunnel (a port on
 ///   the server that dials from this computer) is added or pointed elsewhere;
-/// - the vault's keys, proxies and groups (and a team's snippets) stay as they are.
+/// - the vault's keys, proxies and groups stay as they are;
+/// - hosts and tunnels change only with `vault:edit`.
 ///
 /// Returns the hosts whose address or way there it sets: a new server key for them waits for the person.
 fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Result<Vec<String>, Value> {
@@ -386,9 +436,12 @@ fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Res
     let (Some(mut base), Some(mut update)) = (params.get("base").filter(|b| b.is_object()).cloned(), params.get("update").filter(|u| u.is_object()).cloned()) else {
         return Err(json!({ "kind": "badArguments", "message": "base" }));
     };
-    let fixed: &[&str] = if personal { &["keys", "proxies", "groups"] } else { &["keys", "snippets", "proxies", "groups"] };
-    if fixed.iter().any(|key| update.get(*key) != base.get(*key)) {
+    if ["keys", "proxies", "groups"].iter().any(|key| update.get(*key) != base.get(*key)) {
         return Err(forbidden());
+    }
+    // Hosts and tunnels need `vault:edit`; snippets have rights of their own (`check_snippets`).
+    if ["hosts", "tunnels"].iter().any(|key| update.get(*key) != base.get(*key)) {
+        need(t, Scope::VaultEdit)?;
     }
     let (current, saved_tunnels): (Vec<HostView>, Vec<Tunnel>) = if personal {
         let v = s.view().map_err(err)?;
@@ -469,9 +522,40 @@ fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Res
     Ok(marks)
 }
 
+/// Checks an agent's edit of a vault's snippets (`base` as it saw them, `update` as it wants them):
+/// any change needs `snippets:edit`; a snippet it changes or removes must be one its token names,
+/// and one it adds may not take the id of one there is (the edit would change that one). Returns
+/// the snippets it adds, which its token names from then on.
+fn check_snippets(s: &Store, t: &AgentToken, vault: &str, params: &Value) -> Result<Vec<String>, Value> {
+    let (before, after): (Vec<Snippet>, Vec<Snippet>) = (rows(&params["base"], "snippets")?, rows(&params["update"], "snippets")?);
+    if before.len() == after.len() && before.iter().zip(&after).all(|(a, b)| same(a, b)) {
+        return Ok(vec![]);
+    }
+    need(t, Scope::SnippetsEdit)?;
+    let current: Vec<Snippet> = if vault == PERSONAL { s.view().map_err(err)?.snippets } else { s.team_view(vault).map_err(err)?.data.snippets };
+    let named = |id: &str| t.reaches_snippet(vault, id);
+    for b in &before {
+        let kept = after.iter().find(|n| n.id == b.id);
+        if !kept.is_some_and(|n| same(n, b)) && !named(&b.id) {
+            return Err(forbidden());
+        }
+    }
+    let mut added = Vec::new();
+    for n in after.iter().filter(|n| !before.iter().any(|b| b.id == n.id)) {
+        if current.iter().any(|c| c.id == n.id) {
+            if !named(&n.id) {
+                return Err(forbidden());
+            }
+        } else {
+            added.push(n.id.clone());
+        }
+    }
+    Ok(added)
+}
+
 /// The personal vault as far as a token reaches it: its hosts and the tunnels through them,
 /// the keys, proxies and groups they use (all of those to change them, with `vault:edit`), and
-/// the snippets.
+/// the snippets it names (with `snippets:run` or `snippets:edit`).
 fn scoped_vault(s: &Store, t: &AgentToken) -> Result<Value, Value> {
     let v = s.view().map_err(err)?;
     let edit = t.may(Scope::VaultEdit);
@@ -483,7 +567,8 @@ fn scoped_vault(s: &Store, t: &AgentToken) -> Result<Value, Value> {
     let keys: Vec<_> = v.keys.into_iter().filter(|k| edit || used_keys.contains(k.id.as_str())).collect();
     let proxies: Vec<_> = v.proxies.into_iter().filter(|p| edit || used_proxies.contains(p.id.as_str())).collect();
     let tunnels: Vec<_> = v.tunnels.into_iter().filter(|x| ids.contains(x.via_host_id.as_str())).collect();
-    Ok(json!({ "hosts": hosts, "keys": keys, "snippets": v.snippets, "tunnels": tunnels, "proxies": proxies, "groups": groups }))
+    let snippets: Vec<_> = v.snippets.into_iter().filter(|x| t.sees_snippets() && t.reaches_snippet(PERSONAL, &x.id)).collect();
+    Ok(json!({ "hosts": hosts, "keys": keys, "snippets": snippets, "tunnels": tunnels, "proxies": proxies, "groups": groups }))
 }
 
 /// The agent's own session, on a host it still reaches; another one's is refused as if it
@@ -590,29 +675,39 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
             }
             Ok(json!(out))
         }
+        // Hosts by name, and snippets by name (`*`: every snippet); either may be left out.
         "agent_request" => {
-            let a = a!({ agent: String, hosts: Vec<String>, scopes: Vec<Scope>, ttl: Option<Ttl>, reason: Option<String>, wait_secs: Option<u64> });
-            if a.hosts.is_empty() || a.scopes.is_empty() {
+            let a = a!({ agent: String, hosts: Option<Vec<String>>, scopes: Vec<Scope>, snippets: Option<Vec<String>>, ttl: Option<Ttl>, reason: Option<String>, wait_secs: Option<u64> });
+            let (names, snippet_names) = (a.hosts.unwrap_or_default(), a.snippets.unwrap_or_default());
+            if (names.is_empty() && snippet_names.is_empty()) || a.scopes.is_empty() {
                 return Err(json!({ "kind": "badArguments", "message": "hosts and scopes" }));
             }
-            let hosts = {
+            let every_snippet = snippet_names.iter().any(|n| n == "*");
+            let (hosts, snippets) = {
                 let s = core.store.lock().map_err(poisoned)?;
                 if !s.is_unlocked() {
                     return Err(err(Error::Locked));
                 }
                 let mut hosts: Vec<HostLabel> = Vec::new();
-                for name in &a.hosts {
+                for name in &names {
                     let h = resolve(&s, name)?;
                     if !hosts.iter().any(|x| x.vault_id == h.vault_id && x.host_id == h.host_id) {
                         hosts.push(h);
                     }
                 }
-                hosts
+                let mut snippets: Vec<SnippetLabel> = Vec::new();
+                for name in snippet_names.iter().filter(|n| *n != "*") {
+                    let x = resolve_snippet(&s, name)?;
+                    if !snippets.iter().any(|y| y.vault_id == x.vault_id && y.id == x.id) {
+                        snippets.push(x);
+                    }
+                }
+                (hosts, snippets)
             };
             let scopes: Vec<Scope> = a.scopes.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
             let agent = plain(&a.agent, 64);
             let reason = a.reason.map(|r| plain(&r, 500)).filter(|r| !r.is_empty());
-            let (id, rx) = core.agents.ask(core, Ask::Access { agent, hosts, scopes, ttl: a.ttl.unwrap_or(Ttl::Hours2), reason })?;
+            let (id, rx) = core.agents.ask(core, Ask::Access { agent, hosts, scopes, snippets, every_snippet, ttl: a.ttl.unwrap_or(Ttl::Hours2), reason })?;
             answered(core, &id, rx, a.wait_secs.unwrap_or(0)).await
         }
         "agent_wait" => {
@@ -643,6 +738,18 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
                 }
             }
             Ok(hosts)
+        }
+
+        // The snippets it sees (`snippets:run` or `snippets:edit`), the person's and their teams'.
+        "agent_snippets" => {
+            let a = a!({ token: String });
+            let t = token(core, &a.token)?;
+            if !t.sees_snippets() {
+                return Err(json!({ "kind": "agentScope", "scope": Scope::SnippetsRun }));
+            }
+            let s = core.store.lock().map_err(poisoned)?;
+            let list: Vec<Value> = token_snippets(&s, &t)?.into_iter().map(|(l, x)| json!({ "vaultId": l.vault_id, "team": l.team, "id": x.id, "name": x.name, "command": x.command })).collect();
+            Ok(json!(list))
         }
 
         /* ---------- sessions ---------- */
@@ -915,12 +1022,26 @@ async fn agent_call(core: &Arc<Core>, ctx: &Ctx, t: &AgentToken, inner: &str, mu
         "vault_get" => return scoped_vault(&*core.store.lock().map_err(poisoned)?, t),
         // Only its own changes (`base` is what it saw), within what its token reaches.
         "vault_put" | "team_put" => {
-            need(t, Scope::VaultEdit)?;
+            if !t.may(Scope::VaultEdit) && !t.may(Scope::SnippetsEdit) {
+                return Err(json!({ "kind": "agentScope", "scope": Scope::VaultEdit }));
+            }
             let vault = if inner == "vault_put" { PERSONAL.to_string() } else { str_arg(&params, "id").to_string() };
-            let mut s = core.store.lock().map_err(poisoned)?;
-            let marks = check_edit(&s, t, &vault, &mut params)?;
-            // Marked before the edit is saved: no moment where a new key there is the agent's to accept.
-            s.mark_agent_endpoints(&vault, &marks).map_err(err)?;
+            let added = {
+                let mut s = core.store.lock().map_err(poisoned)?;
+                let marks = check_edit(&s, t, &vault, &mut params)?;
+                let added = check_snippets(&s, t, &vault, &params)?;
+                // Marked before the edit is saved: no moment where a new key there is the agent's to accept.
+                s.mark_agent_endpoints(&vault, &marks).map_err(err)?;
+                added
+            };
+            let r = rpc::dispatch(core, ctx, inner, params).await?;
+            // The snippets it made are its own to see and change.
+            core.store.lock().map_err(poisoned)?.agent_token_snippets_add(&t.id, &vault, &added).map_err(err)?;
+            core.emit("data.changed", json!({ "by": ctx.id, "method": inner }));
+            if !added.is_empty() {
+                core.emit("agents.changed", Value::Null);
+            }
+            return Ok(r);
         }
         "key_generate" | "key_import" => {
             need(t, Scope::VaultEdit)?;
@@ -969,6 +1090,8 @@ fn view(core: &Core, t: &AgentToken) -> TokenView {
         named,
         reach: t.reach.clone(),
         scopes: t.scopes.clone(),
+        snippets: t.snippets.clone(),
+        snippet_names: core.store.lock().ok().and_then(|s| all_snippets(&s).ok()).map(|all| all.into_iter().map(|(l, _)| l).filter(|l| t.snippets.contains(&SnippetReach::One { vault_id: l.vault_id.clone(), id: l.id.clone() })).collect()).unwrap_or_default(),
         created_at: t.created_at,
         expires_at: t.expires_at,
         expired: t.is_expired(),
@@ -998,6 +1121,8 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
                 /// Instead of (or besides) the hosts asked for: everything in a team, a group...
                 #[serde(default)]
                 reach: Vec<Reach>,
+                /// The snippets it gets: of those asked for by name, or by vault, or all. None: as asked.
+                snippets: Option<Vec<SnippetReach>>,
                 /// For a command: allow its token every command from now on.
                 always: Option<bool>,
             }
@@ -1017,16 +1142,23 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
                 return Ok(Value::Null);
             }
             match ask {
-                Ask::Access { agent, hosts, scopes, ttl, .. } => {
+                Ask::Access { agent, hosts, scopes, snippets, every_snippet, ttl, .. } => {
                     let asked: BTreeSet<HostRef> = hosts.iter().map(|h| HostRef { vault_id: h.vault_id.clone(), host_id: h.host_id.clone() }).collect();
                     let keep_hosts: BTreeSet<HostRef> = a.hosts.map(|h| h.into_iter().filter(|r| asked.contains(r)).collect()).unwrap_or(asked);
-                    // The person may give more than was asked: it is theirs to give.
+                    // The person may give more than was asked: it is theirs to give. Snippets one by
+                    // one only among those asked for (unless all were), like hosts.
                     let keep_scopes: BTreeSet<Scope> = a.scopes.map(|s| s.into_iter().collect()).unwrap_or_else(|| scopes.into_iter().collect());
-                    if (keep_hosts.is_empty() && a.reach.is_empty()) || keep_scopes.is_empty() {
+                    let asked_snippet = |v: &str, id: &str| every_snippet || snippets.iter().any(|x| x.vault_id == v && x.id == id);
+                    let keep_snippets: Vec<SnippetReach> = match a.snippets {
+                        Some(list) => list.into_iter().filter(|r| !matches!(r, SnippetReach::One { vault_id, id } if !asked_snippet(vault_id, id))).collect(),
+                        None if every_snippet => vec![SnippetReach::All],
+                        None => snippets.iter().map(|x| SnippetReach::One { vault_id: x.vault_id.clone(), id: x.id.clone() }).collect(),
+                    };
+                    if (keep_hosts.is_empty() && a.reach.is_empty() && keep_snippets.is_empty()) || keep_scopes.is_empty() {
                         return Err(json!({ "kind": "badArguments", "message": "hosts and scopes" }));
                     }
                     let expires_at = a.ttl.unwrap_or(ttl).expires_at();
-                    let (token, secret) = core.store.lock().map_err(poisoned)?.agent_token_add(&agent, keep_hosts, a.reach, keep_scopes, expires_at).map_err(err)?;
+                    let (token, secret) = core.store.lock().map_err(poisoned)?.agent_token_add(&agent, keep_hosts, a.reach, keep_scopes, keep_snippets, expires_at).map_err(err)?;
                     tx.send_replace(Some(Answer::Token { id: token.id.clone(), secret: secret.clone(), expires_at }));
                     core.emit("agents.answered", json!({ "id": a.id }));
                     core.emit("agents.changed", Value::Null);
@@ -1056,11 +1188,13 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
                 #[serde(default)]
                 reach: Vec<Reach>,
                 scopes: Vec<Scope>,
+                /// None keeps the snippets it names (a new one names none).
+                snippets: Option<Vec<SnippetReach>>,
                 /// None keeps the time it ends.
                 ttl: Option<Ttl>,
             }
             let a: A = rpc::args(method, p)?;
-            if (a.hosts.is_empty() && a.reach.is_empty()) || a.scopes.is_empty() {
+            if (a.hosts.is_empty() && a.reach.is_empty() && a.snippets.as_ref().is_none_or(Vec::is_empty)) || a.scopes.is_empty() {
                 return Err(json!({ "kind": "badArguments", "message": "hosts and scopes" }));
             }
             let (hosts, scopes) = (a.hosts.into_iter().collect::<BTreeSet<_>>(), a.scopes.into_iter().collect::<BTreeSet<_>>());
@@ -1069,7 +1203,7 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
                     let mut s = core.store.lock().map_err(poisoned)?;
                     let old = s.agent_tokens().map_err(err)?.into_iter().find(|t| t.id == id).ok_or_else(|| json!({ "kind": "notFound", "what": "token" }))?;
                     let expires_at = a.ttl.map(Ttl::expires_at).unwrap_or(old.expires_at);
-                    let t = s.agent_token_set(&id, hosts, a.reach, scopes, expires_at).map_err(err)?;
+                    let t = s.agent_token_set(&id, hosts, a.reach, scopes, a.snippets.unwrap_or(old.snippets), expires_at).map_err(err)?;
                     // Sessions on hosts it no longer reaches end; so do its files and tunnels if those went.
                     for x in core.sessions.list().into_iter().filter(|x| x.owner.token_id() == Some(id.as_str())) {
                         if (!t.may(Scope::Connect) && !t.may(Scope::Exec) || !s.token_reaches(&t, &x.vault_id, &x.host_id))
@@ -1106,7 +1240,7 @@ pub(crate) async fn person(core: &Arc<Core>, method: &str, p: Value) -> Out {
                         return Err(json!({ "kind": "badArguments", "message": "agent" }));
                     }
                     let expires_at = a.ttl.unwrap_or(Ttl::Never).expires_at();
-                    let (t, secret) = core.store.lock().map_err(poisoned)?.agent_token_add(&agent, hosts, a.reach, scopes, expires_at).map_err(err)?;
+                    let (t, secret) = core.store.lock().map_err(poisoned)?.agent_token_add(&agent, hosts, a.reach, scopes, a.snippets.unwrap_or_default(), expires_at).map_err(err)?;
                     json!({ "tokenId": t.id, "token": secret })
                 }
             };
