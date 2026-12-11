@@ -533,7 +533,16 @@ fn explain(e: &Value) -> String {
         "ambiguousHost" => format!("Several hosts are called that: {}. Use one of these names.", e["options"].as_array().map(|o| o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
         "notFound" => format!("Not found: {}.", e["what"].as_str().unwrap_or("")),
         "unreachable" => format!("{} is not responding.", e["endpoint"].as_str().unwrap_or("The host")),
-        "forbidden" => "Agents can't do that through Detour.".into(),
+        "forbidden" => match e["reason"].as_str() {
+            Some("savedLogin") => "This host has a saved login: only the person changes its address, port, proxy, user or login, in Detour. Ask them to make the change.".into(),
+            Some("groupLogin") => "That group has a saved login of its own: only the person moves hosts into it, in Detour. Ask them to.".into(),
+            Some("forwardAgent") => "Only the person turns ssh-agent forwarding on or off for a host, in Detour.".into(),
+            Some("vaultParts") => "Agents don't change the vault's keys, proxies or groups this way: ask the person to, in Detour.".into(),
+            Some("remoteTunnel") => "Agents can't add a remote tunnel (-R) or point one elsewhere: ask the person to, in Detour.".into(),
+            Some("snippetNotGiven") => "That snippet isn't one you were given. Call request_access for it with the snippets:edit scope.".into(),
+            Some("teamKey") => "Agents make and import keys only in the person's own vault.".into(),
+            _ => "Agents can't do that through Detour.".into(),
+        },
         "tooManyRequests" => "Too many requests are waiting for the person. Wait for an answer to those first.".into(),
         "disconnected" => "Lost the connection to Detour. Try again.".into(),
         // An older core refuses what it doesn't know as if we weren't trusted.

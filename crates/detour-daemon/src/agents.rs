@@ -368,6 +368,12 @@ fn forbidden() -> Value {
     json!({ "kind": "forbidden" })
 }
 
+/// A refusal with why, which the agent is told in words (see `detour mcp`): what it may not do
+/// through Detour at all, and what only the person does in Detour.
+fn refused(reason: &str) -> Value {
+    json!({ "kind": "forbidden", "reason": reason })
+}
+
 /// A server key no one pinned yet is accepted for a token allowed to; otherwise only the person can.
 fn accept_new(t: &AgentToken) -> Option<String> {
     t.may(Scope::HostKeysNew).then(|| ssh::ACCEPT_NEW.to_string())
@@ -437,7 +443,7 @@ fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Res
         return Err(json!({ "kind": "badArguments", "message": "base" }));
     };
     if ["keys", "proxies", "groups"].iter().any(|key| update.get(*key) != base.get(*key)) {
-        return Err(forbidden());
+        return Err(refused("vaultParts"));
     }
     // Hosts and tunnels need `vault:edit`; snippets have rights of their own (`check_snippets`).
     if ["hosts", "tunnels"].iter().any(|key| update.get(*key) != base.get(*key)) {
@@ -459,7 +465,7 @@ fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Res
             let id = o.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             let now = current.contains_key(&id) && s.host_forwards_agent(vault, &id);
             if side == "update" && o.get("forwardAgent").and_then(Value::as_bool).is_some_and(|f| f != now) {
-                return Err(forbidden());
+                return Err(refused("forwardAgent"));
             }
             o.insert("forwardAgent".into(), json!(now));
         }
@@ -482,10 +488,10 @@ fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Res
                 let moved = normalize_address(&n.address) != normalize_address(&c.address) || n.port != c.port || n.proxy != c.proxy || n.proxy_id != c.proxy_id;
                 let login = n.user != c.user || n.auth != c.auth;
                 if (moved || login) && s.host_has_saved_login(vault, &n.id) {
-                    return Err(forbidden());
+                    return Err(refused("savedLogin"));
                 }
                 if n.group != c.group && s.group_has_saved_login(vault, &n.group) {
-                    return Err(forbidden());
+                    return Err(refused("groupLogin"));
                 }
                 if moved {
                     marks.push(n.id.clone());
@@ -496,7 +502,7 @@ fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Res
                     return Err(json!({ "kind": "agentHost" }));
                 }
                 if s.group_has_saved_login(vault, &n.group) {
-                    return Err(forbidden());
+                    return Err(refused("groupLogin"));
                 }
                 marks.push(n.id.clone());
             }
@@ -513,7 +519,7 @@ fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Res
     for n in wanted.iter().filter(|n| n.kind == TunnelKind::Remote && !seen.iter().any(|b| b.id == n.id && same(b, *n))) {
         let kept = saved_tunnels.iter().any(|o| o.id == n.id && o.kind == TunnelKind::Remote && o.target == n.target && o.via_host_id == n.via_host_id);
         if !kept {
-            return Err(forbidden());
+            return Err(refused("remoteTunnel"));
         }
     }
 
@@ -537,14 +543,14 @@ fn check_snippets(s: &Store, t: &AgentToken, vault: &str, params: &Value) -> Res
     for b in &before {
         let kept = after.iter().find(|n| n.id == b.id);
         if !kept.is_some_and(|n| same(n, b)) && !named(&b.id) {
-            return Err(forbidden());
+            return Err(refused("snippetNotGiven"));
         }
     }
     let mut added = Vec::new();
     for n in after.iter().filter(|n| !before.iter().any(|b| b.id == n.id)) {
         if current.iter().any(|c| c.id == n.id) {
             if !named(&n.id) {
-                return Err(forbidden());
+                return Err(refused("snippetNotGiven"));
             }
         } else {
             added.push(n.id.clone());
@@ -1059,7 +1065,7 @@ async fn agent_call(core: &Arc<Core>, ctx: &Ctx, t: &AgentToken, inner: &str, mu
         "key_generate" | "key_import" => {
             need(t, Scope::VaultEdit)?;
             if str_arg(&params, "vaultId") != PERSONAL {
-                return Err(forbidden());
+                return Err(refused("teamKey"));
             }
         }
         "sync_now" => need(t, Scope::VaultEdit)?,

@@ -486,7 +486,8 @@ async fn a_saved_password_never_follows_a_host_pointed_elsewhere() {
         })
         .await;
         let want = if field == "group" { "ok" } else { "forbidden" };
-        assert_eq!(kind(r), want, "{field}");
+        // Told why, so it can ask the person instead.
+        assert_eq!((kind(r.clone()), r.err().map(|e| e["reason"].clone())), (want.to_string(), (want != "ok").then(|| json!("savedLogin"))), "{field}");
     }
     // Nor does it turn on ssh-agent forwarding, here or for the person's own sessions.
     assert_eq!(kind(agent_edit(&agent, &token, |v| v["hosts"][0]["forwardAgent"] = json!(true)).await), "forbidden");
