@@ -84,6 +84,16 @@
   </keywords>
 
   <releases>
+    <release version="0.7.2" date="2026-12-11">
+      <description>
+        <ul>
+          <li>Importing hosts into a team</li>
+          <li>Closing the window can quit Detour</li>
+          <li>AI agents: rights for snippets of their own, a clearer access request, snippets they changed are shown before running</li>
+          <li>A host's saved password stays when you change its address or port</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-06">
       <description>
         <ul>

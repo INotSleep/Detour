@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "detour-cli"
-version = "0.7.0"
+version = "0.7.2"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "detour-core"
-version = "0.7.0"
+version = "0.7.2"
 dependencies = [
  "aes 0.8.4",
  "age",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "detour-daemon"
-version = "0.7.0"
+version = "0.7.2"
 dependencies = [
  "base64 0.22.1",
  "detour-core",
@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "detour-desktop"
-version = "0.7.0"
+version = "0.7.2"
 dependencies = [
  "detour-core",
  "detour-daemon",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "detour-ipc"
-version = "0.7.0"
+version = "0.7.2"
 dependencies = [
  "interprocess",
  "libc",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "detour-mobile"
-version = "0.7.0"
+version = "0.7.2"
 dependencies = [
  "detour-core",
  "detour-daemon",
