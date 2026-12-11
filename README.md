@@ -55,7 +55,7 @@ Detour treats the storage, the network and every other member's computer as host
 | someone publishes a fake update | the app refuses it: updates must carry the project's signature. |
 | an AI agent goes further than asked | it reaches only the hosts and rights you allowed, for the time you chose, never sees a password or key, can't accept a new server key unless you allow it, and its files on your computer stay in a folder of its own. |
 | the storage of your synced vault loses changes, or another device deletes many records at once | sync stops instead of taking that over, and the deletions wait until you confirm them here. |
-| a host is pointed at another server | its saved password stays behind until you type it again, and the new server's key shows as changed until you accept it. |
+| a host is pointed at another server | a server you've connected to must show the same key, or the connection stops before any password is sent. An AI agent can't point a host with a saved login elsewhere. |
 
 **Built on** [age](https://age-encryption.org) (X25519, scrypt), ChaCha20-Poly1305, Ed25519 signatures and per-device hash chains, [russh](https://github.com/Eugeny/russh) and [rustls](https://github.com/rustls/rustls). No accounts, no telemetry.
 

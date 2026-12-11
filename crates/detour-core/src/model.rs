@@ -312,11 +312,11 @@ impl ProxyEntry {
 
     /// A proxy as a UI edited it, with the secrets it typed in or else those kept from `old`.
     /// Secrets the kind doesn't use are dropped; a typed empty one is removed. Secrets kept from
-    /// `old` stay only while the proxy still leads to the same server: pointed elsewhere, it
-    /// needs them typed in again.
-    pub fn from_view(v: ProxyView, old: Option<&ProxyEntry>) -> ProxyEntry {
+    /// `old` follow the proxy to another server only when `moved_keeps` (the one editing it
+    /// knows them anyway); otherwise, pointed elsewhere, it needs them typed in again.
+    pub fn from_view(v: ProxyView, old: Option<&ProxyEntry>, moved_keeps: bool) -> ProxyEntry {
         let mut p = ProxyEntry { id: v.id, name: v.name, kind: v.kind, password: None, private_key: None, preshared_key: None, uuid: None };
-        let old = old.filter(|o| o.kind.destination() == p.kind.destination());
+        let old = old.filter(|o| moved_keeps || o.kind.destination() == p.kind.destination());
         for field in p.kind.secrets() {
             let value = match v.new_secrets.get(*field) {
                 Some(typed) => Some(typed.clone()).filter(|s| !s.is_empty()),

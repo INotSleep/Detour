@@ -41,7 +41,7 @@ pub struct Store {
     /// Records deleted during this session, so a UI "undo" can bring their secrets back.
     trash_keys: HashMap<String, KeyEntry>,
     /// Passwords of deleted hosts, with where they went, for undoing a delete.
-    trash_passwords: HashMap<String, (String, String)>,
+    trash_passwords: HashMap<String, String>,
     trash_proxies: HashMap<String, ProxyEntry>,
     teams: BTreeMap<String, TeamVault>,
     /// Teams that could not be opened (folder unavailable, ...), with the reason as error JSON.
@@ -344,13 +344,12 @@ impl Store {
                 let old = old_hosts.remove(&v.id);
                 // Login time is recorded by the core, never edited by a UI.
                 let last_connected = old.as_ref().and_then(|h| h.last_connected);
-                // A saved password goes only where it went before: pointed elsewhere (another
-                // address, port or way there), the host needs it typed in again.
-                let to = destination(&v.address, v.port, &v.proxy, &v.proxy_id);
-                let kept_proxy = old.as_ref().filter(|h| proxy_destination(&h.proxy) == proxy_destination(&v.proxy)).and_then(|h| h.proxy_password.clone());
+                // Only the person edits their own vault (agents may not point a host with a saved
+                // login elsewhere): a new address or port keeps the saved password.
+                let kept_proxy = old.as_ref().and_then(|h| h.proxy_password.clone());
                 let kept_proxy = v.new_proxy_password.filter(|p| !p.is_empty()).or(kept_proxy);
-                let was = old.filter(|h| destination(&h.address, h.port, &h.proxy, &h.proxy_id) == to).and_then(|h| h.password);
-                let trashed = trash_passwords.remove(&v.id).filter(|(went, _)| *went == to).map(|(_, p)| p);
+                let was = old.and_then(|h| h.password);
+                let trashed = trash_passwords.remove(&v.id);
                 let kept = v.new_password.filter(|p| !p.is_empty()).or(was).or(trashed);
                 Host {
                     password: if v.auth == Auth::Password { kept } else { None },
@@ -373,7 +372,7 @@ impl Store {
             .collect();
         for (id, h) in old_hosts {
             if let Some(p) = h.password {
-                trash_passwords.insert(id, (destination(&h.address, h.port, &h.proxy, &h.proxy_id), p));
+                trash_passwords.insert(id, p);
             }
         }
 
@@ -399,7 +398,7 @@ impl Store {
         if let Some(proxies) = update.proxies {
             let mut old: HashMap<String, ProxyEntry> = std::mem::take(&mut trash_proxies);
             old.extend(vault.proxies.drain(..).map(|p| (p.id.clone(), p)));
-            vault.proxies = proxies.into_iter().map(|v| ProxyEntry::from_view(v.clone(), old.get(&v.id))).collect();
+            vault.proxies = proxies.into_iter().map(|v| ProxyEntry::from_view(v.clone(), old.get(&v.id), true)).collect();
             // Kept so that undoing a delete brings the secrets back.
             trash_proxies = old.into_iter().filter(|(id, _)| !vault.proxies.iter().any(|n| &n.id == id)).collect();
         }
@@ -1217,8 +1216,13 @@ impl Store {
 
     /// A proxy as a UI is editing it, with the secrets saved for it filled in.
     pub fn proxy_draft(&self, vault: &str, view: ProxyView) -> Result<ProxyEntry> {
-        let saved = if vault == PERSONAL { self.unlocked()?.vault.proxies.iter().find(|p| p.id == view.id).cloned() } else { self.team(vault)?.proxy(&view.id) };
-        Ok(ProxyEntry::from_view(view, saved.as_ref()))
+        let (saved, keep) = if vault == PERSONAL {
+            (self.unlocked()?.vault.proxies.iter().find(|p| p.id == view.id).cloned(), true)
+        } else {
+            let t = self.team(vault)?;
+            (t.proxy(&view.id), t.level(&view.id) >= Level::Secret)
+        };
+        Ok(ProxyEntry::from_view(view, saved.as_ref(), keep))
     }
 
     /// Records a successful login: pins newly trusted host keys, which server the host and the
@@ -2182,7 +2186,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_password_stays_behind_when_the_host_is_pointed_elsewhere() {
+    fn a_saved_password_follows_the_persons_own_edit_of_the_host() {
         let dir = temp_dir();
         let mut s = Store::open(&dir);
         s.create("m").unwrap();
@@ -2197,23 +2201,23 @@ mod tests {
         h.address = "127.0.0.1.".into();
         let view = s.put(update(vec![h.clone()], vec![])).unwrap();
         assert!(view.hosts[0].has_password && view.hosts[0].has_proxy_password);
-        // The proxy moved: its password stays behind, the host's too (its way changed).
+        // The person moves the proxy and the port: both passwords stay.
         h.proxy = Some(Proxy::Socks5 { address: "10.9.9.10".into(), port: 1080, user: "me".into() });
-        let view = s.put(update(vec![h.clone()], vec![])).unwrap();
-        assert!(!view.hosts[0].has_password && !view.hosts[0].has_proxy_password);
-
-        // Typed in again with the move, it is kept; deleted and put back elsewhere, it isn't.
         h.port = 2222;
-        h.new_password = Some("pw2".into());
-        assert!(s.put(update(vec![h.clone()], vec![])).unwrap().hosts[0].has_password);
-        h.new_password = None;
+        let view = s.put(update(vec![h.clone()], vec![])).unwrap();
+        assert!(view.hosts[0].has_password && view.hosts[0].has_proxy_password);
+
+        // Deleted and put back elsewhere, it comes back too.
         s.put(update(vec![], vec![])).unwrap();
         h.port = 22;
+        assert!(s.put(update(vec![h.clone()], vec![])).unwrap().hosts[0].has_password);
+        // A login without a password drops it.
+        h.auth = Auth::Agent;
         assert!(!s.put(update(vec![h], vec![])).unwrap().hosts[0].has_password);
     }
 
     #[test]
-    fn a_proxys_secrets_stay_behind_when_it_is_pointed_elsewhere() {
+    fn a_proxys_secrets_follow_the_persons_own_edit() {
         let dir = temp_dir();
         let mut s = Store::open(&dir);
         s.create("m").unwrap();
@@ -2228,7 +2232,9 @@ mod tests {
         let with = |p: ProxyView| VaultUpdate { proxies: Some(vec![p]), ..update(vec![], vec![]) };
         s.put(with(proxy("10.9.9.9", Some("pw")))).unwrap();
         assert_eq!(s.put(with(proxy("10.9.9.9", None))).unwrap().proxies[0].saved, ["password"]);
-        assert!(s.put(with(proxy("10.6.6.6", None))).unwrap().proxies[0].saved.is_empty());
+        assert_eq!(s.put(with(proxy("10.6.6.6", None))).unwrap().proxies[0].saved, ["password"]);
+        // A typed empty one removes it.
+        assert!(s.put(with(proxy("10.6.6.6", Some("")))).unwrap().proxies[0].saved.is_empty());
     }
 
     #[test]

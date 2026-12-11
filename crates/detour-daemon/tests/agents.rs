@@ -493,15 +493,15 @@ async fn a_saved_password_never_follows_a_host_pointed_elsewhere() {
     assert_eq!(kind(agent_edit(&agent, &token, |v| v["hosts"][0]["forwardAgent"] = json!(true)).await), "forbidden");
     assert_eq!(ok(&me, "vault_get", json!({})).await["hosts"][0]["forwardAgent"], false);
 
-    // The person points it elsewhere: the password stays behind, and the server there has to show
-    // the key of the one it was connected to; an agent can't take it as new.
+    // The person points it elsewhere: the password stays, and the server there has to show the
+    // key of the one it was connected to; an agent can't take it as new.
     my_edit(&me, |v| {
         let i = index(v, "web");
         v["hosts"][i]["port"] = json!(port);
     })
     .await;
     let v = ok(&me, "vault_get", json!({})).await;
-    assert_eq!(v["hosts"][index(&v, "web")]["hasPassword"], false);
+    assert_eq!(v["hosts"][index(&v, "web")]["hasPassword"], true);
     assert_eq!(kind(agent.call("agent_session_open", json!({ "token": token, "host": "web" })).await), "hostKeyChanged");
     assert!(got.lock().unwrap().is_empty());
 }
