@@ -264,7 +264,10 @@ pub fn read(client: Client, path: Option<&Path>) -> Result<Found> {
 
 /* ---------- PuTTY and KiTTY ---------- */
 
+/// Where PuTTY and KiTTY keep their sessions in the Windows registry.
+#[cfg(windows)]
 const PUTTY_KEY: &str = r"Software\SimonTatham\PuTTY\Sessions";
+#[cfg(windows)]
 const KITTY_KEY: &str = r"Software\9bis.com\KiTTY\Sessions";
 
 fn read_putty(client: Client, path: Option<&Path>) -> Result<Found> {
@@ -279,7 +282,6 @@ fn read_putty(client: Client, path: Option<&Path>) -> Result<Found> {
             return Ok(Found { source: format!(r"HKEY_CURRENT_USER\{key}"), hosts: putty_hosts(parse_reg(&text)) });
         }
     }
-    let _ = KITTY_KEY;
     let p = default_source(client).ok_or_else(|| not_found(format!("{} sessions", client.name())))?;
     Ok(Found { source: p.display().to_string(), hosts: putty_hosts(read_session_dir(&p)) })
 }
