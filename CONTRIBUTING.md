@@ -132,4 +132,4 @@ Contributions are published under the project's license: the [GNU AGPL v3](LICEN
 
 Before your first pull request is merged, you sign the [CLA](CLA.md): the CLA check asks for it in the pull request.
 
-How Detour is used: [the wiki](https://inotsleep.com/projects/detour/wiki).
+How Detour is used: [the documentation](https://detourssh.com/docs/).

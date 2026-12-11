@@ -14,7 +14,7 @@
     "url": "https://github.com/INotSleep/Detour.git"
   },
   "homepage": "https://detourssh.com",
-  "documentation": "https://inotsleep.com/projects/detour/wiki/command-line/agents",
+  "documentation": "https://detourssh.com/docs/command-line/agents/",
   "support": "https://github.com/INotSleep/Detour/issues",
   "icon": "icon.png",
   "server": {
@@ -61,7 +61,7 @@
   ],
   "license": "AGPL-3.0-only",
   "privacy_policies": [
-    "https://inotsleep.com/projects/detour/wiki/reference/privacy"
+    "https://detourssh.com/docs/reference/privacy/"
   ],
   "compatibility": {
     "platforms": [
