@@ -853,7 +853,7 @@ pub async fn host_rm(ctx: &Ctx, name: &str) -> Res<()> {
 }
 
 pub async fn host_import(ctx: &Ctx, aliases: Vec<String>, known_hosts: bool) -> Res<()> {
-    let preview = ctx.c.call("ssh_import_preview", json!({})).await?;
+    let preview = ctx.c.call("ssh_import_preview", json!({ "vaultId": ctx.vault })).await?;
     let fresh: Vec<String> = preview["hosts"].as_array().into_iter().flatten().filter(|h| h["exists"] == false && h["invalid"].is_null()).map(|h| s(&h["alias"])).collect();
     let pick: Vec<String> = if aliases.is_empty() { fresh } else { aliases };
     left_out(preview["hosts"].as_array().into_iter().flatten().filter(|h| pick.contains(&s(&h["alias"]))), "alias");
@@ -866,7 +866,7 @@ pub async fn host_import(ctx: &Ctx, aliases: Vec<String>, known_hosts: bool) -> 
     if !forwarded.is_empty() {
         eprintln!("{}: {}", t().import_forward_agent, forwarded.join(", "));
     }
-    let r = ctx.c.call("ssh_import", json!({ "aliases": pick, "knownHosts": known_hosts })).await?;
+    let r = ctx.c.call("ssh_import", json!({ "aliases": pick, "knownHosts": known_hosts, "vaultId": ctx.vault })).await?;
     if ctx.json {
         print_json(&r);
         return Ok(());
@@ -892,7 +892,7 @@ pub async fn host_import_foreign(ctx: &Ctx, from: &str, file: Option<std::path::
         "termius" | "ssh-config" => "sshConfig",
         other => other,
     };
-    let found = ctx.c.call("foreign_preview", json!({ "client": client, "path": path })).await?;
+    let found = ctx.c.call("foreign_preview", json!({ "client": client, "path": path, "vaultId": ctx.vault })).await?;
     let hosts: Vec<&Value> = found["hosts"].as_array().into_iter().flatten().collect();
     let pick: Vec<String> = if names.is_empty() {
         hosts.iter().filter(|h| h["exists"] == false && h["invalid"].is_null()).map(|h| s(&h["key"])).collect()
@@ -907,7 +907,7 @@ pub async fn host_import_foreign(ctx: &Ctx, from: &str, file: Option<std::path::
         eprintln!("{}", t().nothing_to_import);
         return Ok(());
     }
-    let r = ctx.c.call("foreign_import", json!({ "client": client, "path": path, "keys": pick })).await?;
+    let r = ctx.c.call("foreign_import", json!({ "client": client, "path": path, "keys": pick, "vaultId": ctx.vault })).await?;
     if ctx.json {
         print_json(&r);
         return Ok(());
@@ -992,7 +992,7 @@ pub async fn host_export_file(ctx: &Ctx, names: Vec<String>, file: &std::path::P
 pub async fn host_import_file(ctx: &Ctx, file: &std::path::Path, names: Vec<String>, known_hosts: bool) -> Res<()> {
     let path = std::path::absolute(file).unwrap_or(file.to_path_buf()).display().to_string();
     let password = crate::conn::secret(t().file_password)?;
-    let preview = ctx.c.call("hosts_file_open", json!({ "path": path, "password": password })).await?;
+    let preview = ctx.c.call("hosts_file_open", json!({ "path": path, "password": password, "vaultId": ctx.vault })).await?;
     let hosts = &preview["hosts"];
     // By default the hosts not here yet; named ones even if they are (they come as copies).
     let ids: Vec<String> = if names.is_empty() {
@@ -1004,7 +1004,7 @@ pub async fn host_import_file(ctx: &Ctx, file: &std::path::Path, names: Vec<Stri
         eprintln!("{}", t().nothing_to_import);
         return Ok(());
     }
-    let r = ctx.c.call("hosts_file_import", json!({ "path": path, "password": password, "hostIds": ids, "knownHosts": known_hosts })).await?;
+    let r = ctx.c.call("hosts_file_import", json!({ "path": path, "password": password, "hostIds": ids, "knownHosts": known_hosts, "vaultId": ctx.vault })).await?;
     if ctx.json {
         print_json(&r);
         return Ok(());

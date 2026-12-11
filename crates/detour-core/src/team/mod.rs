@@ -622,6 +622,19 @@ impl TeamVault {
             .collect()
     }
 
+    /// The records an import into this team is checked against and adds to, as this member
+    /// reads them.
+    pub(crate) fn import_base(&self) -> crate::model::VaultData {
+        crate::model::VaultData {
+            hosts: self.records(Coll::Host),
+            keys: self.records(Coll::Key),
+            proxies: self.records(Coll::Proxy),
+            groups: self.records(Coll::Group),
+            tunnels: self.records(Coll::Tunnel),
+            ..Default::default()
+        }
+    }
+
     pub fn data(&self) -> VaultView {
         VaultView {
             hosts: self.records::<Host>(Coll::Host).iter().map(HostView::from).collect(),

@@ -50,6 +50,8 @@ export interface Store {
   setSync: (s: SyncInfo) => void;
   /** Reads the personal vault again, after sync brought changes. */
   refreshPersonal: () => Promise<void>;
+  /** Reads a vault again from the core: the personal one, or a team's. */
+  refreshVault: (vaultId: string) => Promise<void>;
   update_: UpdateState;
   checkUpdate: () => Promise<void>;
   installUpdate: () => Promise<void>;

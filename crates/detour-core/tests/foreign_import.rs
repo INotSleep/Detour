@@ -152,3 +152,27 @@ fn a_host_whose_way_there_a_vault_cant_hold_stays_out() {
     assert_eq!(r.hosts, 0);
     assert!(s.view().unwrap().hosts.is_empty());
 }
+
+#[test]
+fn a_list_goes_into_a_team_with_its_passwords() {
+    use detour_core::store::ForeignFiles;
+    let dir = temp_dir("csv");
+    let file = dir.join("hosts.csv");
+    std::fs::write(&file, "Groups,Label,Tags,Hostname/IP,Protocol,Port,Username,Password\nProd,web,,10.0.0.1,ssh,22,root,s3cret\nProd,db,,10.0.0.2,ssh,22,root,\n").unwrap();
+    let mut s = Store::open(temp_dir("store"));
+    s.create("m").unwrap();
+    let shared = temp_dir("shared").join("acme");
+    let team = s.create_team(shared.to_str().unwrap(), "Acme", "Me", &Store::new_recovery_key()).unwrap().id;
+
+    let preview = s.foreign_preview_in(&team, ForeignFiles::read(Client::Csv, Some(&file), &[]).unwrap()).unwrap();
+    let keys: Vec<String> = preview.hosts.iter().map(|h| h.host.key.clone()).collect();
+    let r = s.foreign_import_files_in(&team, ForeignFiles::read(Client::Csv, Some(&file), &keys).unwrap(), &keys).unwrap();
+    assert_eq!(r.hosts, 2);
+    let data = s.team_view(&team).unwrap().data;
+    let web = data.hosts.iter().find(|h| h.label == "web").unwrap();
+    assert!(web.has_password && web.group == "Prod");
+    assert!(!data.hosts.iter().find(|h| h.label == "db").unwrap().has_password);
+    assert_eq!(s.connect_request_in(&team, &web.id, None, None).unwrap().host.password.as_deref(), Some("s3cret"));
+    assert!(s.view().unwrap().hosts.is_empty());
+    assert!(s.foreign_preview_in(&team, ForeignFiles::read(Client::Csv, Some(&file), &[]).unwrap()).unwrap().hosts.iter().all(|h| h.exists));
+}

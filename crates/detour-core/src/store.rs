@@ -2517,6 +2517,48 @@ impl Store {
             .map(|h| h.id.clone())
     }
 
+    /// What an import into a team is checked against and adds to: its hosts, keys, proxies,
+    /// groups and tunnels as this member reads them, with this person's own server keys.
+    fn import_draft(&self, vault: &str) -> Result<VaultData> {
+        let mut d = self.team(vault)?.import_base();
+        d.known_hosts = self.vault()?.known_hosts.clone();
+        Ok(d)
+    }
+
+    /// Runs an import against `vault`. Into a team it lands as this member's own edit: the new
+    /// keys, then the new hosts (with the passwords they come with), proxies, groups and
+    /// tunnels; server keys it pins stay this person's.
+    fn import_in<R>(&mut self, vault: &str, f: impl FnOnce(&mut VaultData) -> Result<R>) -> Result<R> {
+        if vault == PERSONAL {
+            let r = f(self.vault_mut()?)?;
+            self.save()?;
+            return Ok(r);
+        }
+        let mut d = self.import_draft(vault)?;
+        let had: std::collections::HashSet<String> =
+            d.hosts.iter().map(|x| &x.id).chain(d.keys.iter().map(|x| &x.id)).chain(d.proxies.iter().map(|x| &x.id)).chain(d.groups.iter().map(|x| &x.id)).chain(d.tunnels.iter().map(|x| &x.id)).cloned().collect();
+        let r = f(&mut d)?;
+        let new = |id: &String| !had.contains(id);
+        for k in d.keys.iter().filter(|k| new(&k.id)) {
+            self.team_mut(vault)?.add_key(k.clone())?;
+        }
+        let mut update: VaultUpdate = self.team(vault)?.data().into();
+        update.hosts.extend(d.hosts.iter().filter(|h| new(&h.id)).map(|h| HostView { new_password: h.password.clone(), new_proxy_password: h.proxy_password.clone(), ..HostView::from(h) }));
+        update.proxies.get_or_insert_default().extend(d.proxies.iter().filter(|p| new(&p.id)).map(|p| ProxyView {
+            new_secrets: p.kind.secrets().iter().filter_map(|f| p.secret(f).map(|s| (f.to_string(), s.clone()))).collect(),
+            ..ProxyView::from(p)
+        }));
+        update.groups.get_or_insert_default().extend(d.groups.iter().filter(|g| new(&g.id)).cloned());
+        update.tunnels.extend(d.tunnels.iter().filter(|t| new(&t.id)).cloned());
+        self.team_put(vault, update)?;
+        let v = self.vault_mut()?;
+        if v.known_hosts.len() != d.known_hosts.len() {
+            v.known_hosts = d.known_hosts;
+            self.save()?;
+        }
+        Ok(r)
+    }
+
     /// What `config` and `known_hosts` in `ssh` (normally `~/.ssh`) hold, against this vault.
     pub fn ssh_import_preview_from(&self, ssh: &Path) -> Result<ImportPreview> {
         self.ssh_import_preview_of(&SshImportFiles::read(ssh, &[]))
@@ -2524,7 +2566,18 @@ impl Store {
 
     /// What files read for an import hold, against this vault.
     pub fn ssh_import_preview_of(&self, files: &SshImportFiles) -> Result<ImportPreview> {
-        let v = &self.unlocked()?.vault;
+        self.ssh_import_preview_in(PERSONAL, files)
+    }
+
+    /// The same against `vault`: what is there already is what this person sees there.
+    pub fn ssh_import_preview_in(&self, vault: &str, files: &SshImportFiles) -> Result<ImportPreview> {
+        let draft;
+        let v = if vault == PERSONAL {
+            &self.unlocked()?.vault
+        } else {
+            draft = self.import_draft(vault)?;
+            &draft
+        };
         let problems = files.problems();
         let hosts = files
             .hosts
@@ -2562,133 +2615,353 @@ impl Store {
 
     /// `ssh_import_from` with the files already read (with the keys of `aliases`).
     pub fn ssh_import_files(&mut self, files: SshImportFiles, aliases: &[String], known_hosts: bool) -> Result<ImportResult> {
-        let config = &files.hosts;
-        let by_alias: HashMap<&str, &crate::import::ConfigHost> = config.iter().map(|h| (h.alias.as_str(), h)).collect();
-        // Like a Detour file's (see `bundle_import`), what comes in is what this vault takes from
-        // the window: a host it can't hold, or one going through such a host, stays out.
-        let problems = files.problems();
-        let mut result = ImportResult { hosts: 0, keys: 0, known: 0 };
-        // Alias -> host id, for hosts imported now or already here.
-        let mut ids: HashMap<String, String> = HashMap::new();
-        // Hosts this import created, which may still get a route.
-        let mut created: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut queue: Vec<String> = aliases.to_vec();
-        let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
-        while let Some(alias) = queue.pop() {
-            if !done.insert(alias.clone()) {
-                continue;
-            }
-            let Some(h) = by_alias.get(alias.as_str()).map(|h| (*h).clone()) else { continue };
-            if problems.contains_key(&alias) {
-                continue;
-            }
-            if let Some(id) = Self::same_host(&self.unlocked()?.vault, &h.alias, &h.address, h.port, &h.user) {
-                ids.insert(alias, id);
-                continue;
-            }
-            // Hosts a chosen one goes through come along.
-            for hop in &h.jumps {
-                if by_alias.contains_key(hop.as_str()) && !done.contains(hop) {
-                    queue.push(hop.clone());
-                }
-            }
-            let auth = match h.key_file.as_ref().and_then(|f| files.keys.get(f)) {
-                Some(entry) => {
-                    let v = self.vault_mut()?;
-                    let id = match same_key(v, entry) {
-                        Some(id) => id,
-                        None => {
-                            let mut entry = entry.clone();
-                            // A key file two hosts share is one key, but each new key its own id.
-                            entry.id = crate::new_id();
-                            let id = entry.id.clone();
-                            v.keys.push(entry);
-                            result.keys += 1;
-                            id
-                        }
-                    };
-                    Auth::Key { key_id: id }
-                }
-                None => Auth::Agent,
-            };
-            let id = crate::new_id();
-            ids.insert(alias.clone(), id.clone());
-            created.insert(id.clone());
-            self.vault_mut()?.hosts.push(Host {
-                id,
-                group: IMPORT_GROUP.into(),
-                label: h.alias.clone(),
-                address: h.address.clone(),
-                port: h.port,
-                user: h.user.clone(),
-                auth,
-                tags: vec![],
-                last_connected: None,
-                password: None,
-                proxy: None,
-                proxy_password: None, proxy_id: None,
-                forward_agent: h.forward_agent,
-                order: None,
-            });
-            result.hosts += 1;
-        }
-        // Routes, once every host has an id: ProxyJump a,b means a, then b, then the host.
-        for h in config.iter().filter(|h| done.contains(&h.alias) && !h.jumps.is_empty()) {
-            let Some(target) = ids.get(&h.alias).cloned() else { continue };
-            if !created.contains(&target) {
-                continue;
-            }
-            let mut previous: Option<String> = None;
-            for hop in &h.jumps {
-                let hop_id = match ids.get(hop) {
-                    Some(id) => id.clone(),
-                    None => {
-                        let (user, address, port) = crate::import::parse_hop(hop, &h.user);
-                        let v = self.vault_mut()?;
-                        match Self::same_host(v, hop, &address, port, &user) {
-                            Some(id) => id,
-                            None => {
-                                let id = crate::new_id();
-                                v.hosts.push(Host { id: id.clone(), group: IMPORT_GROUP.into(), label: hop.clone(), address, port, user, auth: Auth::Agent, tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, order: None });
-                                result.hosts += 1;
-                                // A hop written out in full goes through the hop before it.
-                                if let Some(prev) = &previous
-                                    && let Some(x) = v.hosts.last_mut()
-                                {
-                                    x.proxy = Some(Proxy::Jump { host_id: prev.clone() });
-                                }
-                                id
-                            }
-                        }
-                    }
-                };
-                ids.entry(hop.clone()).or_insert_with(|| hop_id.clone());
-                previous = Some(hop_id);
-            }
-            if let Some(last) = previous
-                && let Some(x) = self.vault_mut()?.hosts.iter_mut().find(|x| x.id == target)
-            {
-                x.proxy = Some(Proxy::Jump { host_id: last });
-            }
-        }
-        if known_hosts {
-            let v = self.vault_mut()?;
-            let mut here: std::collections::HashSet<String> = v.known_hosts.iter().map(|k| normalize_endpoint(&k.endpoint)).collect();
-            for e in files.known.entries {
-                let k = e.to_known();
-                if here.insert(k.endpoint.clone()) {
-                    v.known_hosts.push(k);
-                    result.known += 1;
-                }
-            }
-        }
-        self.save()?;
-        Ok(result)
+        self.ssh_import_files_in(PERSONAL, files, aliases, known_hosts)
+    }
+
+    /// `ssh_import_files` into `vault`: this person's own, or a team they add hosts to.
+    pub fn ssh_import_files_in(&mut self, vault: &str, files: SshImportFiles, aliases: &[String], known_hosts: bool) -> Result<ImportResult> {
+        self.import_in(vault, |target| ssh_import_into(target, files, aliases, known_hosts))
     }
 
     pub fn ssh_import(&mut self, aliases: &[String], known_hosts: bool) -> Result<ImportResult> {
         self.ssh_import_files(SshImportFiles::read_home(aliases)?, aliases, known_hosts)
     }
+}
+
+fn bundle_import_into(dest: &mut VaultData, b: &crate::bundle::Bundle, host_ids: &[String], known_hosts: bool) -> Result<BundleResult> {
+    let mut result = BundleResult::default();
+    // Host ids in the file -> here.
+    let mut ids: HashMap<String, String> = HashMap::new();
+    let mut take: Vec<&Host> = Vec::new();
+    let mut queue: Vec<(String, bool)> = host_ids.iter().rev().map(|id| (id.clone(), true)).collect();
+    while let Some((id, chosen)) = queue.pop() {
+        if ids.contains_key(&id) {
+            continue;
+        }
+        let Some(h) = b.hosts.iter().find(|h| h.id == id) else { continue };
+        // A host it goes through comes along unless it is here already.
+        if !chosen && let Some(here) = Store::same_host(&*dest, &h.label, &h.address, h.port, &h.user) {
+            ids.insert(id, here);
+            continue;
+        }
+        ids.insert(id, crate::new_id());
+        take.push(h);
+        if let Some(Proxy::Jump { host_id }) = &h.proxy {
+            queue.push((host_id.clone(), false));
+        }
+    }
+    // A file is someone else's: what it brings must be what this vault takes from the UI.
+    for h in &take {
+        crate::valid::host_fields(&h.group, &h.label, &h.address, &h.user, h.proxy.as_ref())?;
+        if let Some(p) = h.proxy_id.as_ref().and_then(|id| b.proxies.iter().find(|p| &p.id == id)) {
+            crate::valid::proxy_fields(&p.name, &p.kind)?;
+        }
+    }
+    let v = &mut *dest;
+    let mut keys: HashMap<String, String> = HashMap::new();
+    let mut proxies: HashMap<String, String> = HashMap::new();
+    for h in &take {
+        if let Auth::Key { key_id } = &h.auth
+            && !keys.contains_key(key_id)
+            && let Some(k) = b.keys.iter().find(|k| &k.id == key_id)
+        {
+            // A file's certificate is kept only if it is its key's own.
+            let k = &KeyEntry { certificate: keys::certificate(k).and(k.certificate.clone()), ..k.clone() };
+            let id = match same_key(v, k) {
+                Some(id) => id,
+                None => {
+                    let id = crate::new_id();
+                    v.keys.push(KeyEntry { id: id.clone(), ..k.clone() });
+                    result.keys += 1;
+                    id
+                }
+            };
+            keys.insert(key_id.clone(), id);
+        }
+        if let Some(pid) = &h.proxy_id
+            && !proxies.contains_key(pid)
+            && let Some(p) = b.proxies.iter().find(|p| &p.id == pid)
+        {
+            let same = |x: &&ProxyEntry| x.kind == p.kind && x.password == p.password && x.private_key == p.private_key && x.preshared_key == p.preshared_key && x.uuid == p.uuid;
+            let id = match v.proxies.iter().find(same) {
+                Some(x) => x.id.clone(),
+                None => {
+                    let id = crate::new_id();
+                    v.proxies.push(ProxyEntry { id: id.clone(), ..p.clone() });
+                    result.proxies += 1;
+                    id
+                }
+            };
+            proxies.insert(pid.clone(), id);
+        }
+        if !h.group.is_empty()
+            && !v.groups.iter().any(|g| g.name == h.group)
+            && let Some(g) = b.groups.iter().find(|g| g.name == h.group)
+        {
+            v.groups.push(Group { id: crate::new_id(), proxy_id: None, jump_host_id: None, ..g.clone() });
+        }
+        let mut host = (*h).clone();
+        host.id = ids[&h.id].clone();
+        host.auth = match &h.auth {
+            Auth::Key { key_id } => keys.get(key_id).map(|id| Auth::Key { key_id: id.clone() }).unwrap_or(Auth::Agent),
+            other => other.clone(),
+        };
+        host.proxy_id = h.proxy_id.as_ref().and_then(|p| proxies.get(p).cloned());
+        if let Some(Proxy::Jump { host_id }) = &h.proxy {
+            host.proxy = ids.get(host_id).map(|id| Proxy::Jump { host_id: id.clone() });
+        }
+        host.last_connected = None;
+        host.forward_agent = false;
+        let ep = endpoint(&host);
+        if known_hosts
+            && let Some(k) = b.known_hosts.iter().find(|k| same_endpoint(&k.endpoint, &ep))
+            && known_at(v, &ep).is_none()
+        {
+            v.known_hosts.push(KnownHost { endpoint: ep, ..k.clone() });
+            result.known += 1;
+        }
+        v.hosts.push(host);
+        result.hosts += 1;
+    }
+    Ok(result)
+}
+
+fn foreign_import_into(dest: &mut VaultData, files: ForeignFiles, chosen: &[String]) -> Result<ForeignResult> {
+    let client = files.client;
+    let problems = files.problems();
+    let found = &files.found.hosts;
+    let by_key: HashMap<&str, &crate::foreign::ForeignHost> = found.iter().map(|h| (h.key.as_str(), h)).collect();
+    let mut result = ForeignResult { hosts: 0, keys: 0, tunnels: 0 };
+    let mut ids: HashMap<String, String> = HashMap::new();
+    let mut created: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut queue: Vec<String> = chosen.to_vec();
+    let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(key) = queue.pop() {
+        if !done.insert(key.clone()) {
+            continue;
+        }
+        let Some(h) = by_key.get(key.as_str()).map(|h| (*h).clone()) else { continue };
+        // As for `ssh_import_files`: a host this vault can't hold stays out.
+        if problems.contains_key(&key) {
+            continue;
+        }
+        if let Some(id) = Store::same_host(&*dest, &h.label, &h.address, h.port, &h.user) {
+            ids.insert(key, id);
+            continue;
+        }
+        // A host of the list it goes through comes along.
+        if let Some(hop) = h.jump.as_ref().and_then(|j| j.key.clone())
+            && !done.contains(&hop)
+        {
+            queue.push(hop);
+        }
+        let auth = match h.key_file.as_ref().and_then(|f| files.keys.get(f)) {
+            Some(entry) => {
+                let v = &mut *dest;
+                let id = match same_key(v, entry) {
+                    Some(id) => id,
+                    None => {
+                        let mut entry = entry.clone();
+                        entry.id = crate::new_id();
+                        let id = entry.id.clone();
+                        v.keys.push(entry);
+                        result.keys += 1;
+                        id
+                    }
+                };
+                Auth::Key { key_id: id }
+            }
+            None if h.password.is_some() => Auth::Password,
+            None => Auth::Agent,
+        };
+        let proxy = foreign_proxy(&h);
+        let id = crate::new_id();
+        ids.insert(key, id.clone());
+        created.insert(id.clone());
+        let group = if h.group.is_empty() { client.name().to_string() } else { h.group.clone() };
+        dest.hosts.push(Host {
+            id,
+            group,
+            label: h.label.clone(),
+            address: h.address.clone(),
+            port: h.port,
+            user: h.user.clone(),
+            auth,
+            tags: vec![],
+            last_connected: None,
+            password: h.password.clone(),
+            proxy,
+            proxy_password: None,
+            proxy_id: None,
+            forward_agent: false,
+            order: None,
+        });
+        result.hosts += 1;
+    }
+    // Routes and port forwards, once every host has an id.
+    for h in found.iter().filter(|h| done.contains(&h.key)) {
+        let Some(target) = ids.get(&h.key).cloned() else { continue };
+        if !created.contains(&target) {
+            continue;
+        }
+        if let Some(j) = &h.jump {
+            let hop = match j.key.as_ref().and_then(|k| ids.get(k)) {
+                Some(id) => id.clone(),
+                None => {
+                    let v = &mut *dest;
+                    match Store::same_host(v, &j.address, &j.address, j.port, &j.user) {
+                        Some(id) => id,
+                        None => {
+                            let id = crate::new_id();
+                            let group = if h.group.is_empty() { client.name().to_string() } else { h.group.clone() };
+                            v.hosts.push(Host { id: id.clone(), group, label: j.address.clone(), address: j.address.clone(), port: j.port, user: j.user.clone(), auth: Auth::Agent, tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, order: None });
+                            result.hosts += 1;
+                            id
+                        }
+                    }
+                }
+            };
+            if let Some(x) = dest.hosts.iter_mut().find(|x| x.id == target) {
+                x.proxy = Some(Proxy::Jump { host_id: hop });
+            }
+        }
+        for t in &h.tunnels {
+            dest.tunnels.push(crate::model::Tunnel {
+                id: crate::new_id(),
+                name: format!("{} {}", h.label, t.bind_port),
+                kind: t.kind,
+                bind_port: t.bind_port,
+                via_host_id: target.clone(),
+                target: t.target.clone(),
+            });
+            result.tunnels += 1;
+        }
+    }
+    Ok(result)
+}
+
+fn ssh_import_into(dest: &mut VaultData, files: SshImportFiles, aliases: &[String], known_hosts: bool) -> Result<ImportResult> {
+    let config = &files.hosts;
+    let by_alias: HashMap<&str, &crate::import::ConfigHost> = config.iter().map(|h| (h.alias.as_str(), h)).collect();
+    // Like a Detour file's (see `bundle_import`), what comes in is what this vault takes from
+    // the window: a host it can't hold, or one going through such a host, stays out.
+    let problems = files.problems();
+    let mut result = ImportResult { hosts: 0, keys: 0, known: 0 };
+    // Alias -> host id, for hosts imported now or already here.
+    let mut ids: HashMap<String, String> = HashMap::new();
+    // Hosts this import created, which may still get a route.
+    let mut created: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut queue: Vec<String> = aliases.to_vec();
+    let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(alias) = queue.pop() {
+        if !done.insert(alias.clone()) {
+            continue;
+        }
+        let Some(h) = by_alias.get(alias.as_str()).map(|h| (*h).clone()) else { continue };
+        if problems.contains_key(&alias) {
+            continue;
+        }
+        if let Some(id) = Store::same_host(&*dest, &h.alias, &h.address, h.port, &h.user) {
+            ids.insert(alias, id);
+            continue;
+        }
+        // Hosts a chosen one goes through come along.
+        for hop in &h.jumps {
+            if by_alias.contains_key(hop.as_str()) && !done.contains(hop) {
+                queue.push(hop.clone());
+            }
+        }
+        let auth = match h.key_file.as_ref().and_then(|f| files.keys.get(f)) {
+            Some(entry) => {
+                let v = &mut *dest;
+                let id = match same_key(v, entry) {
+                    Some(id) => id,
+                    None => {
+                        let mut entry = entry.clone();
+                        // A key file two hosts share is one key, but each new key its own id.
+                        entry.id = crate::new_id();
+                        let id = entry.id.clone();
+                        v.keys.push(entry);
+                        result.keys += 1;
+                        id
+                    }
+                };
+                Auth::Key { key_id: id }
+            }
+            None => Auth::Agent,
+        };
+        let id = crate::new_id();
+        ids.insert(alias.clone(), id.clone());
+        created.insert(id.clone());
+        dest.hosts.push(Host {
+            id,
+            group: IMPORT_GROUP.into(),
+            label: h.alias.clone(),
+            address: h.address.clone(),
+            port: h.port,
+            user: h.user.clone(),
+            auth,
+            tags: vec![],
+            last_connected: None,
+            password: None,
+            proxy: None,
+            proxy_password: None, proxy_id: None,
+            forward_agent: h.forward_agent,
+            order: None,
+        });
+        result.hosts += 1;
+    }
+    // Routes, once every host has an id: ProxyJump a,b means a, then b, then the host.
+    for h in config.iter().filter(|h| done.contains(&h.alias) && !h.jumps.is_empty()) {
+        let Some(target) = ids.get(&h.alias).cloned() else { continue };
+        if !created.contains(&target) {
+            continue;
+        }
+        let mut previous: Option<String> = None;
+        for hop in &h.jumps {
+            let hop_id = match ids.get(hop) {
+                Some(id) => id.clone(),
+                None => {
+                    let (user, address, port) = crate::import::parse_hop(hop, &h.user);
+                    let v = &mut *dest;
+                    match Store::same_host(v, hop, &address, port, &user) {
+                        Some(id) => id,
+                        None => {
+                            let id = crate::new_id();
+                            v.hosts.push(Host { id: id.clone(), group: IMPORT_GROUP.into(), label: hop.clone(), address, port, user, auth: Auth::Agent, tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, order: None });
+                            result.hosts += 1;
+                            // A hop written out in full goes through the hop before it.
+                            if let Some(prev) = &previous
+                                && let Some(x) = v.hosts.last_mut()
+                            {
+                                x.proxy = Some(Proxy::Jump { host_id: prev.clone() });
+                            }
+                            id
+                        }
+                    }
+                }
+            };
+            ids.entry(hop.clone()).or_insert_with(|| hop_id.clone());
+            previous = Some(hop_id);
+        }
+        if let Some(last) = previous
+            && let Some(x) = dest.hosts.iter_mut().find(|x| x.id == target)
+        {
+            x.proxy = Some(Proxy::Jump { host_id: last });
+        }
+    }
+    if known_hosts {
+        let v = &mut *dest;
+        let mut here: std::collections::HashSet<String> = v.known_hosts.iter().map(|k| normalize_endpoint(&k.endpoint)).collect();
+        for e in files.known.entries {
+            let k = e.to_known();
+            if here.insert(k.endpoint.clone()) {
+                v.known_hosts.push(k);
+                result.known += 1;
+            }
+        }
+    }
+    Ok(result)
 }
 
 /* ---------- other SSH clients ---------- */
@@ -2766,7 +3039,18 @@ impl Store {
 
     /// What files read for an import hold, against this vault.
     pub fn foreign_preview_of(&self, files: ForeignFiles) -> Result<ForeignPreview> {
-        let v = &self.unlocked()?.vault;
+        self.foreign_preview_in(PERSONAL, files)
+    }
+
+    /// The same against `vault`: what is there already is what this person sees there.
+    pub fn foreign_preview_in(&self, vault: &str, files: ForeignFiles) -> Result<ForeignPreview> {
+        let draft;
+        let v = if vault == PERSONAL {
+            &self.unlocked()?.vault
+        } else {
+            draft = self.import_draft(vault)?;
+            &draft
+        };
         let problems = files.problems();
         let hosts = files
             .found
@@ -2790,118 +3074,12 @@ impl Store {
 
     /// `foreign_import` with the files already read (with the keys of `chosen`).
     pub fn foreign_import_files(&mut self, files: ForeignFiles, chosen: &[String]) -> Result<ForeignResult> {
-        let client = files.client;
-        let problems = files.problems();
-        let found = &files.found.hosts;
-        let by_key: HashMap<&str, &crate::foreign::ForeignHost> = found.iter().map(|h| (h.key.as_str(), h)).collect();
-        let mut result = ForeignResult { hosts: 0, keys: 0, tunnels: 0 };
-        let mut ids: HashMap<String, String> = HashMap::new();
-        let mut created: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut queue: Vec<String> = chosen.to_vec();
-        let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
-        while let Some(key) = queue.pop() {
-            if !done.insert(key.clone()) {
-                continue;
-            }
-            let Some(h) = by_key.get(key.as_str()).map(|h| (*h).clone()) else { continue };
-            // As for `ssh_import_files`: a host this vault can't hold stays out.
-            if problems.contains_key(&key) {
-                continue;
-            }
-            if let Some(id) = Self::same_host(&self.unlocked()?.vault, &h.label, &h.address, h.port, &h.user) {
-                ids.insert(key, id);
-                continue;
-            }
-            // A host of the list it goes through comes along.
-            if let Some(hop) = h.jump.as_ref().and_then(|j| j.key.clone())
-                && !done.contains(&hop)
-            {
-                queue.push(hop);
-            }
-            let auth = match h.key_file.as_ref().and_then(|f| files.keys.get(f)) {
-                Some(entry) => {
-                    let v = self.vault_mut()?;
-                    let id = match same_key(v, entry) {
-                        Some(id) => id,
-                        None => {
-                            let mut entry = entry.clone();
-                            entry.id = crate::new_id();
-                            let id = entry.id.clone();
-                            v.keys.push(entry);
-                            result.keys += 1;
-                            id
-                        }
-                    };
-                    Auth::Key { key_id: id }
-                }
-                None if h.password.is_some() => Auth::Password,
-                None => Auth::Agent,
-            };
-            let proxy = foreign_proxy(&h);
-            let id = crate::new_id();
-            ids.insert(key, id.clone());
-            created.insert(id.clone());
-            let group = if h.group.is_empty() { client.name().to_string() } else { h.group.clone() };
-            self.vault_mut()?.hosts.push(Host {
-                id,
-                group,
-                label: h.label.clone(),
-                address: h.address.clone(),
-                port: h.port,
-                user: h.user.clone(),
-                auth,
-                tags: vec![],
-                last_connected: None,
-                password: h.password.clone(),
-                proxy,
-                proxy_password: None,
-                proxy_id: None,
-                forward_agent: false,
-                order: None,
-            });
-            result.hosts += 1;
-        }
-        // Routes and port forwards, once every host has an id.
-        for h in found.iter().filter(|h| done.contains(&h.key)) {
-            let Some(target) = ids.get(&h.key).cloned() else { continue };
-            if !created.contains(&target) {
-                continue;
-            }
-            if let Some(j) = &h.jump {
-                let hop = match j.key.as_ref().and_then(|k| ids.get(k)) {
-                    Some(id) => id.clone(),
-                    None => {
-                        let v = self.vault_mut()?;
-                        match Self::same_host(v, &j.address, &j.address, j.port, &j.user) {
-                            Some(id) => id,
-                            None => {
-                                let id = crate::new_id();
-                                let group = if h.group.is_empty() { client.name().to_string() } else { h.group.clone() };
-                                v.hosts.push(Host { id: id.clone(), group, label: j.address.clone(), address: j.address.clone(), port: j.port, user: j.user.clone(), auth: Auth::Agent, tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, order: None });
-                                result.hosts += 1;
-                                id
-                            }
-                        }
-                    }
-                };
-                if let Some(x) = self.vault_mut()?.hosts.iter_mut().find(|x| x.id == target) {
-                    x.proxy = Some(Proxy::Jump { host_id: hop });
-                }
-            }
-            for t in &h.tunnels {
-                self.vault_mut()?.tunnels.push(crate::model::Tunnel {
-                    id: crate::new_id(),
-                    name: format!("{} {}", h.label, t.bind_port),
-                    kind: t.kind,
-                    bind_port: t.bind_port,
-                    via_host_id: target.clone(),
-                    target: t.target.clone(),
-                });
-                result.tunnels += 1;
-            }
-        }
-        self.save()?;
-        Ok(result)
+        self.foreign_import_files_in(PERSONAL, files, chosen)
+    }
+
+    /// `foreign_import_files` into `vault`: this person's own, or a team they add hosts to.
+    pub fn foreign_import_files_in(&mut self, vault: &str, files: ForeignFiles, chosen: &[String]) -> Result<ForeignResult> {
+        self.import_in(vault, |target| foreign_import_into(target, files, chosen))
     }
 }
 
@@ -3020,7 +3198,18 @@ impl Store {
 
     /// What a Detour file holds, against this person's vault.
     pub fn bundle_preview(&self, b: &crate::bundle::Bundle) -> Result<BundlePreview> {
-        let v = &self.unlocked()?.vault;
+        self.bundle_preview_in(PERSONAL, b)
+    }
+
+    /// The same against `vault`: what is there already is what this person sees there.
+    pub fn bundle_preview_in(&self, vault: &str, b: &crate::bundle::Bundle) -> Result<BundlePreview> {
+        let draft;
+        let v = if vault == PERSONAL {
+            &self.unlocked()?.vault
+        } else {
+            draft = self.import_draft(vault)?;
+            &draft
+        };
         let hosts = b
             .hosts
             .iter()
@@ -3047,102 +3236,12 @@ impl Store {
     /// pinned only with `known_hosts` (the person chose to), and ssh-agent forwarding never comes
     /// with a host: it is this person's to turn on.
     pub fn bundle_import(&mut self, b: &crate::bundle::Bundle, host_ids: &[String], known_hosts: bool) -> Result<BundleResult> {
-        let mut result = BundleResult::default();
-        // Host ids in the file -> here.
-        let mut ids: HashMap<String, String> = HashMap::new();
-        let mut take: Vec<&Host> = Vec::new();
-        let mut queue: Vec<(String, bool)> = host_ids.iter().rev().map(|id| (id.clone(), true)).collect();
-        while let Some((id, chosen)) = queue.pop() {
-            if ids.contains_key(&id) {
-                continue;
-            }
-            let Some(h) = b.hosts.iter().find(|h| h.id == id) else { continue };
-            // A host it goes through comes along unless it is here already.
-            if !chosen && let Some(here) = Self::same_host(self.vault()?, &h.label, &h.address, h.port, &h.user) {
-                ids.insert(id, here);
-                continue;
-            }
-            ids.insert(id, crate::new_id());
-            take.push(h);
-            if let Some(Proxy::Jump { host_id }) = &h.proxy {
-                queue.push((host_id.clone(), false));
-            }
-        }
-        // A file is someone else's: what it brings must be what this vault takes from the UI.
-        for h in &take {
-            crate::valid::host_fields(&h.group, &h.label, &h.address, &h.user, h.proxy.as_ref())?;
-            if let Some(p) = h.proxy_id.as_ref().and_then(|id| b.proxies.iter().find(|p| &p.id == id)) {
-                crate::valid::proxy_fields(&p.name, &p.kind)?;
-            }
-        }
-        let v = self.vault_mut()?;
-        let mut keys: HashMap<String, String> = HashMap::new();
-        let mut proxies: HashMap<String, String> = HashMap::new();
-        for h in &take {
-            if let Auth::Key { key_id } = &h.auth
-                && !keys.contains_key(key_id)
-                && let Some(k) = b.keys.iter().find(|k| &k.id == key_id)
-            {
-                // A file's certificate is kept only if it is its key's own.
-                let k = &KeyEntry { certificate: keys::certificate(k).and(k.certificate.clone()), ..k.clone() };
-                let id = match same_key(v, k) {
-                    Some(id) => id,
-                    None => {
-                        let id = crate::new_id();
-                        v.keys.push(KeyEntry { id: id.clone(), ..k.clone() });
-                        result.keys += 1;
-                        id
-                    }
-                };
-                keys.insert(key_id.clone(), id);
-            }
-            if let Some(pid) = &h.proxy_id
-                && !proxies.contains_key(pid)
-                && let Some(p) = b.proxies.iter().find(|p| &p.id == pid)
-            {
-                let same = |x: &&ProxyEntry| x.kind == p.kind && x.password == p.password && x.private_key == p.private_key && x.preshared_key == p.preshared_key && x.uuid == p.uuid;
-                let id = match v.proxies.iter().find(same) {
-                    Some(x) => x.id.clone(),
-                    None => {
-                        let id = crate::new_id();
-                        v.proxies.push(ProxyEntry { id: id.clone(), ..p.clone() });
-                        result.proxies += 1;
-                        id
-                    }
-                };
-                proxies.insert(pid.clone(), id);
-            }
-            if !h.group.is_empty()
-                && !v.groups.iter().any(|g| g.name == h.group)
-                && let Some(g) = b.groups.iter().find(|g| g.name == h.group)
-            {
-                v.groups.push(Group { id: crate::new_id(), proxy_id: None, jump_host_id: None, ..g.clone() });
-            }
-            let mut host = (*h).clone();
-            host.id = ids[&h.id].clone();
-            host.auth = match &h.auth {
-                Auth::Key { key_id } => keys.get(key_id).map(|id| Auth::Key { key_id: id.clone() }).unwrap_or(Auth::Agent),
-                other => other.clone(),
-            };
-            host.proxy_id = h.proxy_id.as_ref().and_then(|p| proxies.get(p).cloned());
-            if let Some(Proxy::Jump { host_id }) = &h.proxy {
-                host.proxy = ids.get(host_id).map(|id| Proxy::Jump { host_id: id.clone() });
-            }
-            host.last_connected = None;
-            host.forward_agent = false;
-            let ep = endpoint(&host);
-            if known_hosts
-                && let Some(k) = b.known_hosts.iter().find(|k| same_endpoint(&k.endpoint, &ep))
-                && known_at(v, &ep).is_none()
-            {
-                v.known_hosts.push(KnownHost { endpoint: ep, ..k.clone() });
-                result.known += 1;
-            }
-            v.hosts.push(host);
-            result.hosts += 1;
-        }
-        self.save()?;
-        Ok(result)
+        self.bundle_import_in(PERSONAL, b, host_ids, known_hosts)
+    }
+
+    /// `bundle_import` into `vault`: this person's own, or a team they add hosts to.
+    pub fn bundle_import_in(&mut self, vault: &str, b: &crate::bundle::Bundle, host_ids: &[String], known_hosts: bool) -> Result<BundleResult> {
+        self.import_in(vault, |target| bundle_import_into(target, b, host_ids, known_hosts))
     }
 }
 

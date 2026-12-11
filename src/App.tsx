@@ -836,11 +836,12 @@ export default function App() {
       sync,
       setSync,
       refreshPersonal,
+      refreshVault: (id) => (id === "personal" ? refreshPersonal() : refreshTeams()),
       update_: updateState,
       checkUpdate: () => checkUpdate(false),
       installUpdate,
     };
-  }, [ws, vaultId, section, settings, themes, coreInfo, connect, openFiles, toaster.push, lock, applyView, sync, refreshPersonal, updateState, checkUpdate, installUpdate]);
+  }, [ws, vaultId, section, settings, themes, coreInfo, connect, openFiles, toaster.push, lock, applyView, sync, refreshPersonal, refreshTeams, updateState, checkUpdate, installUpdate]);
 
   if (startError) throw startError instanceof Error ? startError : new Error(errorText(startError));
   if (phase === "loading") return null;

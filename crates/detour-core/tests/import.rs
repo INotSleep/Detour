@@ -218,3 +218,33 @@ fn hosts_a_vault_cant_hold_stay_out() {
     assert_eq!(r.hosts, 1);
     assert_eq!(s.view().unwrap().hosts.iter().map(|h| h.label.as_str()).collect::<Vec<_>>(), ["ok"]);
 }
+
+#[test]
+fn imports_into_a_team_as_a_members_edit() {
+    use detour_core::store::SshImportFiles;
+    let ssh = home();
+    let mut s = Store::open(temp_dir("store"));
+    s.create("m").unwrap();
+    let team = s.create_team(temp_dir("shared").join("acme").to_str().unwrap(), "Acme", "Me", &Store::new_recovery_key()).unwrap().id;
+    let chosen: Vec<String> = vec!["far".into(), "db".into()];
+    let r = s.ssh_import_files_in(&team, SshImportFiles::read(&ssh, &chosen), &chosen, true).unwrap();
+    assert_eq!((r.hosts, r.keys, r.known), (4, 1, 3));
+
+    // The hosts, the key and the routes are the team's; the server keys and nothing else are this person's.
+    let data = s.team_view(&team).unwrap().data;
+    let id = |label: &str| data.hosts.iter().find(|h| h.label == label).unwrap_or_else(|| panic!("{label}")).id.clone();
+    assert_eq!(data.hosts.iter().find(|h| h.label == "db").unwrap().proxy, Some(Proxy::Jump { host_id: id("web") }));
+    assert!(matches!(&data.hosts.iter().find(|h| h.label == "web").unwrap().auth, Auth::Key { key_id } if data.keys.iter().any(|k| &k.id == key_id)));
+    let mine = s.view().unwrap();
+    assert!(mine.hosts.is_empty() && mine.keys.is_empty());
+    let req = s.connect_request_in(&team, &id("far"), None, None).unwrap();
+    assert_eq!(req.known.as_ref().map(|k| k.endpoint.as_str()), Some("10.9.9.9:2022"));
+
+    // Against the team they are there already; against the person's own vault they aren't.
+    let files = SshImportFiles::read(&ssh, &[]);
+    let here = |p: detour_core::store::ImportPreview| p.hosts.iter().filter(|h| h.exists).map(|h| h.host.alias.clone()).collect::<Vec<_>>();
+    assert_eq!(here(s.ssh_import_preview_in(&team, &files).unwrap()), ["web", "db", "far"]);
+    assert!(here(s.ssh_import_preview_in("personal", &files).unwrap()).is_empty());
+    let again = s.ssh_import_files_in(&team, SshImportFiles::read(&ssh, &chosen), &chosen, true).unwrap();
+    assert_eq!((again.hosts, again.keys, again.known), (0, 0, 0));
+}

@@ -846,14 +846,14 @@ export const api = {
     return typeof r === "string" ? r : null;
   },
 
-  /** What a Detour file holds, opened with its password. */
-  hostsFileOpen(path: string, password: string): Promise<{ hosts: FileHost[]; counts: FileCounts }> {
-    return invoke("hosts_file_open", { path, password });
+  /** What a Detour file holds, opened with its password; "already added" as against `vaultId`. */
+  hostsFileOpen(path: string, password: string, vaultId: string): Promise<{ hosts: FileHost[]; counts: FileCounts }> {
+    return invoke("hosts_file_open", { path, password, vaultId });
   },
 
-  /** Takes the chosen hosts of a Detour file into the personal vault; its server keys only with `knownHosts`. */
-  hostsFileImport(path: string, password: string, hostIds: string[], knownHosts: boolean): Promise<{ hosts: number; keys: number; proxies: number; known: number }> {
-    return invoke("hosts_file_import", { path, password, hostIds, knownHosts });
+  /** Takes the chosen hosts of a Detour file into a vault (the personal one or a team's); its server keys only with `knownHosts`. */
+  hostsFileImport(path: string, password: string, hostIds: string[], knownHosts: boolean, vaultId: string): Promise<{ hosts: number; keys: number; proxies: number; known: number }> {
+    return invoke("hosts_file_import", { path, password, hostIds, knownHosts, vaultId });
   },
 
   /* vault */
@@ -1237,11 +1237,11 @@ export const api = {
 
   /* moving over from OpenSSH (into the personal vault) */
 
-  sshImportPreview: (): Promise<ImportPreview> => invoke("ssh_import_preview"),
-  sshImport: (aliases: string[], knownHosts: boolean): Promise<{ hosts: number; keys: number; known: number }> => invoke("ssh_import", { aliases, knownHosts }),
+  sshImportPreview: (vaultId: string): Promise<ImportPreview> => invoke("ssh_import_preview", { vaultId }),
+  sshImport: (aliases: string[], knownHosts: boolean, vaultId: string): Promise<{ hosts: number; keys: number; known: number }> => invoke("ssh_import", { aliases, knownHosts, vaultId }),
   /** Hosts another client keeps: at `path` (a file or folder), or where the client keeps them. */
-  foreignPreview: (client: ForeignClient, path: string | null): Promise<{ source: string; hosts: ForeignHost[] }> => invoke("foreign_preview", { client, path }),
-  foreignImport: (client: ForeignClient, path: string | null, keys: string[]): Promise<{ hosts: number; keys: number; tunnels: number }> => invoke("foreign_import", { client, path, keys }),
+  foreignPreview: (client: ForeignClient, path: string | null, vaultId: string): Promise<{ source: string; hosts: ForeignHost[] }> => invoke("foreign_preview", { client, path, vaultId }),
+  foreignImport: (client: ForeignClient, path: string | null, keys: string[], vaultId: string): Promise<{ hosts: number; keys: number; tunnels: number }> => invoke("foreign_import", { client, path, keys, vaultId }),
   /** A file or folder to import from; null when the person backed out. */
   async pickImportSource(folder: boolean, extensions?: string[]): Promise<string | null> {
     if (!real) return folder ? "Sessions" : "hosts.csv";

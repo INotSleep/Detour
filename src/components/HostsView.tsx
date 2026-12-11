@@ -179,11 +179,11 @@ export function HostsView() {
                 {query && <IconButton icon={X} label={t.hosts.clearSearch} size={13} onClick={() => setQuery("")} />}
               </label>
             )}
-            {(vault.kind === "personal" || hosts.length > 0 || (canCreate && canEditGroups)) && (
+            {(canCreate || hosts.length > 0) && (
               <Menu
                 trigger={(open, isOpen) => <IconButton icon={Ellipsis} label={t.hosts.more} className={isOpen ? "pressed" : ""} onClick={open} />}
                 items={[
-                  ...(vault.kind === "personal" ? [{ label: t.hosts.importSsh, icon: Download, onSelect: () => setImporting(true) }] : []),
+                  ...(canCreate ? [{ label: t.hosts.importSsh, icon: Download, onSelect: () => setImporting(true) }] : []),
                   ...(hosts.length > 0 ? [{ label: t.hosts.exportSsh, icon: Upload, onSelect: () => setExporting(hosts.map((h) => h.id)) }] : []),
                   ...(canCreate && canEditGroups && !mine ? [{ label: t.hosts.groups.add, icon: FolderPlus, onSelect: () => setNaming({ from: null }) }] : []),
                 ]}
@@ -199,7 +199,7 @@ export function HostsView() {
               action={
                 canCreate ? (
                   <div className="row-buttons">
-                    {vault.kind === "personal" && <Button icon={Download} onClick={() => setImporting(true)}>{t.hosts.importSsh}</Button>}
+                    <Button icon={Download} onClick={() => setImporting(true)}>{t.hosts.importSsh}</Button>
                     <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>{t.hosts.addHost}</Button>
                   </div>
                 ) : undefined
@@ -374,7 +374,7 @@ export function HostsView() {
         />
       )}
       {drag.ghost}
-      {importing && <ImportDialog onClose={() => setImporting(false)} />}
+      {importing && <ImportDialog vaultId={vault.id} onClose={() => setImporting(false)} />}
       {exporting && <ExportDialog hosts={hosts} initial={exporting} onClose={() => setExporting(null)} />}
       {historyOf && <RecordHistoryDialog vault={vault} record={historyOf.id} name={historyOf.label} onClose={() => setHistoryOf(null)} />}
     </div>

@@ -35,12 +35,12 @@ type Source = "ssh" | "putty" | "kitty" | "mobaxterm" | "securecrt" | "termius" 
 const SOURCES: Source[] = ["ssh", "putty", "kitty", "mobaxterm", "securecrt", "termius", "csv", "detour"];
 type Foreign = Exclude<Source, "ssh" | "detour">;
 
-/** Hosts into the personal vault: from ~/.ssh, another SSH client, a list, or a Detour file. */
-export function ImportDialog({ onClose }: { onClose: () => void }) {
+/** Hosts into a vault (the personal one or a team's): from ~/.ssh, another SSH client, a list, or a Detour file. */
+export function ImportDialog({ vaultId, onClose }: { vaultId: string; onClose: () => void }) {
   const t = useT().hosts.import;
   const [source, setSource] = useState<Source>("ssh");
   const [file, setFile] = useState<string | null>(null);
-  if (file) return <FileImport path={file} onClose={onClose} />;
+  if (file) return <FileImport vaultId={vaultId} path={file} onClose={onClose} />;
   const choose = (s: Source) => {
     if (s === "detour") void api.pickDetourFile().then((p) => p && setFile(p)).catch(() => {});
     else setSource(s);
@@ -53,12 +53,12 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       </select>
     </div>
   );
-  return source === "ssh" ? <SshImport onClose={onClose} picker={picker} /> : <ForeignImport key={source} source={source as Foreign} picker={picker} onClose={onClose} />;
+  return source === "ssh" ? <SshImport vaultId={vaultId} onClose={onClose} picker={picker} /> : <ForeignImport key={source} vaultId={vaultId} source={source as Foreign} picker={picker} onClose={onClose} />;
 }
 
-function SshImport({ onClose, picker }: { onClose: () => void; picker: React.ReactNode }) {
+function SshImport({ vaultId, onClose, picker }: { vaultId: string; onClose: () => void; picker: React.ReactNode }) {
   const t = useT();
-  const { update, toast, refreshPersonal } = useStore();
+  const { update, toast, refreshVault } = useStore();
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -66,7 +66,7 @@ function SshImport({ onClose, picker }: { onClose: () => void; picker: React.Rea
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const load = api.real ? api.sshImportPreview() : Promise.resolve(DEMO);
+    const load = api.real ? api.sshImportPreview(vaultId) : Promise.resolve(DEMO);
     load
       .then((p) => {
         setPreview(p);
@@ -92,8 +92,8 @@ function SshImport({ onClose, picker }: { onClose: () => void; picker: React.Rea
     try {
       let hosts = chosen.size;
       if (api.real) {
-        const r = await api.sshImport([...chosen], known && preview.knownNew > 0);
-        await refreshPersonal();
+        const r = await api.sshImport([...chosen], known && preview.knownNew > 0, vaultId);
+        await refreshVault(vaultId);
         hosts = r.hosts;
         const parts = [t.common.hostCount(r.hosts)];
         if (r.keys) parts.push(t.common.keyCount(r.keys));
@@ -102,7 +102,7 @@ function SshImport({ onClose, picker }: { onClose: () => void; picker: React.Rea
       } else {
         const added: Host[] = preview.hosts
           .filter((h) => chosen.has(h.alias))
-          .map((h) => ({ id: uid("h"), vaultId: "personal", group: "SSH config", label: h.alias, address: h.address, port: h.port, user: h.user, auth: { type: "agent" }, tags: [], hasPassword: false, os: "ubuntu", online: true }));
+          .map((h) => ({ id: uid("h"), vaultId, group: "SSH config", label: h.alias, address: h.address, port: h.port, user: h.user, auth: { type: "agent" }, tags: [], hasPassword: false, os: "ubuntu", online: true }));
         update((w) => ({ ...w, hosts: [...w.hosts, ...added] }));
         toast({ text: t.hosts.import.imported(t.common.hostCount(hosts)), tone: "success" });
       }
@@ -188,9 +188,9 @@ function ImportRow({ h, checked, onChange }: { h: ImportHost; checked: boolean; 
 }
 
 /** A Detour file: opened with its password, then the chosen hosts come in with what logs in to them. */
-function FileImport({ path, onClose }: { path: string; onClose: () => void }) {
+function FileImport({ vaultId, path, onClose }: { vaultId: string; path: string; onClose: () => void }) {
   const t = useT();
-  const { toast, refreshPersonal, update } = useStore();
+  const { toast, refreshVault, update } = useStore();
   const [password, setPassword] = useState("");
   const [preview, setPreview] = useState<{ hosts: FileHost[]; counts: FileCounts } | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -203,7 +203,7 @@ function FileImport({ path, onClose }: { path: string; onClose: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const p = api.real ? await api.hostsFileOpen(path, password) : DEMO_FILE;
+      const p = api.real ? await api.hostsFileOpen(path, password, vaultId) : DEMO_FILE;
       setPreview(p);
       setChosen(new Set(p.hosts.filter((h) => !h.exists).map((h) => h.id)));
     } catch (e) {
@@ -217,8 +217,8 @@ function FileImport({ path, onClose }: { path: string; onClose: () => void }) {
     setBusy(true);
     try {
       if (api.real) {
-        const r = await api.hostsFileImport(path, password, [...chosen], known && preview.counts.knownHosts > 0);
-        await refreshPersonal();
+        const r = await api.hostsFileImport(path, password, [...chosen], known && preview.counts.knownHosts > 0, vaultId);
+        await refreshVault(vaultId);
         const parts = [t.common.hostCount(r.hosts)];
         if (r.keys) parts.push(t.common.keyCount(r.keys));
         if (r.proxies) parts.push(t.hosts.import.proxyCount(r.proxies));
@@ -227,7 +227,7 @@ function FileImport({ path, onClose }: { path: string; onClose: () => void }) {
       } else {
         const added: Host[] = preview.hosts
           .filter((h) => chosen.has(h.id))
-          .map((h) => ({ id: uid("h"), vaultId: "personal", group: h.group, label: h.label, address: h.address, port: h.port, user: h.user, auth: { type: "agent" }, tags: [], hasPassword: false, os: "ubuntu", online: true }));
+          .map((h) => ({ id: uid("h"), vaultId, group: h.group, label: h.label, address: h.address, port: h.port, user: h.user, auth: { type: "agent" }, tags: [], hasPassword: false, os: "ubuntu", online: true }));
         update((w) => ({ ...w, hosts: [...w.hosts, ...added] }));
         toast({ text: t.hosts.import.imported(t.common.hostCount(added.length)), tone: "success" });
       }
@@ -329,10 +329,10 @@ const FOREIGN: Record<Foreign, { client: ForeignClient | null; name: string; fin
   csv: { client: "csv", name: "CSV", finds: false, folder: false, ext: ["csv", "txt"] },
 };
 
-function ForeignImport({ source, picker, onClose }: { source: Foreign; picker: React.ReactNode; onClose: () => void }) {
+function ForeignImport({ vaultId, source, picker, onClose }: { vaultId: string; source: Foreign; picker: React.ReactNode; onClose: () => void }) {
   const t = useT();
   const ti = t.hosts.import;
-  const { update, toast, refreshPersonal } = useStore();
+  const { update, toast, refreshVault } = useStore();
   const spec = FOREIGN[source];
   const [path, setPath] = useState<string | null>(null);
   const [found, setFound] = useState<{ source: string; hosts: ForeignHost[] } | null>(null);
@@ -349,7 +349,7 @@ function ForeignImport({ source, picker, onClose }: { source: Foreign; picker: R
     setError(null);
     setMissing(false);
     try {
-      const f = api.real ? await api.foreignPreview(clientFor(p), p) : { source: p ?? spec.name, hosts: DEMO_FOREIGN };
+      const f = api.real ? await api.foreignPreview(clientFor(p), p, vaultId) : { source: p ?? spec.name, hosts: DEMO_FOREIGN };
       setPath(p);
       setFound(f);
       setChosen(new Set(f.hosts.filter((h) => !h.exists && !h.invalid).map((h) => h.key)));
@@ -385,8 +385,8 @@ function ForeignImport({ source, picker, onClose }: { source: Foreign; picker: R
     setBusy(true);
     try {
       if (api.real) {
-        const r = await api.foreignImport(clientFor(path), path, [...chosen]);
-        await refreshPersonal();
+        const r = await api.foreignImport(clientFor(path), path, [...chosen], vaultId);
+        await refreshVault(vaultId);
         const parts = [t.common.hostCount(r.hosts)];
         if (r.keys) parts.push(t.common.keyCount(r.keys));
         if (r.tunnels) parts.push(ti.tunnelCount(r.tunnels));
@@ -394,7 +394,7 @@ function ForeignImport({ source, picker, onClose }: { source: Foreign; picker: R
       } else {
         const added: Host[] = hosts
           .filter((h) => chosen.has(h.key))
-          .map((h) => ({ id: uid("h"), vaultId: "personal", group: h.group || spec.name, label: h.label, address: h.address, port: h.port, user: h.user, auth: { type: "agent" }, tags: [], hasPassword: h.hasPassword, os: "ubuntu", online: true }));
+          .map((h) => ({ id: uid("h"), vaultId, group: h.group || spec.name, label: h.label, address: h.address, port: h.port, user: h.user, auth: { type: "agent" }, tags: [], hasPassword: h.hasPassword, os: "ubuntu", online: true }));
         update((w) => ({ ...w, hosts: [...w.hosts, ...added] }));
         toast({ text: ti.imported(t.common.hostCount(added.length)), tone: "success" });
       }

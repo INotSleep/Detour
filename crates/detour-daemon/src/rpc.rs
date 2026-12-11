@@ -340,9 +340,11 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
         }
         // Imports read and parse the files first, outside the store's lock: they may come from
         // anyone and take a while.
+        // Imports go into the person's own vault, or a team's (`vaultId`).
         "ssh_import_preview" => {
+            let a = args!(method, p, { vault_id: Option<String> });
             let files = blocking(|| detour_core::store::SshImportFiles::read_home(&[])).await.map_err(err)?;
-            ok(s!().ssh_import_preview_of(&files))
+            ok(s!().ssh_import_preview_in(a.vault_id.as_deref().unwrap_or(PERSONAL), &files))
         }
         // Detour files (see `bundle`): sealing and opening take a while, outside the store's lock.
         "hosts_file_counts" => {
@@ -359,36 +361,40 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             Ok(json!({ "path": a.path, "counts": text.1 }))
         }
         "hosts_file_open" => {
-            let a = args!(method, p, { path: String, password: String });
+            let a = args!(method, p, { path: String, password: String, vault_id: Option<String> });
             let b = open_file(&a.path, a.password).await?;
-            ok(s!().bundle_preview(&b))
+            ok(s!().bundle_preview_in(a.vault_id.as_deref().unwrap_or(PERSONAL), &b))
         }
         "hosts_file_import" => {
             // The file's server keys are pinned only when the person chose to (older windows don't ask).
-            let a = args!(method, p, { path: String, password: String, host_ids: Vec<String>, known_hosts: Option<bool> });
+            let a = args!(method, p, { path: String, password: String, host_ids: Vec<String>, known_hosts: Option<bool>, vault_id: Option<String> });
+            let vault = a.vault_id.unwrap_or_else(|| PERSONAL.into());
             let b = open_file(&a.path, a.password).await?;
-            let r = s!().bundle_import(&b, &a.host_ids, a.known_hosts.unwrap_or(false));
-            ok(pushed(core, PERSONAL, r))
+            let r = s!().bundle_import_in(&vault, &b, &a.host_ids, a.known_hosts.unwrap_or(false));
+            ok(pushed(core, &vault, r))
         }
         "ssh_import" => {
-            let a = args!(method, p, { aliases: Vec<String>, known_hosts: bool });
+            let a = args!(method, p, { aliases: Vec<String>, known_hosts: bool, vault_id: Option<String> });
+            let vault = a.vault_id.unwrap_or_else(|| PERSONAL.into());
             let aliases = a.aliases.clone();
             let files = blocking(move || detour_core::store::SshImportFiles::read_home(&aliases)).await.map_err(err)?;
-            let r = s!().ssh_import_files(files, &a.aliases, a.known_hosts);
-            ok(pushed(core, PERSONAL, r))
+            let r = s!().ssh_import_files_in(&vault, files, &a.aliases, a.known_hosts);
+            ok(pushed(core, &vault, r))
         }
         // Hosts of another SSH client: from its file or folder, or where it keeps them.
         "foreign_preview" => {
-            let a = args!(method, p, { client: detour_core::foreign::Client, path: Option<String> });
+            let a = args!(method, p, { client: detour_core::foreign::Client, path: Option<String>, vault_id: Option<String> });
+            let vault = a.vault_id.unwrap_or_else(|| PERSONAL.into());
             let files = blocking(move || detour_core::store::ForeignFiles::read(a.client, a.path.as_deref().map(std::path::Path::new), &[])).await.map_err(err)?;
-            ok(s!().foreign_preview_of(files))
+            ok(s!().foreign_preview_in(&vault, files))
         }
         "foreign_import" => {
-            let a = args!(method, p, { client: detour_core::foreign::Client, path: Option<String>, keys: Vec<String> });
+            let a = args!(method, p, { client: detour_core::foreign::Client, path: Option<String>, keys: Vec<String>, vault_id: Option<String> });
+            let vault = a.vault_id.unwrap_or_else(|| PERSONAL.into());
             let keys = a.keys.clone();
             let files = blocking(move || detour_core::store::ForeignFiles::read(a.client, a.path.as_deref().map(std::path::Path::new), &keys)).await.map_err(err)?;
-            let r = s!().foreign_import_files(files, &a.keys);
-            ok(pushed(core, PERSONAL, r))
+            let r = s!().foreign_import_files_in(&vault, files, &a.keys);
+            ok(pushed(core, &vault, r))
         }
 
         /* ---------- personal vault sync ---------- */

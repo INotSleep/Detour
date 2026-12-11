@@ -565,7 +565,7 @@ fn mark_snippets(params: &mut Value, agent: &str) {
     let before = params["base"]["snippets"].as_array().cloned().unwrap_or_default();
     let at = now_ms();
     for n in params["update"]["snippets"].as_array_mut().into_iter().flatten() {
-        if !before.iter().any(|b| *b == *n) {
+        if !before.contains(n) {
             n["byAgent"] = json!({ "agent": agent, "at": at });
         }
     }
