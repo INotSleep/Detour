@@ -52,6 +52,8 @@ const pt: typeof en = {
     locked: "Bloqueado",
     sessions: (n: number) => `${n} ${plural(n, { one: "sessão", other: "sessões" })}`,
     tunnels: (n: number) => `${n} ${plural(n, { one: "túnel", other: "túneis" })}`,
+    quitTitle: "Sair do Detour?",
+    quitEnds: (what: string) => `Será fechado: ${what}`,
   },
   trustTerminal: {
     title: "Um terminal pede para usar o Detour",

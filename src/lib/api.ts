@@ -586,7 +586,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "app_quit", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -1063,9 +1063,24 @@ export const api = {
     return invoke("mcp_client_set", { id, on });
   },
 
-  /** What the tray says, and whether closing the window hides it there (`keep`). */
-  traySet(texts: { tooltip: string; status: string; open: string; lock: string | null; quit: string; keep: boolean }): Promise<void> {
+  /**
+   * What the tray says, whether closing the window hides it there (`keep`), and what its close
+   * button does: as `keep` says, quits, or asks first (`onCloseRequested`).
+   */
+  traySet(texts: { tooltip: string; status: string; open: string; lock: string | null; quit: string; keep: boolean; close: "hide" | "quit" | "ask" }): Promise<void> {
     return real ? invoke("tray_set", { texts }) : Promise.resolve();
+  },
+
+  /** The close button was pressed while closing would end sessions or tunnels. Returns how to stop listening. */
+  onCloseRequested(cb: () => void): () => void {
+    if (!real) return () => {};
+    const stop = listen("close-requested", () => cb());
+    return () => void stop.then((f) => f());
+  },
+
+  /** Ends the core (its sessions and tunnels) and the app. */
+  appQuit(): Promise<void> {
+    return real ? invoke("app_quit") : Promise.resolve();
   },
 
   /** Whether `detour` can be put on the PATH from the app (macOS), and is. */

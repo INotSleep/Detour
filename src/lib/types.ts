@@ -365,4 +365,6 @@ export interface Settings {
   customThemes: import("./themes").Theme[];
   /** Keyboard shortcuts chosen instead of the defaults. */
   shortcuts: import("./shortcuts").Overrides;
+  /** The window's close button ends the core and the app (asking while sessions or tunnels are open), instead of leaving them running. */
+  closeQuits: boolean;
 }

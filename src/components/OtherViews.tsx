@@ -196,6 +196,10 @@ export function SettingsView() {
             {languages().map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
           </select>
         </div>
+        <div className="setting">
+          <span>{t.closeWindow}</span>
+          <Segmented value={settings.closeQuits ? "quit" : "keep"} onChange={(v) => setSettings({ closeQuits: v === "quit" })} options={[{ value: "keep", label: t.closeKeep }, { value: "quit", label: t.closeQuit }]} />
+        </div>
       </section>
 
       <section className="settings-group">

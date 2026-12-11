@@ -51,6 +51,8 @@ const en = {
     locked: "Locked",
     sessions: (n: number) => `${n} ${plural(n, { one: "session", other: "sessions" })}`,
     tunnels: (n: number) => `${n} ${plural(n, { one: "tunnel", other: "tunnels" })}`,
+    quitTitle: "Quit Detour?",
+    quitEnds: (what: string) => `Will close: ${what}`,
   },
   trustTerminal: {
     title: "A terminal asks to use Detour",

@@ -52,6 +52,8 @@ const ru: typeof en = {
     locked: "Заблокирован",
     sessions: (n: number) => `${n} ${plural(n, { one: "сессия", few: "сессии", many: "сессий" })}`,
     tunnels: (n: number) => `${n} ${plural(n, { one: "туннель", few: "туннеля", many: "туннелей" })}`,
+    quitTitle: "Выйти из Detour?",
+    quitEnds: (what: string) => `Закроются: ${what}`,
   },
   trustTerminal: {
     title: "Терминал просит доступ к Detour",

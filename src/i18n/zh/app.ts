@@ -52,6 +52,8 @@ const zh: typeof en = {
     locked: "已锁定",
     sessions: (n: number) => `${n} ${plural(n, { other: "个会话" })}`,
     tunnels: (n: number) => `${n} ${plural(n, { other: "个隧道" })}`,
+    quitTitle: "退出 Detour？",
+    quitEnds: (what: string) => `将关闭：${what}`,
   },
   trustTerminal: {
     title: "有终端请求使用 Detour",

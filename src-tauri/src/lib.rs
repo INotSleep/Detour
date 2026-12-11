@@ -658,6 +658,15 @@ async fn cli_install() -> Result<()> {
 #[derive(Default)]
 struct Keep(AtomicBool);
 
+/// What the window's close button does, as the person chose (`tray_set`): `HIDE` as `Keep`
+/// says, `QUIT` ends the core and the app, `ASK` lets the window ask first (sessions or
+/// tunnels would end).
+#[derive(Default)]
+struct OnClose(std::sync::atomic::AtomicU8);
+const HIDE: u8 = 0;
+const QUIT: u8 = 1;
+const ASK: u8 = 2;
+
 /// Started with `--tray` (by a core the command line or an agent started) and not opened yet.
 struct TrayOnly(AtomicBool);
 
@@ -672,6 +681,9 @@ struct TrayTexts {
     lock: Option<String>,
     quit: String,
     keep: bool,
+    /// "hide" (or none), "quit" or "ask": see `OnClose`.
+    #[serde(default)]
+    close: Option<String>,
 }
 
 const TRAY: &str = "main";
@@ -689,8 +701,16 @@ fn show_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 
 /// The tray's menu and tooltip as the window has them now.
 #[tauri::command]
-fn tray_set<R: tauri::Runtime>(app: tauri::AppHandle<R>, keep: State<'_, Keep>, texts: TrayTexts) -> std::result::Result<(), String> {
+fn tray_set<R: tauri::Runtime>(app: tauri::AppHandle<R>, keep: State<'_, Keep>, on_close: State<'_, OnClose>, texts: TrayTexts) -> std::result::Result<(), String> {
     keep.0.store(texts.keep, Ordering::Relaxed);
+    on_close.0.store(
+        match texts.close.as_deref() {
+            Some("quit") => QUIT,
+            Some("ask") => ASK,
+            _ => HIDE,
+        },
+        Ordering::Relaxed,
+    );
     let Some(tray) = app.tray_by_id(TRAY) else { return Ok(()) };
     let e = |e: tauri::Error| e.to_string();
     let status = MenuItem::with_id(&app, "status", &texts.status, false, None::<&str>).map_err(e)?;
@@ -706,6 +726,24 @@ fn tray_set<R: tauri::Runtime>(app: tauri::AppHandle<R>, keep: State<'_, Keep>, 
     items.extend([&s2 as &dyn tauri::menu::IsMenuItem<R>, &quit]);
     tray.set_menu(Some(Menu::with_items(&app, &items).map_err(e)?)).map_err(e)?;
     tray.set_tooltip(Some(&texts.tooltip)).map_err(e)
+}
+
+/// Ends the core (its sessions and tunnels with it), then the app.
+fn quit_all<R: tauri::Runtime>(app: tauri::AppHandle<R>, reason: &'static str) {
+    tauri::async_runtime::spawn(async move {
+        let core = app.state::<Arc<Core>>().inner().clone();
+        if let Ok(link) = core.link(&app).await {
+            let _ = link.client.call("quit", json!({ "reason": reason })).await;
+        }
+        detour_core::logfile::stop(reason);
+        app.exit(0);
+    });
+}
+
+/// The person said yes to quitting from the window (its close button, see `OnClose`).
+#[tauri::command]
+fn app_quit<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    quit_all(app, "Quit from the window");
 }
 
 /// An agent or a terminal waits for an answer in the window: it comes out of the tray and asks
@@ -744,21 +782,17 @@ fn tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
     })
     .on_menu_event(|app, e| match e.id().as_ref() {
         "open" => show_window(app),
-        "lock" | "quit" => {
-            let (app, what) = (app.clone(), e.id().as_ref().to_string());
+        "lock" => {
+            let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let core = app.state::<Arc<Core>>().inner().clone();
-                let method = if what == "lock" { "vault_lock" } else { "quit" };
                 if let Ok(link) = core.link(&app).await {
-                    let _ = link.client.call(method, json!({ "reason": "Quit in the tray" })).await;
-                }
-                // Quitting ends the core and its sessions, then the app.
-                if what == "quit" {
-                    detour_core::logfile::stop("Quit in the tray");
-                    app.exit(0);
+                    let _ = link.client.call("vault_lock", json!({ "reason": "Lock in the tray" })).await;
                 }
             });
         }
+        // Quitting ends the core and its sessions, then the app.
+        "quit" => quit_all(app.clone(), "Quit in the tray"),
         _ => {}
     })
     .build(app)?;
@@ -780,6 +814,7 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
         .plugin(tauri_plugin_opener::init())
         .manage(Arc::new(Core { data_dir, link: tokio::sync::Mutex::new(None) }))
         .manage(Keep::default())
+        .manage(OnClose::default())
         .invoke_handler(tauri::generate_handler![
             core_call,
             core_stream,
@@ -802,6 +837,7 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             mcp_client_set,
             mcp_client_token,
             tray_set,
+            app_quit,
             window_attention,
             open_web_link,
             cli_status,
@@ -862,12 +898,22 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|w, e| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = e
-                && w.app_handle().tray_by_id(TRAY).is_some()
-                && w.state::<Keep>().0.load(Ordering::Relaxed)
-            {
-                api.prevent_close();
-                let _ = w.hide();
+            let tauri::WindowEvent::CloseRequested { api, .. } = e else { return };
+            match w.state::<OnClose>().0.load(Ordering::Relaxed) {
+                QUIT => {
+                    api.prevent_close();
+                    quit_all(w.app_handle().clone(), "Window closed");
+                }
+                // Sessions or tunnels would end: the window asks, and quits with `app_quit`.
+                ASK => {
+                    api.prevent_close();
+                    let _ = w.emit("close-requested", ());
+                }
+                _ if w.app_handle().tray_by_id(TRAY).is_some() && w.state::<Keep>().0.load(Ordering::Relaxed) => {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())

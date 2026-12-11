@@ -22,7 +22,7 @@ import { TunnelsView } from "./components/TunnelsView";
 import { ProxiesView, savedAfter } from "./components/ProxiesView";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConflictDialog } from "./components/ConflictDialog";
-import { Button, ContextMenu, IconButton, Modal, TipLayer, modalOpen, useSettled, useToaster, type MenuItem } from "./components/ui";
+import { Button, ConfirmDialog, ContextMenu, IconButton, Modal, TipLayer, modalOpen, useSettled, useToaster, type MenuItem } from "./components/ui";
 import { LockScreen } from "./components/LockScreen";
 import { AgentRequestDialog } from "./components/Agents";
 
@@ -59,7 +59,7 @@ const sectionIcon: Record<Section, typeof Server> = {
   settings: SettingsIcon,
 };
 
-const defaultSettings: Settings = { theme: "detour-dark", language: "system", fontSize: 13, scrollback: 5000, autoLockMinutes: 15, clipboard: "ssh", highlight: true, autoUpdate: true, editor: null, sidebarCollapsed: false, terminalTheme: SAME_AS_APP, customThemes: [], shortcuts: {} };
+const defaultSettings: Settings = { theme: "detour-dark", language: "system", fontSize: 13, scrollback: 5000, autoLockMinutes: 15, clipboard: "ssh", highlight: true, autoUpdate: true, editor: null, sidebarCollapsed: false, terminalTheme: SAME_AS_APP, customThemes: [], shortcuts: {}, closeQuits: false };
 const SETTINGS_KEY = "detour.settings";
 const VAULT_KEY = "detour.vault";
 
@@ -517,16 +517,21 @@ export default function App() {
   const lang = resolveLang(settings.language);
   if (currentLang() !== lang) setLang(lang);
 
-  // The tray says what the core holds; while it holds anything, closing the window hides it there.
+  // The tray says what the core holds; while it holds anything, closing the window hides it there,
+  // unless the person chose that closing quits (asked first while sessions or tunnels would end).
   const liveSessions = sessions.filter((s) => s.kind === "terminal" && s.status === "connected").length;
   const liveTunnels = ws?.tunnels.filter((t) => t.state === "on").length ?? 0;
+  const closeQuits = settings.closeQuits;
   useEffect(() => {
     if (phase === "loading") return;
     const t = tr().app.tray;
     const unlocked = phase === "ready";
     const status = [unlocked ? t.unlocked : t.locked, liveSessions ? t.sessions(liveSessions) : "", liveTunnels ? t.tunnels(liveTunnels) : ""].filter(Boolean).join(" · ");
-    void api.traySet({ tooltip: `Detour: ${status}`, status, open: t.open, lock: unlocked ? t.lock : null, quit: t.quit, keep: unlocked || liveSessions > 0 || liveTunnels > 0 }).catch(() => {});
-  }, [phase, liveSessions, liveTunnels, lang]);
+    const close = !closeQuits ? "hide" : liveSessions > 0 || liveTunnels > 0 ? "ask" : "quit";
+    void api.traySet({ tooltip: `Detour: ${status}`, status, open: t.open, lock: unlocked ? t.lock : null, quit: t.quit, keep: unlocked || liveSessions > 0 || liveTunnels > 0, close }).catch(() => {});
+  }, [phase, liveSessions, liveTunnels, lang, closeQuits]);
+  const [quitAsk, setQuitAsk] = useState(false);
+  useEffect(() => api.onCloseRequested(() => setQuitAsk(true)), []);
   useEffect(() => {
     setWs((cur) => cur && { ...cur, vaults: cur.vaults.map((v) => (v.kind === "personal" ? { ...v, name: tr().app.personal } : v)) });
   }, [lang]);
@@ -1010,6 +1015,15 @@ export default function App() {
           >
             <div className="modal-text">{tr().app.coreOther.closes}</div>
           </Modal>
+        )}
+        {quitAsk && (
+          <ConfirmDialog
+            title={tr().app.tray.quitTitle}
+            body={tr().app.tray.quitEnds([liveSessions ? tr().app.tray.sessions(liveSessions) : "", liveTunnels ? tr().app.tray.tunnels(liveTunnels) : ""].filter(Boolean).join(", "))}
+            confirm={tr().app.tray.quit}
+            onConfirm={() => void api.appQuit()}
+            onClose={() => setQuitAsk(false)}
+          />
         )}
         {toaster.view}
         {phase === "locked" && <LockScreen mode="unlock" onUnlocked={(v) => void unlocked(v)} coreUnknown={coreUnknown} restarting={restarting} onRestart={restartCore} />}
