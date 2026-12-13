@@ -4,10 +4,10 @@
 
 # Detour
 
-**An SSH client for teams, with no server in the middle.**
+**SSH client. Sync through Git or shared folders.**
 
-Hosts, keys and passwords are shared through a Git repository or a folder you already have,<br>
-encrypted end to end and signed on every change.
+Terminal, SFTP and tunnels on desktop and mobile. Hosts and credentials sync for yourself or your team,<br>
+encrypted end to end and signed on every change. No Detour account.
 
 [![CI](https://github.com/INotSleep/Detour/actions/workflows/ci.yml/badge.svg)](https://github.com/INotSleep/Detour/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-6e9bff)](LICENSE)
@@ -30,7 +30,7 @@ encrypted end to end and signed on every change.
 - **Import.** `~/.ssh/config` with `Include`, patterns and `ProxyJump`, keys and `known_hosts`, and hosts from PuTTY, KiTTY, MobaXterm, SecureCRT, and the CSV export of Termius, Royal TS and Remote Desktop Manager.
 - **All your devices.** Your vault syncs between them. A new device joins with a one-time code.
 - **iPhone, iPad and Android.** [Detour SSH](https://apps.apple.com/app/id6836001774) on the App Store, and in [beta](#android-beta) on Google Play: the terminal with a key bar of your own, files over SFTP, keys, snippets, unlocking with Face ID or a fingerprint, sync and teams.
-- **Teams.** Access per host, key and snippet, per person. Every change is in the history: who made it, from which device, every version of a host, key, snippet or tunnel, and a way back.
+- **Teams.** Access per host, key and snippet, per person: a teammate sees the host and signs in with their own key or certificate, or also gets its shared password or key. Every change is in the history: who made it, from which device, every version of a host, key, snippet or tunnel, and a way back.
 - **Command line.** `detour` does everything the app does, in a terminal and on servers without a desktop. [More](https://detourssh.com/docs/command-line/cli/)
 - **AI agents.** Claude Code, Codex, Cursor and others work on your servers over MCP, only where and for as long as you allow, without ever seeing a password or key. [More](https://detourssh.com/docs/command-line/agents/)
 
