@@ -66,6 +66,7 @@ const en = {
     removed: "Deleted",
     cancel: "Cancel",
     dismiss: "Dismiss",
+    waiting: "Waiting",
   },
   gate: {
     passphrase: "Key passphrase",

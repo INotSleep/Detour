@@ -67,6 +67,7 @@ const pt: typeof en = {
     removed: "Excluído",
     cancel: "Cancelar",
     dismiss: "Dispensar",
+    waiting: "Na fila",
   },
   gate: {
     passphrase: "Frase secreta da chave",

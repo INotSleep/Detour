@@ -67,6 +67,7 @@ const uk: typeof en = {
     removed: "Видалено",
     cancel: "Скасувати",
     dismiss: "Прибрати",
+    waiting: "У черзі",
   },
   gate: {
     passphrase: "Пароль ключа",

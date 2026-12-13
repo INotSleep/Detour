@@ -3,6 +3,7 @@ import { en as plural } from "../plural";
 
 const en = {
   title: "Settings",
+  general: "General",
   appearance: "Appearance",
   theme: "Theme",
   picker: {
@@ -54,6 +55,7 @@ const en = {
   highlight: "Highlight output",
   files: "Files",
   editWith: "Edit files in",
+  atOnce: "Transfers at once",
   defaultApp: "Default app",
   keyboard: {
     title: "Keyboard",

@@ -67,6 +67,7 @@ const zh: typeof en = {
     removed: "已删除",
     cancel: "取消",
     dismiss: "关闭",
+    waiting: "排队中",
   },
   gate: {
     passphrase: "密钥密码短语",

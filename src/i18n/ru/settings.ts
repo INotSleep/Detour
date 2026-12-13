@@ -4,6 +4,7 @@ import type en from "../en/settings";
 
 const ru: typeof en = {
   title: "Настройки",
+  general: "Основные",
   appearance: "Внешний вид",
   theme: "Тема",
   picker: {
@@ -55,6 +56,7 @@ const ru: typeof en = {
   highlight: "Подсветка вывода",
   files: "Файлы",
   editWith: "Изменять файлы в",
+  atOnce: "Передач одновременно",
   defaultApp: "Программа по умолчанию",
   keyboard: {
     title: "Клавиатура",

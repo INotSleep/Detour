@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Bot, Code, Download, Ellipsis, Heart, History, Lock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useEffect, useState, type KeyboardEvent } from "react";
+import { Bot, Code, Download, Ellipsis, Folder, FolderSync, Heart, History, Info, Keyboard, Lock, Pencil, Play, Plus, RefreshCw, SlidersHorizontal, SquareTerminal, Trash2, type LucideIcon } from "lucide-react";
 import { languages, locale, useT } from "../i18n";
 import { api, errorText, isCoreError } from "../lib/api";
 import { uid, useStore } from "../lib/store";
@@ -178,140 +178,198 @@ function SnippetDialog({ snippet, onClose }: { snippet: Snippet | null; onClose:
 
 /* ---------- settings ---------- */
 
+type SettingsTab = "general" | "terminal" | "files" | "keyboard" | "sync" | "security" | "agents" | "about";
+const SETTINGS_TAB = "detour.settingsTab";
+
 export function SettingsView() {
   const { settings, setSettings, coreInfo, lock, update_: update, checkUpdate, installUpdate, toast } = useStore();
-  const t = useT().settings;
+  const all = useT();
+  const t = all.settings;
   const [changingMaster, setChangingMaster] = useState(false);
+  const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
+    { id: "general", label: t.general, icon: SlidersHorizontal },
+    { id: "terminal", label: t.terminal, icon: SquareTerminal },
+    { id: "files", label: t.files, icon: Folder },
+    { id: "keyboard", label: t.keyboard.title, icon: Keyboard },
+    { id: "sync", label: all.sync.title, icon: FolderSync },
+    ...(api.real ? [{ id: "security" as const, label: t.security, icon: Lock }] : []),
+    { id: "agents", label: all.agents.settings.title, icon: Bot },
+    { id: "about", label: t.about, icon: Info },
+  ];
+  const [picked, setPicked] = useState<SettingsTab>(() => (localStorage.getItem(SETTINGS_TAB) as SettingsTab | null) ?? "general");
+  const tab = tabs.some((x) => x.id === picked) ? picked : "general";
+  const pick = (id: SettingsTab) => {
+    setPicked(id);
+    localStorage.setItem(SETTINGS_TAB, id);
+  };
+  // Up and down move between the sections while the list has focus.
+  const onNavKey = (e: KeyboardEvent<HTMLElement>) => {
+    const i = tabs.findIndex((x) => x.id === tab);
+    const to = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : -1;
+    if (to < 0 || to >= tabs.length || !["ArrowDown", "ArrowUp"].includes(e.key)) return;
+    e.preventDefault();
+    pick(tabs[to].id);
+    (e.currentTarget.children[to] as HTMLElement | undefined)?.focus();
+  };
+
   return (
-    <div className="page narrow">
+    <div className="page settings-page">
       <PageHeader title={t.title} />
+      <div className="settings-layout">
+        <nav className="settings-nav" role="tablist" aria-orientation="vertical" onKeyDown={onNavKey}>
+          {tabs.map((x) => (
+            <button key={x.id} role="tab" aria-selected={tab === x.id} tabIndex={tab === x.id ? 0 : -1} className={`settings-nav-item ${tab === x.id ? "active" : ""}`} onClick={() => pick(x.id)}>
+              <x.icon size={15} />
+              <span>{x.label}</span>
+            </button>
+          ))}
+        </nav>
 
-      <section className="settings-group">
-        <h3 className="section-title">{t.appearance}</h3>
-        <ThemeSetting kind="app" />
-        <div className="setting">
-          <span>{t.language}</span>
-          <select className="input input-sm" value={settings.language} onChange={(e) => setSettings({ language: e.target.value })}>
-            <option value="system">{t.languageSystem}</option>
-            {languages().map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
-          </select>
-        </div>
-        <div className="setting">
-          <span>{t.closeWindow}</span>
-          <Segmented value={settings.closeQuits ? "quit" : "keep"} onChange={(v) => setSettings({ closeQuits: v === "quit" })} options={[{ value: "keep", label: t.closeKeep }, { value: "quit", label: t.closeQuit }]} />
-        </div>
-      </section>
-
-      <section className="settings-group">
-        <h3 className="section-title">{t.terminal}</h3>
-        <ThemeSetting kind="terminal" />
-        <div className="setting">
-          <span>{t.fontSize}</span>
-          <select className="input input-sm" value={settings.fontSize} onChange={(e) => setSettings({ fontSize: Number(e.target.value) })}>
-            {[11, 12, 13, 14, 15, 16, 18].map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </div>
-        <div className="setting">
-          <span>{t.scrollback}</span>
-          <select className="input input-sm" value={settings.scrollback} onChange={(e) => setSettings({ scrollback: Number(e.target.value) })}>
-            {[1000, 5000, 10000, 50000].map((n) => <option key={n} value={n}>{t.lines(n, n.toLocaleString(locale()))}</option>)}
-          </select>
-        </div>
-        <div className="setting">
-          <span>{t.clipboard}</span>
-          <Segmented value={settings.clipboard} onChange={(clipboard) => setSettings({ clipboard })} options={[{ value: "ssh", label: t.clipboardSsh }, { value: "termius", label: t.clipboardTermius }]} />
-        </div>
-        <div className="setting">
-          <span>{t.highlight}</span>
-          <Switch label={t.highlight} checked={settings.highlight} onChange={(highlight) => setSettings({ highlight })} />
-        </div>
-      </section>
-
-      {!api.flatpak && (
-      <section className="settings-group">
-        <h3 className="section-title">{t.files}</h3>
-        <div className="setting">
-          <span>{t.editWith}</span>
-          <EditorSetting />
-        </div>
-      </section>
-      )}
-
-      <ShortcutsSetting />
-
-      <SyncSettings />
-
-      {api.real && (
-      <section className="settings-group">
-        <h3 className="section-title">{t.security}</h3>
-        <div className="setting">
-          <span>{t.masterPassword}</span>
-          <Button size="sm" onClick={() => setChangingMaster(true)}>{t.change}</Button>
-        </div>
-        <div className="setting">
-          <span>{t.autoLock}</span>
-          <select className="input input-sm" value={settings.autoLockMinutes} onChange={(e) => setSettings({ autoLockMinutes: Number(e.target.value) })}>
-            <option value={5}>{t.minutes(5)}</option>
-            <option value={15}>{t.minutes(15)}</option>
-            <option value={60}>{t.hour}</option>
-            <option value={0}>{t.never}</option>
-          </select>
-        </div>
-        <div className="setting">
-          <span>{t.lockNow}</span>
-          <Button size="sm" icon={Lock} onClick={() => void lock()}>{t.lock}</Button>
-        </div>
-      </section>
-      )}
-
-      {api.real && <CliSetting />}
-      <AgentsSettings />
-      <McpClients />
-
-      <section className="settings-group">
-        <h3 className="section-title">{t.about}</h3>
-        <div className="setting">
-          <span>{t.version}</span>
-          <span className="muted mono">{coreInfo ? `${coreInfo.coreVersion} · ${coreInfo.os}` : "0.7.2"}</span>
-        </div>
-        <div className="setting">
-          <span>{t.support}</span>
-          <Button size="sm" icon={Heart} onClick={() => void api.openInBrowser(KOFI).catch((e) => toast({ text: errorText(e), tone: "error" }))}>Ko-fi</Button>
-        </div>
-        <div className="setting">
-          <span>{t.license}</span>
-          <span className="muted mono selectable">AGPL-3.0 · github.com/INotSleep/Detour</span>
-        </div>
-        {api.real && (
-          <div className="setting">
-            <span>{t.log}</span>
-            <Button size="sm" onClick={() => void api.logTail(0).then((l) => api.openLocal(l.dir)).catch((e) => toast({ text: errorText(e), tone: "error" }))}>{t.openLog}</Button>
-          </div>
-        )}
-        {api.real && !api.flatpak && (
-          <>
-            <div className="setting">
-              <span>{t.updates}</span>
-              <div className="update-row">
-                {update.kind === "latest" && <span className="muted small">{t.latest}</span>}
-                {update.kind === "error" && <span className={`small ${isNoReleases(update.text) ? "muted" : "err-text"}`}>{update.text}</span>}
-                {update.kind === "installing" && <span className="muted small">{update.share === null ? t.downloading : t.downloadingShare(Math.round(update.share * 100))}</span>}
-                {update.kind === "available" || update.kind === "installing" ? (
-                  <Button size="sm" variant="primary" icon={Download} loading={update.kind === "installing"} onClick={() => void installUpdate()}>
-                    {t.install(update.info.version)}
-                  </Button>
-                ) : (
-                  <Button size="sm" icon={RefreshCw} loading={update.kind === "checking"} onClick={() => void checkUpdate()}>{t.check}</Button>
-                )}
+        <div className="settings-tab" role="tabpanel" key={tab}>
+          {tab === "general" && (
+            <section className="settings-group">
+              <h3 className="section-title">{t.general}</h3>
+              <ThemeSetting kind="app" />
+              <div className="setting">
+                <span>{t.language}</span>
+                <select className="input input-sm" value={settings.language} onChange={(e) => setSettings({ language: e.target.value })}>
+                  <option value="system">{t.languageSystem}</option>
+                  {languages().map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+                </select>
               </div>
-            </div>
-            <div className="setting">
-              <span>{t.checkAtStart}</span>
-              <Switch label={t.checkAtStart} checked={settings.autoUpdate} onChange={(autoUpdate) => setSettings({ autoUpdate })} />
-            </div>
-          </>
-        )}
-      </section>
+              <div className="setting">
+                <span>{t.closeWindow}</span>
+                <Segmented value={settings.closeQuits ? "quit" : "keep"} onChange={(v) => setSettings({ closeQuits: v === "quit" })} options={[{ value: "keep", label: t.closeKeep }, { value: "quit", label: t.closeQuit }]} />
+              </div>
+            </section>
+          )}
+
+          {tab === "terminal" && (
+            <section className="settings-group">
+              <h3 className="section-title">{t.terminal}</h3>
+              <ThemeSetting kind="terminal" />
+              <div className="setting">
+                <span>{t.fontSize}</span>
+                <select className="input input-sm" value={settings.fontSize} onChange={(e) => setSettings({ fontSize: Number(e.target.value) })}>
+                  {[11, 12, 13, 14, 15, 16, 18].map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </div>
+              <div className="setting">
+                <span>{t.scrollback}</span>
+                <select className="input input-sm" value={settings.scrollback} onChange={(e) => setSettings({ scrollback: Number(e.target.value) })}>
+                  {[1000, 5000, 10000, 50000].map((n) => <option key={n} value={n}>{t.lines(n, n.toLocaleString(locale()))}</option>)}
+                </select>
+              </div>
+              <div className="setting">
+                <span>{t.clipboard}</span>
+                <Segmented value={settings.clipboard} onChange={(clipboard) => setSettings({ clipboard })} options={[{ value: "ssh", label: t.clipboardSsh }, { value: "termius", label: t.clipboardTermius }]} />
+              </div>
+              <div className="setting">
+                <span>{t.highlight}</span>
+                <Switch label={t.highlight} checked={settings.highlight} onChange={(highlight) => setSettings({ highlight })} />
+              </div>
+            </section>
+          )}
+
+          {tab === "files" && (
+            <section className="settings-group">
+              <h3 className="section-title">{t.files}</h3>
+              {!api.flatpak && (
+                <div className="setting">
+                  <span>{t.editWith}</span>
+                  <EditorSetting />
+                </div>
+              )}
+              <div className="setting">
+                <span>{t.atOnce}</span>
+                <Segmented value={String(settings.transfersAtOnce)} onChange={(v) => setSettings({ transfersAtOnce: Number(v) })} options={[1, 2, 4, 8].map((n) => ({ value: String(n), label: String(n) }))} />
+              </div>
+            </section>
+          )}
+
+          {tab === "keyboard" && <ShortcutsSetting />}
+
+          {tab === "sync" && <SyncSettings />}
+
+          {tab === "security" && api.real && (
+            <section className="settings-group">
+              <h3 className="section-title">{t.security}</h3>
+              <div className="setting">
+                <span>{t.masterPassword}</span>
+                <Button size="sm" onClick={() => setChangingMaster(true)}>{t.change}</Button>
+              </div>
+              <div className="setting">
+                <span>{t.autoLock}</span>
+                <select className="input input-sm" value={settings.autoLockMinutes} onChange={(e) => setSettings({ autoLockMinutes: Number(e.target.value) })}>
+                  <option value={5}>{t.minutes(5)}</option>
+                  <option value={15}>{t.minutes(15)}</option>
+                  <option value={60}>{t.hour}</option>
+                  <option value={0}>{t.never}</option>
+                </select>
+              </div>
+              <div className="setting">
+                <span>{t.lockNow}</span>
+                <Button size="sm" icon={Lock} onClick={() => void lock()}>{t.lock}</Button>
+              </div>
+            </section>
+          )}
+
+          {tab === "agents" && (
+            <>
+              {api.real && <CliSetting />}
+              <AgentsSettings />
+              <McpClients />
+            </>
+          )}
+
+          {tab === "about" && (
+            <section className="settings-group">
+              <h3 className="section-title">{t.about}</h3>
+              <div className="setting">
+                <span>{t.version}</span>
+                <span className="muted mono">{coreInfo ? `${coreInfo.coreVersion} · ${coreInfo.os}` : "0.7.2"}</span>
+              </div>
+              <div className="setting">
+                <span>{t.support}</span>
+                <Button size="sm" icon={Heart} onClick={() => void api.openInBrowser(KOFI).catch((e) => toast({ text: errorText(e), tone: "error" }))}>Ko-fi</Button>
+              </div>
+              <div className="setting">
+                <span>{t.license}</span>
+                <span className="muted mono selectable">AGPL-3.0 · github.com/INotSleep/Detour</span>
+              </div>
+              {api.real && (
+                <div className="setting">
+                  <span>{t.log}</span>
+                  <Button size="sm" onClick={() => void api.logTail(0).then((l) => api.openLocal(l.dir)).catch((e) => toast({ text: errorText(e), tone: "error" }))}>{t.openLog}</Button>
+                </div>
+              )}
+              {api.real && !api.flatpak && (
+                <>
+                  <div className="setting">
+                    <span>{t.updates}</span>
+                    <div className="update-row">
+                      {update.kind === "latest" && <span className="muted small">{t.latest}</span>}
+                      {update.kind === "error" && <span className={`small ${isNoReleases(update.text) ? "muted" : "err-text"}`}>{update.text}</span>}
+                      {update.kind === "installing" && <span className="muted small">{update.share === null ? t.downloading : t.downloadingShare(Math.round(update.share * 100))}</span>}
+                      {update.kind === "available" || update.kind === "installing" ? (
+                        <Button size="sm" variant="primary" icon={Download} loading={update.kind === "installing"} onClick={() => void installUpdate()}>
+                          {t.install(update.info.version)}
+                        </Button>
+                      ) : (
+                        <Button size="sm" icon={RefreshCw} loading={update.kind === "checking"} onClick={() => void checkUpdate()}>{t.check}</Button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="setting">
+                    <span>{t.checkAtStart}</span>
+                    <Switch label={t.checkAtStart} checked={settings.autoUpdate} onChange={(autoUpdate) => setSettings({ autoUpdate })} />
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
       {changingMaster && <MasterPasswordDialog onClose={() => setChangingMaster(false)} />}
     </div>
   );

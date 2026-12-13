@@ -67,6 +67,7 @@ const ru: typeof en = {
     removed: "Удалён",
     cancel: "Отменить",
     dismiss: "Убрать",
+    waiting: "В очереди",
   },
   gate: {
     passphrase: "Пароль ключа",

@@ -4,6 +4,7 @@ import type en from "../en/settings";
 
 const de: typeof en = {
   title: "Einstellungen",
+  general: "Allgemein",
   appearance: "Darstellung",
   theme: "Design",
   picker: {
@@ -55,6 +56,7 @@ const de: typeof en = {
   highlight: "Ausgabe hervorheben",
   files: "Dateien",
   editWith: "Dateien bearbeiten mit",
+  atOnce: "Gleichzeitige Übertragungen",
   defaultApp: "Standard-App",
   keyboard: {
     title: "Tastatur",

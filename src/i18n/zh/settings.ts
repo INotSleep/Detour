@@ -4,6 +4,7 @@ import type en from "../en/settings";
 
 const zh: typeof en = {
   title: "设置",
+  general: "常规",
   appearance: "外观",
   theme: "主题",
   picker: {
@@ -55,6 +56,7 @@ const zh: typeof en = {
   highlight: "高亮输出",
   files: "文件",
   editWith: "编辑文件的程序",
+  atOnce: "同时传输数",
   defaultApp: "默认应用",
   keyboard: {
     title: "键盘",
