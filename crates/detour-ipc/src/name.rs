@@ -306,12 +306,13 @@ mod tests {
     #[tokio::test]
     async fn a_core_in_another_runtime_folder_is_found_not_started_again() {
         use std::os::unix::fs::DirBuilderExt;
-        let root = std::env::temp_dir().join(format!("detour-bases-{}", std::process::id()));
+        // Under /tmp, not the system's temporary folder: on macOS that is too long for a socket's path.
+        let root = std::path::PathBuf::from(format!("/tmp/dtb-{}", std::process::id()));
         let (window, bare) = (root.join("window"), root.join("bare"));
         for d in [&window, &bare] {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d).unwrap();
         }
-        let id = format!("detour-test-bases-{}", std::process::id());
+        let id = format!("dtb-{}", std::process::id());
         let server = listen_in(std::slice::from_ref(&window), &id).await.unwrap();
         // The core keeps answering while the test runs.
         let core = tokio::spawn(async move {
