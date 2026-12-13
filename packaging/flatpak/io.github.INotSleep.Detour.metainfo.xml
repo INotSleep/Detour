@@ -84,6 +84,16 @@
   </keywords>
 
   <releases>
+    <release version="0.7.3" date="2026-12-14">
+      <description>
+        <ul>
+          <li>Settings in sections</li>
+          <li>How many file transfers run at once, the rest wait in line; a folder's files are copied several at a time</li>
+          <li>Collapsed host groups are remembered</li>
+          <li>The command line finds the running Detour on Linux without XDG_RUNTIME_DIR</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-11">
       <description>
         <ul>
