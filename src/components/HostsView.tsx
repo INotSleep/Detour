@@ -27,7 +27,18 @@ export function HostsView() {
   const canCreate = writable(vault);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Groups folded away, per vault, as this device last showed them.
+  const collapsedKey = `detour.collapsed.${vault.id}`;
+  const readCollapsed = (key: string) => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+      return new Set(Array.isArray(saved) ? saved.filter((g): g is string => typeof g === "string") : []);
+    } catch {
+      return new Set<string>();
+    }
+  };
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsed(collapsedKey));
+  useEffect(() => setCollapsed(readCollapsed(collapsedKey)), [collapsedKey]);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   /** Hosts to start the export with; null when not exporting. */
@@ -153,6 +164,11 @@ export function HostsView() {
     setCollapsed((s) => {
       const n = new Set(s);
       n.has(g) ? n.delete(g) : n.add(g);
+      try {
+        localStorage.setItem(collapsedKey, JSON.stringify([...n]));
+      } catch {
+        /* private mode: for this run */
+      }
       return n;
     });
 
