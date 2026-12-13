@@ -1400,10 +1400,10 @@ export const api = {
     }
     await demoTransfer(transfer, mockFiles.size(demoUser(id), remote), onProgress);
   },
-  /** Downloads a file or a whole folder into a local folder, under a name not taken there. Returns where it went. */
-  async filesDownloadInto(id: string, remote: string, localDir: string, transfer: string, onProgress: OnProgress): Promise<string> {
+  /** Downloads a file or a whole folder (`atOnce` of its files at a time) into a local folder, under a name not taken there. Returns where it went. */
+  async filesDownloadInto(id: string, remote: string, localDir: string, atOnce: number, transfer: string, onProgress: OnProgress): Promise<string> {
     if (real) {
-      const path = await invoke<string>("files_download_into", { id, remote, localDir, transfer, onProgress: progressChannel(onProgress) });
+      const path = await invoke<string>("files_download_into", { id, remote, localDir, atOnce, transfer, onProgress: progressChannel(onProgress) });
       await invoke("mark_downloaded", { path });
       return path;
     }
@@ -1411,9 +1411,9 @@ export const api = {
     await demoTransfer(transfer, size, onProgress);
     return mockLocal.add(localDir, baseName(remote), size);
   },
-  /** Uploads a file or a whole folder; with `replace` what is there is replaced once the upload is complete. */
-  async filesUpload(id: string, local: LocalFile, remote: string, replace: boolean, transfer: string, onProgress: OnProgress): Promise<void> {
-    if (real) return invoke("files_upload", { id, local: local.path, remote, replace, transfer, onProgress: progressChannel(onProgress) });
+  /** Uploads a file or a whole folder (`atOnce` of its files at a time); with `replace` what is there is replaced once the upload is complete. */
+  async filesUpload(id: string, local: LocalFile, remote: string, replace: boolean, atOnce: number, transfer: string, onProgress: OnProgress): Promise<void> {
+    if (real) return invoke("files_upload", { id, local: local.path, remote, replace, atOnce, transfer, onProgress: progressChannel(onProgress) });
     const size = demoPicked.get(local.path) ?? mockLocal.size(local.path);
     await demoTransfer(transfer, size, onProgress);
     mockFiles.upload(demoUser(id), remote, size);

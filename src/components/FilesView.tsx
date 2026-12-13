@@ -171,7 +171,8 @@ interface Transfer {
   done: number;
   total: number;
   started: number;
-  state: "active" | "done" | "error";
+  /** `waiting`: in line behind the transfers running (Settings: files at once). */
+  state: "waiting" | "active" | "done" | "error";
   error?: string;
 }
 
@@ -693,8 +694,42 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   const patchTransfer = (id: string, p: Partial<Transfer>) => setTransfers((ts) => ts.map((t) => (t.id === id ? { ...t, ...p } : t)));
   const dropTransfer = (id: string) => setTransfers((ts) => ts.filter((t) => t.id !== id));
 
-  const run = async (t: Transfer, work: (onProgress: (done: number, total: number) => void) => Promise<unknown>) => {
-    setTransfers((ts) => [...ts, t]);
+  // Uploads and downloads the person starts run a few at a time (Settings), the rest wait in line.
+  const atOnce = settings.transfersAtOnce;
+  const line = useRef({ running: 0, waiting: [] as { id: string; go: (run: boolean) => void }[] });
+  const limit = useRef(atOnce);
+  limit.current = atOnce;
+  const next = () => {
+    const l = line.current;
+    while (l.running < limit.current && l.waiting.length) {
+      l.running++;
+      l.waiting.shift()!.go(true);
+    }
+  };
+  useEffect(next, [atOnce]);
+  /** Resolves when the transfer may start; false when it was cancelled while waiting. */
+  const turn = (id: string) =>
+    new Promise<boolean>((go) => {
+      line.current.waiting.push({ id, go });
+      next();
+    });
+  const cancel = (t: Transfer) => {
+    const l = line.current;
+    const i = l.waiting.findIndex((w) => w.id === t.id);
+    if (i < 0) return void api.filesCancel(t.id);
+    l.waiting.splice(i, 1)[0].go(false);
+  };
+
+  const run = async (t: Transfer, work: (onProgress: (done: number, total: number) => void) => Promise<unknown>, queued = false) => {
+    const waits = queued && (line.current.running >= limit.current || line.current.waiting.length > 0);
+    setTransfers((ts) => [...ts, waits ? { ...t, state: "waiting" } : t]);
+    if (queued) {
+      if (!(await turn(t.id))) {
+        dropTransfer(t.id);
+        return false;
+      }
+      if (waits) patchTransfer(t.id, { state: "active", started: Date.now() });
+    }
     try {
       await work((done, total) => patchTransfer(t.id, { done, total }));
       patchTransfer(t.id, { state: "done" });
@@ -704,6 +739,11 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
       if (isCoreError(e) && e.kind === "cancelled") dropTransfer(t.id);
       else patchTransfer(t.id, { state: "error", error: errorText(e) });
       return false;
+    } finally {
+      if (queued) {
+        line.current.running--;
+        next();
+      }
     }
   };
 
@@ -715,7 +755,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     if (localDir) {
       for (const e of items) {
         const t = transfer("down",e.name, e.kind === "dir" ? 0 : e.size);
-        void run(t, (p) => api.filesDownloadInto(conn.id, join(t.dir, e.name), localDir, t.id, p)).then((ok) => void (ok && onDownloaded()));
+        void run(t, (p) => api.filesDownloadInto(conn.id, join(t.dir, e.name), localDir, atOnce, t.id, p), true).then((ok) => void (ok && onDownloaded()));
       }
       return;
     }
@@ -724,14 +764,14 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
       const local = await api.pickDownloadTarget(only.name);
       if (!local) return;
       const t = transfer("down",only.name, only.size);
-      await run(t, (p) => api.filesDownload(conn.id, join(t.dir, only.name), local, t.id, p));
+      await run(t, (p) => api.filesDownload(conn.id, join(t.dir, only.name), local, t.id, p), true);
       return;
     }
     const into = await api.pickDownloadFolder();
     if (!into) return;
     for (const e of items) {
       const t = transfer("down",e.name, e.kind === "dir" ? 0 : e.size);
-      void run(t, (p) => api.filesDownloadInto(conn.id, join(t.dir, e.name), into, t.id, p));
+      void run(t, (p) => api.filesDownloadInto(conn.id, join(t.dir, e.name), into, atOnce, t.id, p), true);
     }
   };
 
@@ -742,7 +782,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     const dir = path;
     for (const f of items) {
       const t = transfer("up",f.name);
-      void run(t, (p) => api.filesUpload(conn.id, f, join(dir, f.name), existing.includes(f.name), t.id, p)).then((ok) => void (ok && pathRef.current === dir && refresh(f.name)));
+      void run(t, (p) => api.filesUpload(conn.id, f, join(dir, f.name), existing.includes(f.name), atOnce, t.id, p), true).then((ok) => void (ok && pathRef.current === dir && refresh(f.name)));
     }
   };
 
@@ -804,7 +844,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
           ed.modified = m;
           ed.sending = true;
           const t: Transfer = { ...transfer("up",ed.name), dir: ed.dir };
-          void run(t, (p) => api.filesUpload(conn.id, { path: local, name: ed.name }, ed.remote, true, t.id, p)).then((ok) => {
+          void run(t, (p) => api.filesUpload(conn.id, { path: local, name: ed.name }, ed.remote, true, atOnce, t.id, p)).then((ok) => {
             ed.sending = false;
             if (ok && pathRef.current === ed.dir) void refresh(ed.name);
           });
@@ -1125,7 +1165,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
       {transfers.length > 0 && (
         <div className="files-transfers">
           {transfers.map((t) => (
-            <TransferRow key={t.id} t={t} onCancel={() => void api.filesCancel(t.id)} onDismiss={() => dropTransfer(t.id)} />
+            <TransferRow key={t.id} t={t} onCancel={() => cancel(t)} onDismiss={() => dropTransfer(t.id)} />
           ))}
         </div>
       )}
@@ -1320,9 +1360,10 @@ function TransferRow({ t, onCancel, onDismiss }: { t: Transfer; onCancel: () => 
           <span className="transfer-amount">{t.total ? `${removal ? x.transfer.amount(count(t.done), count(t.total)) : x.transfer.amount(formatBytes(t.done), formatBytes(t.total))}${speed}` : ""}</span>
         </>
       )}
+      {t.state === "waiting" && <span className="transfer-amount">{x.transfer.waiting}</span>}
       {t.state === "done" && <span className="transfer-amount ok-text">{removal ? x.transfer.removed : t.kind === "up" ? x.transfer.uploaded : x.transfer.downloaded}</span>}
       {t.state === "error" && <span className="transfer-amount err-text">{t.error}</span>}
-      <IconButton icon={X} label={t.state === "active" ? x.transfer.cancel : x.transfer.dismiss} tipSide="left" onClick={t.state === "active" ? onCancel : onDismiss} />
+      <IconButton icon={X} label={t.state === "active" || t.state === "waiting" ? x.transfer.cancel : x.transfer.dismiss} tipSide="left" onClick={t.state === "active" || t.state === "waiting" ? onCancel : onDismiss} />
     </div>
   );
 }

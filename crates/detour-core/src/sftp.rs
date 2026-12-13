@@ -12,6 +12,7 @@ use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use futures::{StreamExt, TryStreamExt, stream};
 use tokio::sync::watch;
 
 use crate::ssh::{self, ConnectRequest, Session};
@@ -71,30 +72,36 @@ pub fn join(dir: &str, name: &str) -> String {
     if dir.ends_with('/') { format!("{dir}{name}") } else { format!("{dir}/{name}") }
 }
 
-/// Calls `report(done, total)` at most every 100 ms, and always at the end.
+/// Calls `report(done, total)` at most every 100 ms, and always at the end. Files copied at
+/// the same time add to one count.
 struct Progress<F: Fn(u64, u64)> {
     report: F,
     total: u64,
-    done: u64,
-    last: Instant,
+    /// Bytes done, and when they were last reported.
+    state: Mutex<(u64, Instant)>,
 }
 
 impl<F: Fn(u64, u64)> Progress<F> {
     fn new(total: u64, report: F) -> Self {
         report(0, total);
-        Self { report, total, done: 0, last: Instant::now() }
+        Self { report, total, state: Mutex::new((0, Instant::now())) }
     }
-    fn add(&mut self, n: usize) {
-        self.done += n as u64;
-        if self.last.elapsed() >= Duration::from_millis(100) {
-            self.last = Instant::now();
-            (self.report)(self.done, self.total.max(self.done));
+    fn add(&self, n: usize) {
+        let mut s = self.state.lock().unwrap();
+        s.0 += n as u64;
+        if s.1.elapsed() >= Duration::from_millis(100) {
+            s.1 = Instant::now();
+            (self.report)(s.0, self.total.max(s.0));
         }
     }
     fn finish(&self) {
-        (self.report)(self.done, self.total.max(self.done));
+        let done = self.state.lock().unwrap().0;
+        (self.report)(done, self.total.max(done));
     }
 }
+
+/// How many of a folder's files are copied at once when the caller doesn't say.
+pub const AT_ONCE: usize = 4;
 
 const CHUNK: usize = 256 * 1024;
 
@@ -226,8 +233,8 @@ impl Files {
         let mut made = false;
         let result = async {
             let total = o.sftp.metadata(remote).await.map_err(|e| err(e, remote))?.size.unwrap_or(0);
-            let mut progress = Progress::new(total, report);
-            copy_down(&o.sftp, remote, &part, &cancelled, &mut progress, &mut made).await?;
+            let progress = Progress::new(total, report);
+            copy_down(&o.sftp, remote, &part, &cancelled, &progress, &mut made).await?;
             tokio::fs::rename(&part, local).await?;
             progress.finish();
             Ok(())
@@ -241,9 +248,9 @@ impl Files {
     }
 
     /// Downloads a file or a whole folder into `local_dir`, under its own name
-    /// or the first free one like it. Links inside a folder are not followed.
-    /// Returns where it went.
-    pub async fn download_into(&self, id: &str, remote: &str, local_dir: &Path, transfer: &str, report: impl Fn(u64, u64)) -> Result<PathBuf> {
+    /// or the first free one like it, a folder's files `at_once` at a time. Links inside a
+    /// folder are not followed. Returns where it went.
+    pub async fn download_into(&self, id: &str, remote: &str, local_dir: &Path, at_once: usize, transfer: &str, report: impl Fn(u64, u64)) -> Result<PathBuf> {
         let o = self.get(id)?;
         let name = remote.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download");
         let target = free_name(local_dir, local_name(name)?);
@@ -260,7 +267,7 @@ impl Files {
         let mut made = false;
         let result = async {
             let tree = remote_tree(&o.sftp, remote).await?;
-            let mut progress = Progress::new(tree.size(), report);
+            let progress = Progress::new(tree.size(), report);
             // A folder of our own: made here, not one that was there.
             tokio::fs::create_dir(&part).await?;
             made = true;
@@ -269,10 +276,11 @@ impl Files {
             for d in &tree.dirs {
                 tokio::fs::create_dir(inside(d)?).await?;
             }
-            let mut file_made = false;
-            for (f, _) in &tree.files {
-                copy_down(&o.sftp, &join(remote, f), &inside(f)?, &cancelled, &mut progress, &mut file_made).await?;
-            }
+            let (sftp, cancelled, progress, inside) = (&o.sftp, &cancelled, &progress, &inside);
+            stream::iter(&tree.files)
+                .map(Ok)
+                .try_for_each_concurrent(at_once.max(1), |(f, _)| async move { copy_down(sftp, &join(remote, f), &inside(f)?, cancelled, progress, &mut false).await })
+                .await?;
             tokio::fs::rename(&part, &target).await?;
             progress.finish();
             Ok(())
@@ -285,10 +293,10 @@ impl Files {
         result.map(|_| target)
     }
 
-    /// Uploads a local file or folder to `remote`. Without `replace`, something
-    /// already there is an error. Everything is written beside it first: a failed
-    /// or cancelled upload leaves what was there as it was.
-    pub async fn upload(&self, id: &str, local: &Path, remote: &str, replace: bool, transfer: &str, report: impl Fn(u64, u64)) -> Result<()> {
+    /// Uploads a local file or folder to `remote`, a folder's files `at_once` at a time.
+    /// Without `replace`, something already there is an error. Everything is written beside
+    /// it first: a failed or cancelled upload leaves what was there as it was.
+    pub async fn upload(&self, id: &str, local: &Path, remote: &str, replace: bool, at_once: usize, transfer: &str, report: impl Fn(u64, u64)) -> Result<()> {
         let o = self.get(id)?;
         if !replace && o.sftp.try_exists(remote).await.unwrap_or(false) {
             return Err(Error::Sftp { message: format!("{remote} already exists") });
@@ -301,21 +309,23 @@ impl Files {
         let result = async {
             if tokio::fs::metadata(local).await?.is_dir() {
                 let tree = local_tree(local)?;
-                let mut progress = Progress::new(tree.size(), report);
+                let progress = Progress::new(tree.size(), report);
                 o.sftp.create_dir(&part).await.map_err(|e| err(e, remote))?;
                 wrote = true;
                 for d in &tree.dirs {
                     let p = join(&part, d);
                     o.sftp.create_dir(&p).await.map_err(|e| err(e, &p))?;
                 }
-                for (f, _) in &tree.files {
-                    copy_up(&o.sftp, &local.join(f), &join(&part, f), &cancelled, &mut progress, &mut wrote).await?;
-                }
+                let (sftp, cancelled, progress, part) = (&o.sftp, &cancelled, &progress, &part);
+                stream::iter(&tree.files)
+                    .map(Ok)
+                    .try_for_each_concurrent(at_once.max(1), |(f, _)| async move { copy_up(sftp, &local.join(f), &join(part, f), cancelled, progress, &mut false).await })
+                    .await?;
                 progress.finish();
             } else {
                 let total = tokio::fs::metadata(local).await?.len();
-                let mut progress = Progress::new(total, report);
-                copy_up(&o.sftp, local, &part, &cancelled, &mut progress, &mut wrote).await?;
+                let progress = Progress::new(total, report);
+                copy_up(&o.sftp, local, &part, &cancelled, &progress, &mut wrote).await?;
                 progress.finish();
             }
             // SFTP's rename does not replace anything.
@@ -341,8 +351,6 @@ const IN_FLIGHT: usize = 64;
 /// The folder is listed first, a level at a time, so `report(done, total)` knows
 /// the total; then its files go, then its folders from the deepest up.
 async fn remove_tree(sftp: &SftpSession, path: &str, cancelled: Option<&watch::Receiver<bool>>, report: impl Fn(u64, u64)) -> Result<()> {
-    use futures::{StreamExt, TryStreamExt, stream};
-
     let meta = sftp.symlink_metadata(path).await.map_err(|e| err(e, path))?;
     if !meta.is_dir() || meta.is_symlink() {
         report(0, 1);
@@ -470,7 +478,7 @@ fn local_tree(root: &Path) -> Result<Tree> {
 /// Copies one remote file to a local path, reporting into `progress`.
 /// The file is made new: one that is there (or a link) is never written through. `made`
 /// says it was.
-async fn copy_down(sftp: &SftpSession, remote: &str, local: &Path, cancelled: &watch::Receiver<bool>, progress: &mut Progress<impl Fn(u64, u64)>, made: &mut bool) -> Result<()> {
+async fn copy_down(sftp: &SftpSession, remote: &str, local: &Path, cancelled: &watch::Receiver<bool>, progress: &Progress<impl Fn(u64, u64)>, made: &mut bool) -> Result<()> {
     let mut src = sftp.open(remote).await.map_err(|e| err(e, remote))?;
     let mut dst = tokio::fs::OpenOptions::new().write(true).create_new(true).open(local).await?;
     *made = true;
@@ -493,7 +501,7 @@ async fn copy_down(sftp: &SftpSession, remote: &str, local: &Path, cancelled: &w
 
 /// Copies one local file to a remote path, reporting into `progress`. The remote file is made
 /// new (SFTP's exclusive create: not through a link, not over a file there); `made` says it was.
-async fn copy_up(sftp: &SftpSession, local: &Path, remote: &str, cancelled: &watch::Receiver<bool>, progress: &mut Progress<impl Fn(u64, u64)>, made: &mut bool) -> Result<()> {
+async fn copy_up(sftp: &SftpSession, local: &Path, remote: &str, cancelled: &watch::Receiver<bool>, progress: &Progress<impl Fn(u64, u64)>, made: &mut bool) -> Result<()> {
     let mut src = tokio::fs::File::open(local).await?;
     let mut dst = sftp.open_with_flags(remote, OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE).await.map_err(|e| err(e, remote))?;
     *made = true;

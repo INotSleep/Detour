@@ -148,6 +148,11 @@ fn synced(core: &Core, changed: bool) -> Out {
 }
 
 /// Progress of a transfer, sent to the caller's stream.
+/// How many of a folder's files go at once: as the window asks, within reason.
+fn at_once(n: Option<usize>) -> usize {
+    n.unwrap_or(detour_core::sftp::AT_ONCE).clamp(1, 16)
+}
+
 fn progress(ctx: &Ctx, stream: Option<u64>) -> impl Fn(u64, u64) + Send + Sync + 'static {
     let out = ctx.out.clone();
     move |done, total| {
@@ -948,12 +953,12 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             ok(core.files.download(&a.id, &a.remote, std::path::Path::new(&a.local), &a.transfer, progress(ctx, a.stream)).await)
         }
         "files_upload" => {
-            let a = args!(method, p, { id: String, local: String, remote: String, replace: bool, transfer: String, stream: Option<u64> });
-            ok(core.files.upload(&a.id, std::path::Path::new(&a.local), &a.remote, a.replace, &a.transfer, progress(ctx, a.stream)).await)
+            let a = args!(method, p, { id: String, local: String, remote: String, replace: bool, at_once: Option<usize>, transfer: String, stream: Option<u64> });
+            ok(core.files.upload(&a.id, std::path::Path::new(&a.local), &a.remote, a.replace, at_once(a.at_once), &a.transfer, progress(ctx, a.stream)).await)
         }
         "files_download_into" => {
-            let a = args!(method, p, { id: String, remote: String, local_dir: String, transfer: String, stream: Option<u64> });
-            let to = core.files.download_into(&a.id, &a.remote, std::path::Path::new(&a.local_dir), &a.transfer, progress(ctx, a.stream)).await.map_err(err)?;
+            let a = args!(method, p, { id: String, remote: String, local_dir: String, at_once: Option<usize>, transfer: String, stream: Option<u64> });
+            let to = core.files.download_into(&a.id, &a.remote, std::path::Path::new(&a.local_dir), at_once(a.at_once), &a.transfer, progress(ctx, a.stream)).await.map_err(err)?;
             Ok(json!(to.display().to_string()))
         }
         "files_chmod" => {

@@ -367,4 +367,6 @@ export interface Settings {
   shortcuts: import("./shortcuts").Overrides;
   /** The window's close button ends the core and the app (asking while sessions or tunnels are open), instead of leaving them running. */
   closeQuits: boolean;
+  /** Uploads and downloads that run at the same time, and files of a folder copied at once. */
+  transfersAtOnce: number;
 }
