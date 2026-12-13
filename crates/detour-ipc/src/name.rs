@@ -26,12 +26,39 @@ fn name(id: &str) -> io::Result<Name<'static>> {
     id.to_string().to_ns_name::<GenericNamespaced>()
 }
 
-/// On Unix the socket is a file in a folder only this user can enter.
+/// On Unix the socket is a file in a folder only this user can enter, in the first of [`bases`].
 #[cfg(unix)]
-fn name(id: &str) -> io::Result<Name<'static>> {
+fn name_in(bases: &[std::path::PathBuf], id: &str) -> io::Result<Name<'static>> {
+    socket_in(&bases[0], id, true)
+}
+
+/// Where the socket may be, the folder this process listens in first: `XDG_RUNTIME_DIR`; without
+/// it (an AI client may start `detour mcp` with a bare environment), the session's
+/// `/run/user/<uid>` when it is this user's own; else the temp folder. A client looks in the
+/// others too, so a core started with another environment is found, not started a second time.
+#[cfg(unix)]
+fn bases() -> Vec<std::path::PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let xdg = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let run = std::path::PathBuf::from(format!("/run/user/{uid}"));
+    let run = std::fs::symlink_metadata(&run).is_ok_and(|m| m.is_dir() && m.uid() == uid && m.permissions().mode() & 0o077 == 0).then_some(run);
+    let mut all: Vec<std::path::PathBuf> = Vec::new();
+    for base in [xdg, run, Some(std::env::temp_dir())].into_iter().flatten() {
+        if !all.contains(&base) {
+            all.push(base);
+        }
+    }
+    all
+}
+
+/// The socket of `id` under `base`, in this user's private folder there (made with `create`).
+#[cfg(unix)]
+fn socket_in(base: &Path, id: &str, create: bool) -> io::Result<Name<'static>> {
     use interprocess::local_socket::GenericFilePath;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    let mut base = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let mut base = base.to_path_buf();
     // In a Flatpak sandbox the runtime folder is each sandbox's own; this one is shared by all of
     // the app's sandboxes (a second window, `flatpak run --command=detour`), so they find one core.
     if let Some(id) = std::env::var_os("FLATPAK_ID").filter(|id| !id.is_empty()) {
@@ -40,10 +67,12 @@ fn name(id: &str) -> io::Result<Name<'static>> {
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let dir = base.join(format!("detour-{uid}"));
-    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
+    if create {
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
     }
     let meta = std::fs::symlink_metadata(&dir)?;
     if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
@@ -65,10 +94,29 @@ impl Server {
 /// user answers there; a socket file left by one that crashed is replaced. What answers there
 /// for another user is no core of ours: then the socket can't be had, and that is the error.
 pub async fn listen(id: &str) -> io::Result<Server> {
+    #[cfg(unix)]
+    return listen_in(&bases(), id).await;
+    #[cfg(windows)]
+    return listen_with(id, name(id)?).await;
+}
+
+/// `listen` with the folders to look in given (tests).
+#[cfg(unix)]
+async fn listen_in(bases: &[std::path::PathBuf], id: &str) -> io::Result<Server> {
+    if connect_in(bases, id).await.is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AddrInUse, "another Detour core is running"));
+    }
+    listen_with(id, name_in(bases, id)?).await
+}
+
+async fn listen_with(id: &str, name: Name<'static>) -> io::Result<Server> {
+    #[cfg(windows)]
     if connect(id).await.is_ok() {
         return Err(io::Error::new(io::ErrorKind::AddrInUse, "another Detour core is running"));
     }
-    let opts = ListenerOptions::new().name(name(id)?).reclaim_name(true).try_overwrite(true);
+    #[cfg(unix)]
+    let _ = id;
+    let opts = ListenerOptions::new().name(name).reclaim_name(true).try_overwrite(true);
     #[cfg(windows)]
     let opts = {
         use interprocess::os::windows::local_socket::ListenerOptionsExt;
@@ -91,20 +139,39 @@ pub async fn listen(id: &str) -> io::Result<Server> {
 /// other end hears nothing (no master password, no call) until that is checked.
 pub(crate) async fn connect(id: &str) -> io::Result<Stream> {
     #[cfg(unix)]
-    {
-        use interprocess::local_socket::traits::StreamCommon;
-        let stream = Stream::connect(name(id)?).await?;
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let me = unsafe { libc::geteuid() };
-        match stream.peer_creds()?.euid() {
-            Some(uid) if uid == me => Ok(stream),
-            _ => Err(not_ours()),
-        }
-    }
+    return connect_in(&bases(), id).await;
     #[cfg(windows)]
     {
         let stream = windows::connect(&format!(r"\\.\pipe\{id}")).await?;
         if windows::server_is_me(&stream) { Ok(stream) } else { Err(not_ours()) }
+    }
+}
+
+/// `connect` looking in the given folders (tests), the first one made when it isn't there.
+#[cfg(unix)]
+async fn connect_in(bases: &[std::path::PathBuf], id: &str) -> io::Result<Stream> {
+    {
+        use interprocess::local_socket::traits::StreamCommon;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        let mut first = None;
+        for (i, base) in bases.iter().enumerate() {
+            // Only the first folder is made; the others are looked in when they are there.
+            let attempt = match socket_in(base, id, i == 0) {
+                Ok(name) => Stream::connect(name).await,
+                Err(e) => Err(e),
+            };
+            let result = attempt.and_then(|stream| match stream.peer_creds()?.euid() {
+                Some(uid) if uid == me => Ok(stream),
+                _ => Err(not_ours()),
+            });
+            match result {
+                Ok(stream) => return Ok(stream),
+                Err(e) if first.is_none() => first = Some(e),
+                Err(_) => {}
+            }
+        }
+        Err(first.unwrap_or_else(|| io::Error::from(io::ErrorKind::NotFound)))
     }
 }
 
@@ -231,5 +298,31 @@ mod tests {
         let stream = connect(&id).await.expect("a core this user runs is reached");
         accept.await.unwrap().unwrap();
         drop(stream);
+    }
+
+    /// A core started with one runtime folder (the window's XDG_RUNTIME_DIR) is found by a client
+    /// started with another first (an AI client's bare environment), and no second core starts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_core_in_another_runtime_folder_is_found_not_started_again() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::env::temp_dir().join(format!("detour-bases-{}", std::process::id()));
+        let (window, bare) = (root.join("window"), root.join("bare"));
+        for d in [&window, &bare] {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d).unwrap();
+        }
+        let id = format!("detour-test-bases-{}", std::process::id());
+        let server = listen_in(std::slice::from_ref(&window), &id).await.unwrap();
+        // The core keeps answering while the test runs.
+        let core = tokio::spawn(async move {
+            while let Ok(stream) = server.accept().await {
+                drop(stream);
+            }
+        });
+        let both = [bare.clone(), window.clone()];
+        connect_in(&both, &id).await.expect("the core in the other folder is reached");
+        assert_eq!(listen_in(&both, &id).await.err().map(|e| e.kind()), Some(io::ErrorKind::AddrInUse));
+        core.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
