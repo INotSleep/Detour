@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::http::{AGENT, enc, net_error};
-use super::{DriveLogin, Provider};
+use super::{AccountInfo, DriveLogin, Provider};
 use crate::model::now_ms;
 use crate::store::Store;
 use crate::{Error, Result};
@@ -416,19 +416,30 @@ pub async fn finish_code(store: &Mutex<Store>, p: Provider, code: &str) -> Resul
     keep(store, p, tokens).await
 }
 
-/// Keeps a fresh sign-in, with the account it is for.
+/// Who a drive's token is for.
+async fn whose(p: Provider, token: String) -> Result<AccountInfo> {
+    blocking(move || match p {
+        Provider::OneDrive => super::onedrive::account(&token),
+        Provider::GoogleDrive => super::gdrive::account(&token),
+        Provider::Dropbox => super::dropbox::account(&token),
+    })
+    .await
+}
+
+/// Keeps a fresh sign-in, under the name this device knows its account by; returns that name.
 async fn keep(store: &Mutex<Store>, p: Provider, t: Tokens) -> Result<String> {
     let token = t.access_token.clone().unwrap_or_default();
-    let tok = token.clone();
-    let account = blocking(move || match p {
-        Provider::OneDrive => super::onedrive::account(&tok),
-        Provider::GoogleDrive => super::gdrive::account(&tok),
-        Provider::Dropbox => super::dropbox::account(&tok),
-    })
-    .await?;
-    let login = DriveLogin { provider: p, account: account.clone(), access_token: token, expires_at: expiry(t.expires_in), refresh_token: t.refresh_token };
-    locked(store)?.set_drive_login(login)?;
-    Ok(account)
+    let info = whose(p, token.clone()).await?;
+    // Sign-ins kept before ids were, with this e-mail: learn whose they are while their tokens
+    // still work, so a different account with the same e-mail doesn't take their place.
+    let unknown: Vec<DriveLogin> = locked(store)?.drive_logins()?.into_iter().filter(|l| l.provider == p && l.id.is_none() && l.account == info.name && !l.access_token.is_empty()).collect();
+    for l in unknown {
+        if let Ok(theirs) = whose(p, l.access_token.clone()).await {
+            locked(store)?.set_drive_login(DriveLogin { id: Some(theirs.id), ..l })?;
+        }
+    }
+    let login = DriveLogin { provider: p, account: info.name.clone(), id: Some(info.id.clone()), access_token: token, expires_at: expiry(t.expires_in), refresh_token: t.refresh_token };
+    locked(store)?.keep_drive_login(login, info.workspace.as_deref())
 }
 
 /// Only one renewal at a time per drive: some replace the refresh token each time.

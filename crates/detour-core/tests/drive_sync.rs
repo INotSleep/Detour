@@ -25,7 +25,7 @@ fn host(id: &str, label: &str) -> HostView {
 fn store(tag: &str) -> Mutex<Store> {
     let mut s = Store::open(temp_dir(tag));
     s.create("m").unwrap();
-    s.set_drive_login(DriveLogin { provider: Provider::OneDrive, account: format!("{tag}@example.com"), access_token: "tok".into(), expires_at: i64::MAX / 2, refresh_token: None }).unwrap();
+    s.set_drive_login(DriveLogin { provider: Provider::OneDrive, account: format!("{tag}@example.com"), id: None, access_token: "tok".into(), expires_at: i64::MAX / 2, refresh_token: None }).unwrap();
     Mutex::new(s)
 }
 
@@ -91,7 +91,7 @@ async fn signed_out_of_the_drive_the_team_says_so() {
 async fn a_team_is_reached_with_its_own_account() {
     let (_drive, mut remote) = folder();
     let alice = store("alice");
-    let work = DriveLogin { provider: Provider::OneDrive, account: "work@example.com".into(), access_token: "tok2".into(), expires_at: i64::MAX / 2, refresh_token: None };
+    let work = DriveLogin { provider: Provider::OneDrive, account: "work@example.com".into(), id: None, access_token: "tok2".into(), expires_at: i64::MAX / 2, refresh_token: None };
     alice.lock().unwrap().set_drive_login(work).unwrap();
     assert_eq!(alice.lock().unwrap().drive_logins().unwrap().len(), 2);
     remote.account = Some("work@example.com".into());
@@ -204,4 +204,45 @@ async fn names_from_a_drive_stay_inside_the_teams_copy() {
     for up in [data_dir.clone(), data_dir.parent().unwrap().to_path_buf(), data_dir.join("teams")] {
         assert!(!up.join("planted.txt").exists(), "{}", up.display());
     }
+}
+
+/// A sign-in to Dropbox for the account `id` with the e-mail `email`.
+fn dropbox(email: &str, id: &str, token: &str) -> DriveLogin {
+    DriveLogin { provider: Provider::Dropbox, account: email.into(), id: Some(id.into()), access_token: token.into(), expires_at: i64::MAX / 2, refresh_token: None }
+}
+
+#[test]
+fn accounts_with_the_same_email_are_told_apart_by_their_ids() {
+    let mut s = Store::open(temp_dir("same-email"));
+    s.create("m").unwrap();
+
+    assert_eq!(s.keep_drive_login(dropbox("me@example.com", "dbid:personal", "t1"), None).unwrap(), "me@example.com");
+    // Another account with the same e-mail: kept beside it, under a name with its workspace.
+    assert_eq!(s.keep_drive_login(dropbox("me@example.com", "dbid:work", "t2"), Some("Acme")).unwrap(), "me@example.com (Acme)");
+    // A third, with no workspace to show: a number.
+    assert_eq!(s.keep_drive_login(dropbox("me@example.com", "dbid:other", "t3"), None).unwrap(), "me@example.com (2)");
+    assert_eq!(s.drive_logins().unwrap().len(), 3);
+
+    // Signing in to one again replaces only that one, under the name it had.
+    assert_eq!(s.keep_drive_login(dropbox("me@example.com", "dbid:work", "t2b"), Some("Acme")).unwrap(), "me@example.com (Acme)");
+    assert_eq!(s.drive_logins().unwrap().len(), 3);
+    let token = |name: &str| s.drive_login(Provider::Dropbox, Some(name)).unwrap().unwrap().access_token;
+    assert_eq!((token("me@example.com"), token("me@example.com (Acme)"), token("me@example.com (2)")), ("t1".into(), "t2b".into(), "t3".into()));
+
+    // Signing out of one leaves the others.
+    s.drive_sign_out(Provider::Dropbox, Some("me@example.com (Acme)")).unwrap();
+    assert_eq!(s.drive_logins().unwrap().len(), 2);
+}
+
+#[test]
+fn a_sign_in_kept_before_ids_is_the_same_account_signed_in_again() {
+    let mut s = Store::open(temp_dir("legacy-login"));
+    s.create("m").unwrap();
+    s.set_drive_login(DriveLogin { id: None, ..dropbox("me@example.com", "", "old") }).unwrap();
+
+    // Folders reached with "me@example.com" go on being reached, now with the new sign-in and its id.
+    assert_eq!(s.keep_drive_login(dropbox("me@example.com", "dbid:personal", "new"), None).unwrap(), "me@example.com");
+    let logins = s.drive_logins().unwrap();
+    assert_eq!(logins.len(), 1);
+    assert_eq!((logins[0].id.as_deref(), logins[0].access_token.as_str()), (Some("dbid:personal"), "new"));
 }

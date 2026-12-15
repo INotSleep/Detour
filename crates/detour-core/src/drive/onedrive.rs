@@ -291,11 +291,13 @@ pub fn open_link(token: &str, url: &str) -> Result<DriveRemote> {
     remote_of(&it, Some(url.trim().to_string()))
 }
 
-/// The signed-in account's address or name.
-pub fn account(token: &str) -> Result<String> {
+/// The signed-in account: its id, and its address or name.
+pub fn account(token: &str) -> Result<super::AccountInfo> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Me {
+        #[serde(default)]
+        id: Option<String>,
         #[serde(default)]
         mail: Option<String>,
         #[serde(default)]
@@ -303,8 +305,9 @@ pub fn account(token: &str) -> Result<String> {
         #[serde(default)]
         display_name: Option<String>,
     }
-    let me: Me = get(&format!("{}/me?$select=mail,userPrincipalName,displayName", api()), token)?.expect(P)?;
-    Ok(me.mail.or(me.user_principal_name).or(me.display_name).unwrap_or_default())
+    let me: Me = get(&format!("{}/me?$select=id,mail,userPrincipalName,displayName", api()), token)?.expect(P)?;
+    let name = me.mail.or(me.user_principal_name).or(me.display_name).unwrap_or_default();
+    Ok(super::AccountInfo { id: me.id.unwrap_or_else(|| name.clone()), name, workspace: None })
 }
 
 #[cfg(test)]

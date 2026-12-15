@@ -102,14 +102,30 @@ impl DriveRemote {
 #[serde(rename_all = "camelCase")]
 pub struct DriveLogin {
     pub provider: Provider,
-    /// The account's e-mail or name, to show.
+    /// The name this device knows the account by, to show and to refer to it with: its
+    /// e-mail, or with its workspace added when another account of the drive has the same.
     pub account: String,
+    /// The drive's own id of the account (a Dropbox `account_id`): an e-mail can belong to
+    /// more than one account. None for a sign-in kept before ids were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Empty when the drive refused to renew it: signing in again is needed.
     pub access_token: String,
     /// Unix ms.
     pub expires_at: i64,
     #[serde(default)]
     pub refresh_token: Option<String>,
+}
+
+/// Who a fresh sign-in to a drive is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountInfo {
+    /// The drive's own, stable id of the account.
+    pub id: String,
+    /// Its e-mail, or its name when it has none.
+    pub name: String,
+    /// The team or workspace it belongs to, if any: tells accounts with the same e-mail apart.
+    pub workspace: Option<String>,
 }
 
 impl std::fmt::Debug for DriveLogin {

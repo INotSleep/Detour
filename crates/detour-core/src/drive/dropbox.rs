@@ -263,15 +263,25 @@ pub fn open_link(token: &str, url: &str) -> Result<DriveRemote> {
     Ok(remote_of(&e, Some(url.trim().to_string())))
 }
 
-pub fn account(token: &str) -> Result<String> {
+/// The signed-in account. Dropbox lets one e-mail have several accounts (a personal one and
+/// teams' ones), so its `account_id` is what tells them apart.
+pub fn account(token: &str) -> Result<super::AccountInfo> {
+    #[derive(Deserialize)]
+    struct Team {
+        #[serde(default)]
+        name: Option<String>,
+    }
     #[derive(Deserialize)]
     struct Account {
+        account_id: String,
         #[serde(default)]
         email: Option<String>,
+        #[serde(default)]
+        team: Option<Team>,
     }
     let r = reply(P, AGENT.post(&format!("{}/2/users/get_current_account", api())).header("Authorization", &bearer(token)).header("Content-Type", "application/json").send("null"))?;
     let a: Account = r.expect(P)?;
-    Ok(a.email.unwrap_or_default())
+    Ok(super::AccountInfo { id: a.account_id, name: a.email.unwrap_or_default(), workspace: a.team.and_then(|t| t.name) })
 }
 
 #[cfg(test)]

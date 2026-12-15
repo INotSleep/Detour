@@ -239,7 +239,7 @@ pub fn open_link(token: &str, url: &str) -> Result<DriveRemote> {
     Ok(DriveRemote { provider: P, id: f.id, drive: None, label: f.name, link: Some(url.trim().to_string()), account: None })
 }
 
-pub fn account(token: &str) -> Result<String> {
+pub fn account(token: &str) -> Result<super::AccountInfo> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct User {
@@ -247,14 +247,17 @@ pub fn account(token: &str) -> Result<String> {
         email_address: Option<String>,
         #[serde(default)]
         display_name: Option<String>,
+        #[serde(default)]
+        permission_id: Option<String>,
     }
     #[derive(Deserialize)]
     struct About {
         user: User,
     }
-    let url = format!("{}/drive/v3/about?fields=user(emailAddress,displayName)", api());
+    let url = format!("{}/drive/v3/about?fields=user(emailAddress,displayName,permissionId)", api());
     let a: About = reply(P, AGENT.get(&url).header("Authorization", &bearer(token)).call())?.expect(P)?;
-    Ok(a.user.email_address.or(a.user.display_name).unwrap_or_default())
+    let name = a.user.email_address.or(a.user.display_name).unwrap_or_default();
+    Ok(super::AccountInfo { id: a.user.permission_id.unwrap_or_else(|| name.clone()), name, workspace: None })
 }
 
 #[cfg(test)]

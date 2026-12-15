@@ -1649,6 +1649,30 @@ impl Store {
         self.write_vault()
     }
 
+    /// Keeps a fresh sign-in (`login.account` its e-mail, `login.id` its account's id) and
+    /// returns the name it is kept under. The same account signed in again keeps its name, so
+    /// folders reached with it still are: found by its id, or, for a sign-in kept before ids
+    /// were, by its e-mail. Another account with an e-mail this drive already has here is told
+    /// apart by its workspace, or a number.
+    pub fn keep_drive_login(&mut self, mut login: crate::drive::DriveLogin, workspace: Option<&str>) -> Result<String> {
+        let v = self.vault_mut()?;
+        let p = login.provider;
+        let same = v.drives.iter().position(|l| l.provider == p && login.id.is_some() && l.id == login.id).or_else(|| v.drives.iter().position(|l| l.provider == p && l.id.is_none() && l.account == login.account));
+        if let Some(i) = same {
+            login.account = v.drives.remove(i).account;
+        } else {
+            let taken = |name: &str| v.drives.iter().any(|l| l.provider == p && l.account == name);
+            let email = login.account.clone();
+            if taken(&email) {
+                login.account = workspace.map(|w| format!("{email} ({w})")).filter(|n| !taken(n)).unwrap_or_else(|| (2..).map(|n| format!("{email} ({n})")).find(|n| !taken(n)).expect("a free name"));
+            }
+        }
+        let name = login.account.clone();
+        v.drives.push(login);
+        self.write_vault()?;
+        Ok(name)
+    }
+
     /// Forgets this device's sign-in to a drive's account (with `None`, to all its accounts).
     pub fn drive_sign_out(&mut self, p: crate::drive::Provider, account: Option<&str>) -> Result<()> {
         self.vault_mut()?.drives.retain(|l| l.provider != p || account.is_some_and(|a| l.account != a));
