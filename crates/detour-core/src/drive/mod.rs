@@ -170,6 +170,11 @@ pub(crate) fn endpoint(var: &str, default: &str) -> String {
 #[doc(hidden)]
 pub static FAKES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, fake::FakeDrive>>> = std::sync::LazyLock::new(Default::default);
 
+/// A folder served from memory (tests only).
+pub fn is_fake(remote: &DriveRemote) -> bool {
+    FAKES.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&remote.id)
+}
+
 /// Talks to one provider's API with a signed-in token.
 pub fn storage(remote: &DriveRemote, token: &str) -> Result<Box<dyn Storage>> {
     if let Some(f) = FAKES.lock().unwrap_or_else(|e| e.into_inner()).get(&remote.id) {

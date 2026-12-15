@@ -442,6 +442,27 @@ async fn keep(store: &Mutex<Store>, p: Provider, t: Tokens) -> Result<String> {
     locked(store)?.keep_drive_login(login, info.workspace.as_deref())
 }
 
+/// Sign-ins asked about this run (provider, name): a sign-in kept before ids is asked whose
+/// it is once a run, not on every sync.
+static ASKED: LazyLock<Mutex<std::collections::HashSet<(Provider, String)>>> = LazyLock::new(Default::default);
+
+/// Learns the id of a sign-in kept before ids were (`account` as the drive's folder refers to
+/// it, any of the drive's when unset), with a token that works. Best effort: a failure is tried
+/// again next run.
+pub async fn learn_id(store: &Mutex<Store>, p: Provider, account: Option<&str>, token: &str) {
+    let Ok(Some(login)) = locked(store).and_then(|s| s.drive_login(p, account)) else { return };
+    if login.id.is_some() || login.access_token != token || !ASKED.lock().unwrap_or_else(|e| e.into_inner()).insert((p, login.account.clone())) {
+        return;
+    }
+    if let Ok(info) = whose(p, token.to_string()).await
+        && let Ok(mut s) = locked(store)
+        && let Ok(Some(now)) = s.drive_login(p, Some(&login.account))
+        && now.id.is_none()
+    {
+        let _ = s.set_drive_login(DriveLogin { id: Some(info.id), ..now });
+    }
+}
+
 /// Only one renewal at a time per drive: some replace the refresh token each time.
 static RENEWING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
 
