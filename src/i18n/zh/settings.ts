@@ -119,6 +119,8 @@ const zh: typeof en = {
   version: "版本",
   support: "支持项目",
   license: "许可证",
+  osLogos: "系统徽标",
+  osLogosAuthors: "作者",
   log: "日志",
   openLog: "打开",
   updates: "更新",

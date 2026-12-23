@@ -119,6 +119,8 @@ const es: typeof en = {
   version: "Versión",
   support: "Apoyar el proyecto",
   license: "Licencia",
+  osLogos: "Logotipos de sistemas",
+  osLogosAuthors: "Autores",
   log: "Registro",
   openLog: "Abrir",
   updates: "Actualizaciones",

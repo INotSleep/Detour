@@ -469,6 +469,10 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
   border: 1px solid var(--line);
   color: var(--text-2);
 }
+/* Logos keep their own colours, so they lie on a light tile in every theme. */
+.host-icon.logo { background: #f3f3f6; }
+.host-icon img { width: 70%; height: 70%; object-fit: contain; }
+.host-os { font-weight: 600; letter-spacing: -0.02em; line-height: 1; }
 .host-status { position: absolute; right: -2px; bottom: -2px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--bg); }
 .host-status.on { background: var(--ok); }
 .host-status.off { background: var(--muted); }
@@ -608,6 +612,8 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .meta { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; font-size: 12px; }
 .meta dt { color: var(--muted); }
 .meta dd { margin: 0; color: var(--text-2); text-align: right; }
+.text-link { padding: 0; color: inherit; font: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; cursor: pointer; }
+.text-link:hover { color: var(--text); text-decoration-color: currentColor; }
 .meta dd.cert-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .panel-foot { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 10px; margin: 0 -6px; }
 

@@ -42,6 +42,7 @@ async fn main() {
 
     let mut c = ssh::connect(mk(Some(fp)), 120, 30).await.unwrap_or_else(|e| panic!("connect: {e} ({e:?})"));
     println!("connected, pinned: {}", !c.new_keys.is_empty());
+    println!("system: {:?}", c.os.look().await);
     c.handle.input(format!("{command}; exit\r").into_bytes());
 
     let mut out = Vec::new();

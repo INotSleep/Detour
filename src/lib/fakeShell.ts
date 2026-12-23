@@ -17,7 +17,7 @@ const C = {
   red: "\x1b[31m",
 };
 
-const osPretty: Record<NonNullable<Host["os"]>, string> = {
+const osPretty: Record<string, string> = {
   ubuntu: "Ubuntu 26.04 LTS",
   debian: "Debian GNU/Linux 13",
   fedora: "Fedora Linux 44",

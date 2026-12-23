@@ -16,6 +16,7 @@ import { RecordHistoryDialog } from "./TeamHistory";
 
 /** Where people can support the project. */
 const KOFI = "https://ko-fi.com/inotsleep";
+const OS_LOGOS = "https://github.com/INotSleep/Detour/blob/main/src/assets/os/README.md";
 
 /* ---------- snippets ---------- */
 
@@ -336,6 +337,10 @@ export function SettingsView() {
               <div className="setting">
                 <span>{t.license}</span>
                 <span className="muted mono selectable">AGPL-3.0 · github.com/INotSleep/Detour</span>
+              </div>
+              <div className="setting">
+                <span>{t.osLogos}</span>
+                <Button size="sm" onClick={() => void api.openInBrowser(OS_LOGOS).catch((e) => toast({ text: errorText(e), tone: "error" }))}>{t.osLogosAuthors}</Button>
               </div>
               {api.real && (
                 <div className="setting">

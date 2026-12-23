@@ -5,6 +5,7 @@ import { api, errorText } from "../lib/api";
 import { copyText, formatAgo, uid, useStore } from "../lib/store";
 import { sshCommand } from "../lib/sshConfig";
 import type { Host } from "../lib/types";
+import { osMark } from "../lib/os";
 import { HostIcon, authLabel, groupLabel, isNoGroup } from "./common";
 import { atLeast, canManage, writable } from "../lib/teams";
 import { addGroup, asLoggedIn, fromGroups, layoutFrom, listGroups, listMine, mineAdd, mineMoveGroup, mineMoveHost, mineRemove, mineRename, moveGroup, moveHost, removeGroup, renameGroup, type ListedGroup } from "../lib/groups";
@@ -147,7 +148,7 @@ export function HostsView() {
   };
 
   const duplicate = (h: Host) => {
-    const copy: Host = { ...h, id: uid("h"), label: `${h.label}-copy`, lastConnected: undefined, hasPassword: false };
+    const copy: Host = { ...h, id: uid("h"), label: `${h.label}-copy`, lastConnected: undefined, os: undefined, hasPassword: false };
     update((w) => ({ ...w, hosts: [...w.hosts, copy] }));
     setSelectedId(copy.id);
     toast({ text: t.hosts.duplicated(h.label), tone: "success" });
@@ -535,6 +536,7 @@ function HostPanel({ host, groups, onClose, onDelete, onCopy }: { host: Host; gr
   const canEdit = atLeast(host.access, "edit");
   const shared = atLeast(host.access, "secret");
   const team = vault.kind === "team";
+  const os = osMark(host.os);
   const initial = draftFromHost(host);
   const { draft, set, setDraft, touched, setTouched } = useHostDraft(initial);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
@@ -615,6 +617,12 @@ function HostPanel({ host, groups, onClose, onDelete, onCopy }: { host: Host; gr
 
       <dl className="meta">
         <CertificateMeta host={host} />
+        {os && (
+          <>
+            <dt>{t.hosts.panel.system}</dt>
+            <dd>{os.site ? <button type="button" className="text-link" onClick={() => void api.openInBrowser(os.site!).catch((e) => toast({ text: errorText(e), tone: "error" }))}>{os.name}</button> : os.name}</dd>
+          </>
+        )}
         {host.lastConnected && (
           <>
             <dt>{t.hosts.panel.lastConnected}</dt>

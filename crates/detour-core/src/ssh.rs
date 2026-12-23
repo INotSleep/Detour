@@ -126,10 +126,14 @@ pub struct Connected {
     pub new_keys: NewKeys,
     /// The fingerprint of this host's own key, if it is among them.
     pub pinned_fingerprint: Option<String>,
+    /// Finds out which system the host runs.
+    pub os: crate::os::Probe,
 }
 
-struct Client {
+pub(crate) struct Client {
     pinned: Option<PublicKey>,
+    /// The version the server gives, once known.
+    server: Arc<Mutex<String>>,
     trust_fingerprint: Option<String>,
     seen: Arc<Mutex<Option<PublicKey>>>,
     forwards: Forwards,
@@ -166,6 +170,11 @@ impl client::Handler for Client {
             Some(pinned) => pinned.key_data() == key.key_data(),
             None => self.trust_fingerprint.as_deref().is_some_and(|t| t.split(',').any(|f| f == ACCEPT_NEW || f == fingerprint(&key))),
         })
+    }
+
+    async fn kex_done(&mut self, _shared_secret: Option<&[u8]>, _names: &russh::Names, session: &mut client::Session) -> std::result::Result<(), Self::Error> {
+        *self.server.lock().unwrap() = String::from_utf8_lossy(session.remote_sshid()).trim().to_string();
+        Ok(())
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -219,17 +228,19 @@ fn via(e: Error, id: &str) -> Error {
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Connects (through a jump host or proxy if the route says so), checks the host key and authenticates.
-/// Returns the connection, keys to pin, remote forwards, and a jump host's connection to keep open.
-async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, Forwards, Option<Session>)> {
+/// Returns the connection, keys to pin, remote forwards, a jump host's connection to keep open,
+/// and the version the server gave.
+async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, Forwards, Option<Session>, String)> {
     let host = &req.host;
     let pinned = match &req.known {
         Some(k) => Some(PublicKey::from_openssh(&k.key).map_err(|e| Error::Internal { message: format!("pinned key: {e}") })?),
         None => None,
     };
     let seen = Arc::new(Mutex::new(None));
+    let server = Arc::new(Mutex::new(String::new()));
     let forwards = Forwards::default();
     let forwarded = host.forward_agent.then(|| Arc::new(Mutex::new(agent::Forwarded::default())));
-    let handler = Client { pinned: pinned.clone(), trust_fingerprint: req.trust_fingerprint.clone(), seen: seen.clone(), forwards: forwards.clone(), agent: forwarded.clone() };
+    let handler = Client { pinned: pinned.clone(), server: server.clone(), trust_fingerprint: req.trust_fingerprint.clone(), seen: seen.clone(), forwards: forwards.clone(), agent: forwarded.clone() };
     let config = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
@@ -306,7 +317,8 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
             return Err(e);
         }
     }
-    Ok((session, new_keys, forwards, keep))
+    let server = server.lock().unwrap().clone();
+    Ok((session, new_keys, forwards, keep, server))
 }
 
 /// A connection kept open for more commands (Git sync runs every few seconds, tunnels share it).
@@ -418,7 +430,7 @@ pub async fn session(req: &ConnectRequest) -> Result<(Session, NewKeys)> {
     if let Some(session) = pooled(&key) {
         return Ok((session, NewKeys::new()));
     }
-    let (handle, new_keys, forwards, via) = open(req).await?;
+    let (handle, new_keys, forwards, via, _) = open(req).await?;
     let session = Session(Arc::new(SessionInner { handle, forwards, _via: via }));
     POOL.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Pooled { session: session.clone(), used: Instant::now() });
     Ok((session, new_keys))
@@ -481,7 +493,9 @@ pub fn pooled_count_for(req: &ConnectRequest) -> usize {
 }
 
 pub async fn connect(req: ConnectRequest, cols: u32, rows: u32) -> Result<Connected> {
-    let (session, new_keys, _, via) = open(&req).await?;
+    let (session, new_keys, _, via, server) = open(&req).await?;
+    let session = Arc::new(session);
+    let os = crate::os::Probe { handle: Arc::downgrade(&session), server, endpoint: endpoint(&req.host) };
     let channel = session.channel_open_session().await.map_err(connect_error)?;
     channel.request_pty(false, "xterm-256color", cols, rows, 0, 0, &[]).await.map_err(connect_error)?;
     if req.host.forward_agent {
@@ -521,7 +535,7 @@ pub async fn connect(req: ConnectRequest, cols: u32, rows: u32) -> Result<Connec
     });
 
     let pinned_fingerprint = new_keys.iter().find(|k| k.endpoint == endpoint(&req.host)).map(|k| k.fingerprint.clone());
-    Ok(Connected { handle: SessionHandle { tx: cmd_tx }, events: ev_rx, new_keys, pinned_fingerprint })
+    Ok(Connected { handle: SessionHandle { tx: cmd_tx }, events: ev_rx, new_keys, pinned_fingerprint, os })
 }
 
 /// Logs in; returns the private key it used, if any (for a forwarded agent).
@@ -673,7 +687,7 @@ mod tests {
                 let _ = running.await;
             }
         });
-        let handler = Client { pinned: None, trust_fingerprint: Some(ACCEPT_NEW.into()), seen: Default::default(), forwards: Default::default(), agent: None };
+        let handler = Client { pinned: None, server: Default::default(), trust_fingerprint: Some(ACCEPT_NEW.into()), seen: Default::default(), forwards: Default::default(), agent: None };
         let session = client::connect_stream(Arc::new(client::Config::default()), ours, handler).await.unwrap();
         (session, tried)
     }

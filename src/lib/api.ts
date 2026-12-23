@@ -164,7 +164,7 @@ function keyReason(reason: string) {
 
 /* ---------- shapes exchanged with detour-core ---------- */
 
-type HostView = Omit<Host, "vaultId" | "os" | "online" | "access">;
+type HostView = Omit<Host, "vaultId" | "online" | "access">;
 type KeyView = Omit<SshKey, "vaultId" | "access">;
 type SnippetView = Omit<Snippet, "vaultId" | "access">;
 type TunnelView = Omit<Tunnel, "vaultId" | "state" | "error" | "access">;

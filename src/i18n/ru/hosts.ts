@@ -52,6 +52,7 @@ const ru: typeof en = {
     conflictEdited: "Изменён несколькими участниками",
     resolve: "Решить",
     discard: "Отменить",
+    system: "Система",
     lastConnected: "Последний вход",
     copySsh: "Копировать ssh",
     certificate: "Сертификат",

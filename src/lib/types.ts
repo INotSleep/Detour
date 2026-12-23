@@ -68,7 +68,6 @@ export type Conflict =
 
 export type Auth = { type: "key"; keyId: string } | { type: "password" } | { type: "agent" };
 
-export type Os = "ubuntu" | "debian" | "fedora" | "alpine" | "freebsd" | "macos" | "windows";
 
 export interface Host {
   id: string;
@@ -102,8 +101,8 @@ export interface Host {
   order?: number | null;
   /** The server may use your keys while you're connected (`ssh -A`). */
   forwardAgent?: boolean;
-  /** mock: demo hosts only */
-  os?: Os;
+  /** The system it was seen to run (detour_core::os), on this device. */
+  os?: string;
   /** mock: demo hosts only; real reachability is known only when connecting */
   online?: boolean;
 }

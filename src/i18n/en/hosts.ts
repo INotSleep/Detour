@@ -51,6 +51,7 @@ const en = {
     conflictEdited: "Changed by several members",
     resolve: "Resolve",
     discard: "Discard",
+    system: "System",
     lastConnected: "Last connected",
     copySsh: "Copy ssh",
     certificate: "Certificate",

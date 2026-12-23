@@ -314,7 +314,7 @@ impl Store {
     pub fn view(&self) -> Result<VaultView> {
         let v = &self.unlocked()?.vault;
         Ok(VaultView {
-            hosts: v.hosts.iter().map(HostView::from).collect(),
+            hosts: v.hosts.iter().map(|h| HostView { os: seen_os(v, PERSONAL, &h.id, &endpoint(h)), ..h.into() }).collect(),
             keys: v.keys.iter().map(KeyView::from).collect(),
             snippets: v.snippets.clone(),
             tunnels: v.tunnels.clone(),
@@ -631,6 +631,7 @@ impl Store {
             h.last_connected = v.team_last_connected.get(&key).copied();
             h.own = v.team_own.get(&key).map(OwnLoginView::from);
             h.forward_agent = v.team_forward_agent.contains(&key);
+            h.os = seen_os(v, id, &h.id, &format!("{}:{}", crate::model::normalize_address(&h.address), h.port));
         }
         view.layout = v.layouts.get(id).cloned();
         if let Some(r) = v.teams.iter().find(|t| t.id == id)
@@ -1245,6 +1246,17 @@ impl Store {
         } else {
             v.team_last_connected.insert(format!("{vault}/{host_id}"), now_ms());
         }
+        self.save()
+    }
+
+    /// Whether the system of a host was looked at already, when its SSH server gave this version.
+    pub fn os_looked_at(&self, vault: &str, host_id: &str, probe: &crate::os::Probe) -> bool {
+        self.vault().is_ok_and(|v| v.host_os.get(&format!("{vault}/{host_id}")).is_some_and(|o| o.server == probe.server && same_endpoint(&o.endpoint, &probe.endpoint)))
+    }
+
+    /// Notes the system a host was seen to run.
+    pub fn note_host_os(&mut self, vault: &str, host_id: &str, seen: crate::os::HostOs) -> Result<()> {
+        self.vault_mut()?.host_os.insert(format!("{vault}/{host_id}"), seen);
         self.save()
     }
 
@@ -1989,6 +2001,12 @@ pub fn endpoint(host: &Host) -> String {
     format!("{}:{}", crate::model::normalize_address(&host.address), host.port)
 }
 
+/// The system a host was seen to run, while it points where it did then.
+fn seen_os(v: &VaultData, vault: &str, host_id: &str, endpoint: &str) -> Option<String> {
+    let seen = v.host_os.get(&format!("{vault}/{host_id}")).filter(|o| same_endpoint(&o.endpoint, endpoint))?;
+    seen.os.clone()
+}
+
 /// The key pinned for an endpoint.
 fn known_at<'a>(v: &'a VaultData, endpoint: &str) -> Option<&'a KnownHost> {
     v.known_hosts.iter().find(|k| same_endpoint(&k.endpoint, endpoint))
@@ -2109,7 +2127,7 @@ mod tests {
     }
 
     fn host(id: &str, auth: Auth) -> HostView {
-        HostView { id: id.into(), group: "g".into(), label: id.into(), address: "127.0.0.1".into(), port: 22, user: "u".into(), auth, tags: vec![], last_connected: None, has_password: false, new_password: None, own: None, proxy: None, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, order: None }
+        HostView { id: id.into(), group: "g".into(), label: id.into(), address: "127.0.0.1".into(), port: 22, user: "u".into(), auth, tags: vec![], last_connected: None, has_password: false, new_password: None, own: None, proxy: None, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, order: None, os: None }
     }
 
     fn update(hosts: Vec<HostView>, keys: Vec<KeyView>) -> VaultUpdate {
@@ -2282,6 +2300,34 @@ mod tests {
         // The person replaces it: then it is a server never seen.
         s.forget_host_key("h1").unwrap();
         assert!(s.connect_request("h1", None, None).unwrap().known.is_none());
+    }
+
+    #[test]
+    fn a_hosts_system_is_kept_while_the_host_points_to_the_same_server() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        let mut h = host("h1", Auth::Agent);
+        s.put(update(vec![h.clone()], vec![])).unwrap();
+        let probe = |server: &str| crate::os::Probe { handle: Default::default(), server: server.into(), endpoint: "127.0.0.1:22".into() };
+        assert!(!s.os_looked_at(PERSONAL, "h1", &probe("v1")));
+        s.note_host_os(PERSONAL, "h1", crate::os::HostOs { os: Some("debian".into()), server: "v1".into(), endpoint: "127.0.0.1:22".into() }).unwrap();
+        assert!(s.os_looked_at(PERSONAL, "h1", &probe("v1")));
+        // Another system may be there now.
+        assert!(!s.os_looked_at(PERSONAL, "h1", &probe("v2")));
+        let os = |s: &Store| s.view().unwrap().hosts[0].os.clone();
+        assert_eq!(os(&s).as_deref(), Some("debian"));
+
+        // An edit keeps it; a window can't set it.
+        h.label = "renamed".into();
+        h.os = Some("windows".into());
+        s.put(update(vec![h.clone()], vec![])).unwrap();
+        let mut s = Store::open(&dir);
+        s.unlock("m").unwrap();
+        assert_eq!(os(&s).as_deref(), Some("debian"));
+        h.address = "203.0.113.9".into();
+        s.put(update(vec![h], vec![])).unwrap();
+        assert_eq!(os(&s), None);
     }
 
     #[test]

@@ -52,6 +52,7 @@ const pt: typeof en = {
     conflictEdited: "Alterado por vários membros",
     resolve: "Resolver",
     discard: "Descartar",
+    system: "Sistema",
     lastConnected: "Última conexão",
     copySsh: "Copiar ssh",
     certificate: "Certificado",

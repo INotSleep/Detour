@@ -19,6 +19,7 @@ pub mod logfile;
 pub mod mcp_clients;
 pub mod merge;
 pub mod model;
+pub mod os;
 pub mod personal;
 pub mod proxy;
 pub mod sftp;

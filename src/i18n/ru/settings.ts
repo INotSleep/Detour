@@ -119,6 +119,8 @@ const ru: typeof en = {
   version: "Версия",
   support: "Поддержать проект",
   license: "Лицензия",
+  osLogos: "Логотипы систем",
+  osLogosAuthors: "Авторы",
   log: "Журнал",
   openLog: "Открыть",
   updates: "Обновления",

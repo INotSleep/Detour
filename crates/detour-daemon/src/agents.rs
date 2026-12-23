@@ -750,7 +750,7 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
             // What only this device keeps doesn't go back into the team.
             for h in hosts.as_array_mut().into_iter().flatten() {
                 if let Some(o) = h.as_object_mut() {
-                    for k in ["lastConnected", "own", "forwardAgent", "access"] {
+                    for k in ["lastConnected", "own", "forwardAgent", "access", "os"] {
                         o.remove(k);
                     }
                 }

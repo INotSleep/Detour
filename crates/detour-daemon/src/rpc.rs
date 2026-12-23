@@ -126,6 +126,18 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
     result
 }
 
+/// Finds out in the background which system a host runs, for the mark the windows show it with.
+fn look_at_os(core: &Arc<Core>, vault_id: String, host_id: String, probe: detour_core::os::Probe) {
+    let core = core.clone();
+    tokio::spawn(async move {
+        let Some(seen) = probe.look().await else { return };
+        // Locked meanwhile: the next login looks again.
+        if core.store.lock().is_ok_and(|mut s| s.note_host_os(&vault_id, &host_id, seen).is_ok()) {
+            core.emit("data.changed", json!({ "by": 0, "method": "host_os" }));
+        }
+    });
+}
+
 /// After an edit of a vault kept in Git, sends it to the repository in the background.
 fn pushed<T>(core: &Arc<Core>, vault_id: &str, result: detour_core::Result<T>) -> detour_core::Result<T> {
     if result.is_ok() {
@@ -762,6 +774,9 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             let connected = ssh::connect(request, o.cols, o.rows).await.map_err(err)?;
             let pinned_fingerprint = connected.pinned_fingerprint.clone();
             s!().record_connection_in(&o.vault_id, &o.host_id, connected.new_keys).map_err(err)?;
+            if !s!().os_looked_at(&o.vault_id, &o.host_id, &connected.os) {
+                look_at_os(core, o.vault_id.clone(), o.host_id.clone(), connected.os);
+            }
 
             let id = format!("s{:x}{:x}", now_ms(), ctx.id);
             let transient = a.close_with_client.unwrap_or(false);

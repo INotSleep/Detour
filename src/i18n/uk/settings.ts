@@ -119,6 +119,8 @@ const uk: typeof en = {
   version: "Версія",
   support: "Підтримати проєкт",
   license: "Ліцензія",
+  osLogos: "Логотипи систем",
+  osLogosAuthors: "Автори",
   log: "Журнал",
   openLog: "Відкрити",
   updates: "Оновлення",

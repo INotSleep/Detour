@@ -52,6 +52,7 @@ const uk: typeof en = {
     conflictEdited: "Змінено кількома учасниками",
     resolve: "Розв'язати",
     discard: "Відкинути",
+    system: "Система",
     lastConnected: "Останній вхід",
     copySsh: "Копіювати ssh",
     certificate: "Сертифікат",

@@ -248,7 +248,7 @@ fn via(kind: ProxyKind, password: Option<String>) -> Route {
 }
 
 fn view(id: &str, port: u16, proxy: Option<Proxy>) -> HostView {
-    HostView { id: id.into(), group: String::new(), label: id.into(), address: "127.0.0.1".into(), port, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, has_password: false, new_password: Some("pw".into()), own: None, proxy, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, order: None }
+    HostView { id: id.into(), group: String::new(), label: id.into(), address: "127.0.0.1".into(), port, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, has_password: false, new_password: Some("pw".into()), own: None, proxy, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, order: None, os: None }
 }
 
 #[tokio::test]

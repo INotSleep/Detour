@@ -420,6 +420,9 @@ pub struct HostView {
     pub forward_agent: bool,
     #[serde(default)]
     pub order: Option<f64>,
+    /// The system it was seen to run, on this device (see `os`).
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
 }
 
 /// A member's own login for a team host, kept in their personal vault.
@@ -500,6 +503,7 @@ impl From<&Host> for HostView {
             proxy_id: h.proxy_id.clone(),
             forward_agent: h.forward_agent,
             order: h.order,
+            os: None,
         }
     }
 }
@@ -736,6 +740,9 @@ pub struct VaultData {
     /// server key for them is the person's to accept, whatever the agent's token allows.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub agent_endpoints: std::collections::BTreeSet<String>,
+    /// The system each host was seen to run (`<vault>/<host id>`), on this device.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub host_os: std::collections::BTreeMap<String, crate::os::HostOs>,
     /// A team's snippets an agent changed that this person said to run on this device without
     /// the right to change them (`<team id>/<snippet id>/<mark's time>`); others lose the mark itself.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]

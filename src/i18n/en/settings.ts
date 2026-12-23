@@ -118,6 +118,8 @@ const en = {
   version: "Version",
   support: "Support the project",
   license: "License",
+  osLogos: "System logos",
+  osLogosAuthors: "Authors",
   log: "Log",
   openLog: "Open",
   updates: "Updates",

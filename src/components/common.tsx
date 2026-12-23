@@ -1,5 +1,6 @@
 import { Cloud, FolderSync, GitBranch, HardDrive, Server } from "lucide-react";
 import { tr } from "../i18n";
+import { osMark } from "../lib/os";
 import type { Host, Member, SyncBackend, Vault } from "../lib/types";
 
 const palette = ["#7a8cff", "#4cc38a", "#e5a54b", "#c08bff", "#ef6461", "#3fb7c9", "#e58bb8"];
@@ -9,9 +10,10 @@ function hashColor(s: string) {
 }
 
 export function HostIcon({ host, size = 30 }: { host: Host; size?: number }) {
+  const os = osMark(host.os);
   return (
-    <span className="host-icon" style={{ width: size, height: size }}>
-      <Server size={size * 0.5} />
+    <span className={`host-icon ${os?.logo ? "logo" : ""}`} title={os?.name} style={{ width: size, height: size }}>
+      {os?.logo ? <img src={os.logo} alt={os.name} draggable={false} /> : os ? <span className="host-os" style={{ fontSize: size * (os.short.length > 3 ? 0.3 : 0.36) }}>{os.short}</span> : <Server size={size * 0.5} />}
       {host.online !== undefined && <span className={`host-status ${host.online ? "on" : "off"}`} />}
     </span>
   );

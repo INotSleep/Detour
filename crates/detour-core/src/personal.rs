@@ -293,6 +293,7 @@ fn pins_follow_hosts(v: &mut VaultData, old_hosts: &BTreeMap<String, Host>) {
     for k in gone {
         v.host_pins.remove(&k);
         v.agent_endpoints.remove(&k);
+        v.host_os.remove(&k);
     }
 }
 

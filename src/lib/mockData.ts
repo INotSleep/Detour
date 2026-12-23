@@ -74,7 +74,7 @@ export const mockWorkspace = (): Workspace => {
     { id: "h14", vaultId: "acme", group: "Staging", label: "ci-runner", address: "10.0.9.3", port: 22, user: "runner", auth: { type: "key", keyId: "k2" }, access: "edit", tags: ["ci"], hasPassword: false, proxyId: "p1", os: "fedora", online: false },
 
     { id: "h20", vaultId: "homelab", group: "Rack", label: "proxmox", address: "10.10.0.2", port: 22, user: "root", auth: { type: "key", keyId: "k3" }, access: "edit", tags: ["hypervisor"], hasPassword: false, os: "debian", online: true, lastConnected: ago(3 * H) },
-    { id: "h21", vaultId: "homelab", group: "Rack", label: "pi-hole", address: "10.10.0.53", port: 22, user: "pi", auth: { type: "password" }, access: "view", tags: ["dns"], hasPassword: false, os: "debian", online: true },
+    { id: "h21", vaultId: "homelab", group: "Rack", label: "pi-hole", address: "10.10.0.53", port: 22, user: "pi", auth: { type: "password" }, access: "view", tags: ["dns"], hasPassword: false, os: "raspbian", online: true },
   ],
 
   members: [

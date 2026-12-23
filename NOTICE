@@ -32,6 +32,15 @@ Additional terms under section 7 of the GNU Affero General Public License
    than in the attribution required above.
 
 
+Logos of operating systems
+--------------------------
+
+The logos in src/assets/os are not part of Detour's own work: each has its
+author, its owner and its license, listed in src/assets/os/README.md. They
+only name the system a host runs; none of these projects makes or endorses
+Detour.
+
+
 Additional permission under section 7 of the GNU Affero General Public License
 -----------------------------------------------------------------------------
 

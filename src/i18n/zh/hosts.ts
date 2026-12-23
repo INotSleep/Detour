@@ -52,6 +52,7 @@ const zh: typeof en = {
     conflictEdited: "被多名成员修改",
     resolve: "解决",
     discard: "放弃",
+    system: "系统",
     lastConnected: "上次连接",
     copySsh: "复制 ssh",
     certificate: "证书",
