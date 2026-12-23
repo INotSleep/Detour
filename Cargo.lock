@@ -1538,6 +1538,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "static_vcruntime",
  "sys-locale",
  "tokio",
  "unicode-width",
