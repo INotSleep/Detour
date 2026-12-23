@@ -26,6 +26,9 @@ schemars = "1"
 vt100 = "0.18"
 base64 = "0.22"
 
+[target.'cfg(windows)'.build-dependencies]
+static_vcruntime = "3.0.0"
+
 [dev-dependencies]
 russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa", "flate2"] }
 rand = { version = "0.10.3", features = ["thread_rng"] }
