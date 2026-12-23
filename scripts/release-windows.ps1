@@ -2,7 +2,9 @@
 # certificate in SimplySign Desktop, and adds them to the tag's draft release that CI made
 # for the other systems, with their entries in latest.json. The command line (`detour`) is
 # signed first and goes into the installers and, zipped, into the release on its own.
-# Last, scripts/mcpb.py makes the MCP bundle from every system's command line.
+# With -Store the MSI is made again for the Microsoft Store (Detour_<version>_x64_store.msi),
+# with WebView2 inside: the Store takes only installers that download nothing. Last,
+# scripts/mcpb.py makes the MCP bundle from every system's command line.
 #
 # Needs: SimplySign Desktop signed in, the GitHub CLI signed in, the updater key at
 # ~/.tauri/detour-updater.key (or TAURI_SIGNING_PRIVATE_KEY), Python for the MCP bundle. Its password comes from
@@ -15,7 +17,9 @@ param(
   # Build and sign, but don't touch the release.
   [switch]$NoUpload,
   # Upload what an earlier run built.
-  [switch]$SkipBuild
+  [switch]$SkipBuild,
+  # Make the Microsoft Store's MSI too (about 300 MB).
+  [switch]$Store
 )
 
 $ErrorActionPreference = "Stop"
@@ -86,6 +90,30 @@ $bundle = Join-Path $root "target\release\bundle"
 $files = @{
   nsis = Join-Path $bundle "nsis\Detour_${version}_x64-setup.exe"
   msi = Join-Path $bundle "msi\Detour_${version}_x64_en-US.msi"
+  store = Join-Path $bundle "store\Detour_${version}_x64_store.msi"
+}
+
+# The same app packed again with WebView2's own installer inside. Tauri gives it the MSI's
+# name, so the MSI and its update signature stand aside meanwhile.
+if ($Store -and -not $SkipBuild) {
+  Step "Building the Store's MSI"
+  $storeDir = Split-Path $files.store
+  Remove-Item -Recurse -Force $storeDir -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force $storeDir | Out-Null
+  $aside = Join-Path $storeDir "aside"
+  New-Item -ItemType Directory $aside | Out-Null
+  Move-Item $files.msi, "$($files.msi).sig" $aside
+  try {
+    $storeConfig = Join-Path $env:TEMP "detour-store.json"
+    $storeSettings = @{ bundle = @{ createUpdaterArtifacts = $false; windows = $sign.bundle.windows + @{ webviewInstallMode = @{ type = "offlineInstaller"; silent = $true } } } }
+    [IO.File]::WriteAllText($storeConfig, ($storeSettings | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+    npm run tauri bundle -- --bundles msi --config src-tauri/tauri.bundle.conf.json --config $storeConfig
+    if ($LASTEXITCODE -ne 0) { throw "The Store's MSI failed." }
+    Move-Item $files.msi $files.store
+  } finally {
+    Move-Item (Join-Path $aside "*") (Split-Path $files.msi) -Force
+    Remove-Item $aside
+  }
 }
 
 Step "Checking signatures"
@@ -97,6 +125,29 @@ foreach ($file in @($files.nsis, $files.msi)) {
   if ($LASTEXITCODE -ne 0) { throw "Not signed: $file" }
   if (-not (Test-Path "$file.sig")) { throw "No update signature: $file.sig" }
   Write-Host "signed  $(Split-Path $file -Leaf)"
+}
+
+# Windows comes without the Visual C++ runtime: a program that needs it as a DLL doesn't start there.
+foreach ($exe in $sidecar, (Join-Path $root "target\release\detour-desktop.exe")) {
+  if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)) -match "(?i)vcruntime140(_1)?\.dll|msvcp140\.dll") { throw "$(Split-Path $exe -Leaf) needs the Visual C++ runtime ($($Matches[0]))." }
+}
+Write-Host "neither program needs the Visual C++ runtime"
+
+if ($Store) {
+  & $signtool.FullName verify /pa /q $files.store
+  if ($LASTEXITCODE -ne 0) { throw "Not signed: $($files.store)" }
+  Write-Host "signed  $(Split-Path $files.store -Leaf)"
+
+  # The Store refuses an installer that downloads anything.
+  Step "Checking the Store's MSI is whole"
+  $db = (New-Object -ComObject WindowsInstaller.Installer).OpenDatabase($files.store, 0)
+  $view = $db.OpenView('SELECT `Action`, `Target` FROM `CustomAction`')
+  $view.Execute()
+  $actions = while ($r = $view.Fetch()) { "$($r.StringData(1)) $($r.StringData(2))" }
+  $view.Close()
+  if ($actions -match "https?:|Invoke-WebRequest") { throw "The Store's MSI downloads something: $($actions -match 'https?:|Invoke-WebRequest')" }
+  if ((Get-Item $files.store).Length -lt 100MB) { throw "The Store's MSI has no WebView2 inside." }
+  Write-Host "nothing downloaded, $([math]::Round((Get-Item $files.store).Length / 1MB)) MB"
 }
 
 if ($NoUpload) { exit 0 }
@@ -115,6 +166,7 @@ while ($true) {
 
 Step "Uploading"
 $assets = @($files.nsis, "$($files.nsis).sig", $files.msi, "$($files.msi).sig", $cliZip, "$cliZip.sha256")
+if ($Store) { $assets += $files.store }
 gh release upload $tag @assets -R $repo --clobber
 if ($LASTEXITCODE -ne 0) { throw "Upload failed." }
 
