@@ -2,9 +2,10 @@
 # certificate in SimplySign Desktop, and adds them to the tag's draft release that CI made
 # for the other systems, with their entries in latest.json. The command line (`detour`) is
 # signed first and goes into the installers and, zipped, into the release on its own.
-# With -Store the MSI is made again for the Microsoft Store (Detour_<version>_x64_store.msi),
-# with WebView2 inside: the Store takes only installers that download nothing. Last,
-# scripts/mcpb.py makes the MCP bundle from every system's command line.
+# With -Store the MSI is made again for the Microsoft Store (Detour_<version>_x64_store.msi)
+# and leaves WebView2 to Windows: the Store takes only installers that download nothing, and
+# with WebView2 inside it is about 300 MB. The Store's description has to begin with the need
+# for WebView2. Last, scripts/mcpb.py makes the MCP bundle from every system's command line.
 #
 # Needs: SimplySign Desktop signed in, the GitHub CLI signed in, the updater key at
 # ~/.tauri/detour-updater.key (or TAURI_SIGNING_PRIVATE_KEY), Python for the MCP bundle. Its password comes from
@@ -18,7 +19,7 @@ param(
   [switch]$NoUpload,
   # Upload what an earlier run built.
   [switch]$SkipBuild,
-  # Make the Microsoft Store's MSI too (about 300 MB).
+  # Make the Microsoft Store's MSI too.
   [switch]$Store
 )
 
@@ -93,7 +94,7 @@ $files = @{
   store = Join-Path $bundle "store\Detour_${version}_x64_store.msi"
 }
 
-# The same app packed again with WebView2's own installer inside. Tauri gives it the MSI's
+# The same app packed again without anything that installs WebView2. Tauri gives it the MSI's
 # name, so the MSI and its update signature stand aside meanwhile.
 if ($Store -and -not $SkipBuild) {
   Step "Building the Store's MSI"
@@ -105,7 +106,7 @@ if ($Store -and -not $SkipBuild) {
   Move-Item $files.msi, "$($files.msi).sig" $aside
   try {
     $storeConfig = Join-Path $env:TEMP "detour-store.json"
-    $storeSettings = @{ bundle = @{ createUpdaterArtifacts = $false; windows = $sign.bundle.windows + @{ webviewInstallMode = @{ type = "offlineInstaller"; silent = $true } } } }
+    $storeSettings = @{ bundle = @{ createUpdaterArtifacts = $false; windows = $sign.bundle.windows + @{ webviewInstallMode = @{ type = "skip" } } } }
     [IO.File]::WriteAllText($storeConfig, ($storeSettings | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
     npm run tauri bundle -- --bundles msi --config src-tauri/tauri.bundle.conf.json --config $storeConfig
     if ($LASTEXITCODE -ne 0) { throw "The Store's MSI failed." }
@@ -139,14 +140,14 @@ if ($Store) {
   Write-Host "signed  $(Split-Path $files.store -Leaf)"
 
   # The Store refuses an installer that downloads anything.
-  Step "Checking the Store's MSI is whole"
+  Step "Checking the Store's MSI downloads nothing"
   $db = (New-Object -ComObject WindowsInstaller.Installer).OpenDatabase($files.store, 0)
   $view = $db.OpenView('SELECT `Action`, `Target` FROM `CustomAction`')
   $view.Execute()
   $actions = while ($r = $view.Fetch()) { "$($r.StringData(1)) $($r.StringData(2))" }
   $view.Close()
-  if ($actions -match "https?:|Invoke-WebRequest") { throw "The Store's MSI downloads something: $($actions -match 'https?:|Invoke-WebRequest')" }
-  if ((Get-Item $files.store).Length -lt 100MB) { throw "The Store's MSI has no WebView2 inside." }
+  $bad = "https?:|Invoke-WebRequest|WebView2|Bootstrap"
+  if ($actions -match $bad) { throw "The Store's MSI installs or downloads something else: $($actions -match $bad)" }
   Write-Host "nothing downloaded, $([math]::Round((Get-Item $files.store).Length / 1MB)) MB"
 }
 
