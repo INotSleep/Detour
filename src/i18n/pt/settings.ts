@@ -128,6 +128,7 @@ const pt: typeof en = {
   downloading: "Baixando",
   downloadingShare: (percent: number) => `Baixando ${percent}%`,
   install: (version: string) => `Instalar ${version}`,
+  updateBySystem: (version: string) => `Versão ${version}: pelo gerenciador de pacotes`,
   check: "Verificar",
   checkAtStart: "Verificar ao iniciar",
   master: {

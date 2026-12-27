@@ -128,6 +128,7 @@ const ru: typeof en = {
   downloading: "Загрузка",
   downloadingShare: (percent: number) => `Загрузка ${percent}%`,
   install: (version: string) => `Установить ${version}`,
+  updateBySystem: (version: string) => `Версия ${version}: через менеджер пакетов`,
   check: "Проверить",
   checkAtStart: "Проверять при запуске",
   master: {

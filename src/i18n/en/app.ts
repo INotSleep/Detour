@@ -42,6 +42,7 @@ const en = {
   createTeam: "Create team",
   joinTeam: "Join team",
   updateAvailable: (version: string) => `Version ${version} is available`,
+  updateBySystem: (version: string) => `Version ${version} is available. Update Detour with your package manager`,
   update: "Update",
   tray: {
     open: "Open Detour",

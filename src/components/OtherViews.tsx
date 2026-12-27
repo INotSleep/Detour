@@ -400,7 +400,8 @@ export function SettingsView() {
                       {update.kind === "latest" && <span className="muted small">{t.latest}</span>}
                       {update.kind === "error" && <span className={`small ${isNoReleases(update.text) ? "muted" : "err-text"}`}>{update.text}</span>}
                       {update.kind === "installing" && <span className="muted small">{update.share === null ? t.downloading : t.downloadingShare(Math.round(update.share * 100))}</span>}
-                      {update.kind === "available" || update.kind === "installing" ? (
+                      {update.kind === "available" && update.info.bySystem && <span className="small">{t.updateBySystem(update.info.version)}</span>}
+                      {(update.kind === "available" && !update.info.bySystem) || update.kind === "installing" ? (
                         <Button size="sm" variant="primary" icon={Download} loading={update.kind === "installing"} onClick={() => void installUpdate()}>
                           {t.install(update.info.version)}
                         </Button>

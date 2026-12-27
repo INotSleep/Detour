@@ -586,7 +586,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "app_quit", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "app_quit", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart", "updated_by_system"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -1169,6 +1169,9 @@ export const api = {
   teamDeleted: (id: string): Promise<DeletedRecord[]> => invoke("team_deleted", { id }),
   teamRollbackPlan: (id: string, to: Rollback): Promise<{ items: RollbackItem[] }> => invoke("team_rollback_plan", { id, to }),
   teamRollback: (id: string, to: Rollback): Promise<{ view: TeamView; done: { applied: number; skipped: number; entry: string | null } }> => invoke("team_rollback", { id, to }),
+
+  /** The system's package manager updates this copy (an AUR package), so Detour can't install a new version itself. */
+  updatedBySystem: (): Promise<boolean> => invoke("updated_by_system"),
 
   /** Opens a web link from a terminal in the browser, once the person said so: http and https only. */
   async openWebLink(url: string): Promise<void> {

@@ -128,6 +128,7 @@ const uk: typeof en = {
   downloading: "Завантаження",
   downloadingShare: (percent: number) => `Завантаження ${percent}%`,
   install: (version: string) => `Установити ${version}`,
+  updateBySystem: (version: string) => `Версія ${version}: через менеджер пакетів`,
   check: "Перевірити",
   checkAtStart: "Перевіряти під час запуску",
   master: {

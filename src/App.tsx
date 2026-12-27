@@ -307,7 +307,7 @@ export default function App() {
 
   const installUpdate = useCallback(async () => {
     const st = updateStateRef.current;
-    if (st.kind !== "available") return;
+    if (st.kind !== "available" || st.info.bySystem) return;
     setUpdateState({ kind: "installing", info: st.info, share: null });
     try {
       // The app restarts into the new version when this finishes.
@@ -325,7 +325,13 @@ export default function App() {
     try {
       const info = await checkForUpdate();
       setUpdateState(info ? { kind: "available", info } : { kind: "latest" });
-      if (info && quiet) toaster.push({ text: tr().app.updateAvailable(info.version), duration: 15000, action: { label: tr().app.update, run: () => void installUpdate() } });
+      if (info && quiet) {
+        toaster.push(
+          info.bySystem
+            ? { text: tr().app.updateBySystem(info.version), duration: 15000 }
+            : { text: tr().app.updateAvailable(info.version), duration: 15000, action: { label: tr().app.update, run: () => void installUpdate() } },
+        );
+      }
     } catch (e) {
       // A check at start that fails says nothing; one asked for says why.
       setUpdateState(quiet ? { kind: "idle" } : { kind: "error", text: updateErrorText(e) });

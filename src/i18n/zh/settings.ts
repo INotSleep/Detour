@@ -128,6 +128,7 @@ const zh: typeof en = {
   downloading: "正在下载",
   downloadingShare: (percent: number) => `正在下载 ${percent}%`,
   install: (version: string) => `安装 ${version}`,
+  updateBySystem: (version: string) => `新版本 ${version}：请使用包管理器`,
   check: "检查",
   checkAtStart: "启动时检查",
   master: {

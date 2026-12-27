@@ -43,6 +43,7 @@ const uk: typeof en = {
   createTeam: "Створити команду",
   joinTeam: "Приєднатися до команди",
   updateAvailable: (version: string) => `Доступна версія ${version}`,
+  updateBySystem: (version: string) => `Доступна версія ${version}. Оновіть Detour через менеджер пакетів`,
   update: "Оновити",
   tray: {
     open: "Відкрити Detour",

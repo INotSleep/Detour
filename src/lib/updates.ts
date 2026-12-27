@@ -2,10 +2,13 @@
 import { tr } from "../i18n";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { api } from "./api";
 
 export interface UpdateInfo {
   version: string;
   notes?: string;
+  /** It comes with the system's packages: Detour only tells about it. */
+  bySystem: boolean;
 }
 
 /** The update found by the last check, to install. */
@@ -27,7 +30,7 @@ export function updateErrorText(e: unknown): string {
 /** The newest release if it is newer than this app; null if this is the newest. */
 export async function checkForUpdate(): Promise<UpdateInfo | null> {
   found = await check();
-  return found ? { version: found.version, notes: found.body } : null;
+  return found ? { version: found.version, notes: found.body, bySystem: await api.updatedBySystem() } : null;
 }
 
 /** Downloads and installs the update found, reporting how much came in (0..1), then restarts the app. */

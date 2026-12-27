@@ -2,6 +2,8 @@
 //! computer's files) is here; everything else is the Detour core, a process of
 //! its own (`detour-daemon`) that this shell starts when needed and forwards to.
 
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +26,52 @@ mod webview;
 /// programs and config files of the computer around it are out of reach.
 fn flatpak_id() -> Option<String> {
     std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty())
+}
+
+/// How this copy of Detour was packed, as far as replacing it goes.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Packed {
+    Deb,
+    Rpm,
+    AppImage,
+    Other,
+}
+
+/// Whether the system's package manager updates this copy, not Detour itself. The updater
+/// installs a .deb with dpkg, a .rpm with rpm and writes over the AppImage file, so a package
+/// made by others from one of them (Arch's AUR) and a build of someone's own are out of its reach.
+#[cfg(target_os = "linux")]
+fn system_updates_it(packed: Packed, exe: &Path, appimage: bool, dpkg_files: &Path, rpm_owns: impl Fn(&Path) -> bool) -> bool {
+    match packed {
+        Packed::Deb => !std::fs::read_to_string(dpkg_files).is_ok_and(|files| files.lines().any(|f| Path::new(f) == exe)),
+        Packed::Rpm => !rpm_owns(exe),
+        Packed::AppImage => !appimage,
+        Packed::Other => true,
+    }
+}
+
+/// Whether a new version comes with the system's packages, so the window only tells about it.
+#[tauri::command]
+async fn updated_by_system() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::utils::config::BundleType;
+        let packed = match tauri::utils::platform::bundle_type() {
+            Some(BundleType::Deb) => Packed::Deb,
+            Some(BundleType::Rpm) => Packed::Rpm,
+            Some(BundleType::AppImage) => Packed::AppImage,
+            _ => Packed::Other,
+        };
+        let Ok(exe) = std::env::current_exe() else { return true };
+        let appimage = std::env::var_os("APPIMAGE").is_some_and(|p| !p.is_empty());
+        let rpm_owns = |exe: &Path| std::process::Command::new("rpm").arg("-qf").arg(exe).output().is_ok_and(|o| o.status.success());
+        tauri::async_runtime::spawn_blocking(move || system_updates_it(packed, &exe, appimage, Path::new("/var/lib/dpkg/info/detour.list"), rpm_owns))
+            .await
+            .unwrap_or(true)
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 /// The connection to the core, made on first use and again after the core went away.
@@ -846,6 +894,7 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             cli_install,
             webview::window_failure,
             core_restart,
+            updated_by_system,
         ])
 }
 
@@ -931,6 +980,28 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_package_the_system_knows_is_replaced_by_detour() {
+        use super::{Packed, system_updates_it};
+        use std::path::Path;
+        let files = std::env::temp_dir().join(format!("detour-files-{}.list", std::process::id()));
+        let exe = Path::new("/usr/bin/detour-desktop");
+        let no_rpm = |_: &Path| false;
+        // Arch: made from our .deb, and there is no dpkg.
+        assert!(system_updates_it(Packed::Deb, exe, false, &files, no_rpm));
+        std::fs::write(&files, "/.\n/usr\n/usr/bin\n/usr/bin/detour\n/usr/bin/detour-desktop\n").unwrap();
+        assert!(!system_updates_it(Packed::Deb, exe, false, &files, no_rpm));
+        assert!(system_updates_it(Packed::Deb, Path::new("/opt/detour/detour-desktop"), false, &files, no_rpm));
+        assert!(system_updates_it(Packed::Rpm, exe, false, &files, no_rpm));
+        assert!(!system_updates_it(Packed::Rpm, exe, false, &files, |_| true));
+        // The AppImage's file, and one unpacked into a package.
+        assert!(!system_updates_it(Packed::AppImage, exe, true, &files, no_rpm));
+        assert!(system_updates_it(Packed::AppImage, exe, false, &files, no_rpm));
+        assert!(system_updates_it(Packed::Other, exe, false, &files, no_rpm));
+        std::fs::remove_file(&files).unwrap();
+    }
+
     /// The UI sends a command to the window only if it is in api.ts's WINDOW_COMMANDS, and every
     /// other one to the core, which doesn't know the window's commands.
     #[test]

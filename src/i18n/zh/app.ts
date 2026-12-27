@@ -43,6 +43,7 @@ const zh: typeof en = {
   createTeam: "创建团队",
   joinTeam: "加入团队",
   updateAvailable: (version: string) => `新版本 ${version} 可用`,
+  updateBySystem: (version: string) => `新版本 ${version} 可用，请通过包管理器更新 Detour`,
   update: "更新",
   tray: {
     open: "打开 Detour",

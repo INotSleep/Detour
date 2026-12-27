@@ -127,6 +127,7 @@ const en = {
   downloading: "Downloading",
   downloadingShare: (percent: number) => `Downloading ${percent}%`,
   install: (version: string) => `Install ${version}`,
+  updateBySystem: (version: string) => `Version ${version}: use your package manager`,
   check: "Check",
   checkAtStart: "Check at startup",
   master: {

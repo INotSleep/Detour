@@ -43,6 +43,7 @@ const pt: typeof en = {
   createTeam: "Criar equipe",
   joinTeam: "Entrar na equipe",
   updateAvailable: (version: string) => `A versão ${version} está disponível`,
+  updateBySystem: (version: string) => `A versão ${version} está disponível. Atualize o Detour pelo gerenciador de pacotes`,
   update: "Atualizar",
   tray: {
     open: "Abrir o Detour",

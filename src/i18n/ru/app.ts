@@ -43,6 +43,7 @@ const ru: typeof en = {
   createTeam: "Создать команду",
   joinTeam: "Подключить команду",
   updateAvailable: (version: string) => `Доступна версия ${version}`,
+  updateBySystem: (version: string) => `Доступна версия ${version}. Обновите Detour через менеджер пакетов`,
   update: "Обновить",
   tray: {
     open: "Открыть Detour",
