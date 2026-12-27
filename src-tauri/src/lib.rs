@@ -16,6 +16,8 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
+#[cfg(target_os = "linux")]
+mod a11y;
 mod webview;
 
 /// Installed from Flathub: the app runs in its sandbox, Flathub updates it, and the
@@ -851,6 +853,8 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
 pub fn run() {
     detour_core::logfile::init(&data_dir(), "app");
     detour_core::logfile::catch_crashes(&data_dir(), false);
+    #[cfg(target_os = "linux")]
+    a11y::prepare();
     let mut app = tauri::Builder::default();
     let tray_only = std::env::args_os().any(|a| a == "--tray");
     // Started again, Detour comes forward instead of opening a second window. A vault folder

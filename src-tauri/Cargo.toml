@@ -42,5 +42,9 @@ libc = "0.2"
 webview2-com = "0.39.1"
 windows-core = "0.62.2"
 
+# Whether the accessibility bus can be used (see src/a11y.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tauri = { version = "2.12.5", features = ["test"] }
