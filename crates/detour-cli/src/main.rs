@@ -262,6 +262,8 @@ enum Snippets {
     Ls,
     Add {
         name: String,
+        #[arg(long)]
+        tags: Option<String>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },
@@ -574,7 +576,7 @@ async fn run(command: Command, dir: &std::path::Path, team: Option<String>, json
         Command::Keys(Keys::Cert(KeyCert::Add { key, file })) => cmds::key_cert(&ctx, &key, Some(&file)).await?,
         Command::Keys(Keys::Cert(KeyCert::Rm { key })) => cmds::key_cert(&ctx, &key, None).await?,
         Command::Snippets(Snippets::Ls) => cmds::snippets(&ctx).await?,
-        Command::Snippets(Snippets::Add { name, command }) => cmds::snippet_add(&ctx, &name, &command.join(" ")).await?,
+        Command::Snippets(Snippets::Add { name, tags, command }) => cmds::snippet_add(&ctx, &name, &command.join(" "), tags.as_deref()).await?,
         Command::Snippets(Snippets::Rm { name }) => cmds::snippet_rm(&ctx, &name).await?,
         Command::Snippets(Snippets::Run { name, host }) => return cmds::snippet_run(&ctx, &name, &host).await,
         Command::Sync { now, action: None } => setup::sync(&ctx, now).await?,

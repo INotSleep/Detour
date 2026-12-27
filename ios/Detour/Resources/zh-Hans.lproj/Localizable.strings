@@ -142,6 +142,9 @@
 /* Snippets */
 "Snippets" = "代码片段";
 "My snippets" = "我的代码片段";
+"Host tags" = "主机标签";
+"Every host" = "所有主机";
+"Show all snippets" = "显示所有代码片段";
 "No snippets" = "没有代码片段";
 "New snippet" = "新建代码片段";
 "Edit snippet" = "编辑代码片段";

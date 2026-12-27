@@ -798,7 +798,7 @@ fn apply(d: &Value, h: &mut Value, o: HostOpts) -> Res<()> {
         h["forwardAgent"] = json!(f);
     }
     if let Some(tags) = o.tags {
-        h["tags"] = json!(tags.split(',').map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>());
+        h["tags"] = tag_list(&tags);
     }
     Ok(())
 }
@@ -1540,10 +1540,15 @@ pub async fn snippets(ctx: &Ctx) -> Res<()> {
     Ok(())
 }
 
-pub async fn snippet_add(ctx: &Ctx, name: &str, command: &str) -> Res<()> {
+/// `prod, api` as the vault keeps tags.
+fn tag_list(typed: &str) -> Value {
+    json!(typed.split(',').map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>())
+}
+
+pub async fn snippet_add(ctx: &Ctx, name: &str, command: &str, tags: Option<&str>) -> Res<()> {
     let base = data(ctx).await?;
     let mut next = base.clone();
-    next["snippets"].as_array_mut().unwrap().push(json!({ "id": detour_core::new_id(), "name": name, "command": command }));
+    next["snippets"].as_array_mut().unwrap().push(json!({ "id": detour_core::new_id(), "name": name, "command": command, "tags": tags.map(tag_list) }));
     put(ctx, &base, &next).await?;
     eprintln!("{}: {name}", t().snippet_saved);
     Ok(())

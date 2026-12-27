@@ -48,7 +48,7 @@ import dev.detour.android.ui.colors
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
-/** The snippets on the keyboard: a tap runs one. */
+/** The snippets for the session's host on the keyboard, and on request the others: a tap runs one. */
 @Composable
 fun SnippetsPanel(session: TerminalSession) {
     var groups by remember { mutableStateOf<List<SnippetGroup>?>(null) }
@@ -72,7 +72,12 @@ fun SnippetsPanel(session: TerminalSession) {
             dismissButton = { androidx.compose.material3.TextButton(onClick = { asking = null }) { Text(t("Cancel")) } },
         )
     }
-    LaunchedEffect(Unit) { groups = runCatching { SnippetGroup.load() }.getOrDefault(emptyList()) }
+    var hostTags by remember { mutableStateOf<List<String>>(emptyList()) }
+    var all by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        hostTags = dev.detour.android.core.Tags.now(session.host)
+        groups = runCatching { SnippetGroup.load() }.getOrDefault(emptyList())
+    }
     val g = groups
     if (g == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { CircularProgressIndicator(Modifier.padding(top = 40.dp), color = colors.accent) }
@@ -82,8 +87,9 @@ fun SnippetsPanel(session: TerminalSession) {
         Text(t("No snippets"), color = colors.secondary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
         return
     }
+    val shown = if (all) g else g.mapNotNull { it.forHost(hostTags) }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (group in g) {
+        for (group in shown) {
             group.name?.let { name -> item { Text(name, color = colors.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp)) } }
             items(group.snippets) { s ->
                 PanelRow(s.name, s.command) {
@@ -92,6 +98,14 @@ fun SnippetsPanel(session: TerminalSession) {
                         if (agent != null) asking = Triple(s, group.id, agent) else session.run(s.command)
                     }
                 }
+            }
+        }
+        if (shown.sumOf { it.snippets.size } < g.sumOf { it.snippets.size }) {
+            item(key = "all") {
+                Text(
+                    t("Show all snippets"), color = colors.accent, fontSize = 15.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { all = true }.padding(vertical = 10.dp),
+                )
             }
         }
     }

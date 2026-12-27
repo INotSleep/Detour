@@ -3,6 +3,7 @@ import type { Auth, Host, Proxy, SshKey } from "../lib/types";
 import { Button, Checkbox, Field, PasswordInput, Segmented } from "./ui";
 import { isNoGroup } from "./common";
 import { useStore } from "../lib/store";
+import { parseTags } from "../lib/tags";
 import { ProxyDialog, proxySummary } from "./ProxiesView";
 import { tr, useT } from "../i18n";
 import { validAddress, validName, validUser } from "../lib/valid";
@@ -102,7 +103,7 @@ export function applyDraft(d: HostDraft): Pick<Host, "label" | "address" | "port
     user: d.user.trim() || "root",
     group: d.group.trim(),
     auth: d.authType === "key" ? { type: "key", keyId: d.keyId } : { type: d.authType },
-    tags: d.tags.split(",").map((t) => t.trim()).filter(Boolean),
+    tags: parseTags(d.tags),
     forwardAgent: d.forwardAgent,
   };
 }

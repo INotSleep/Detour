@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import dev.detour.android.core.CoreFailure
 import dev.detour.android.core.PersonalVault
 import dev.detour.android.core.Snippet
+import dev.detour.android.core.Tags
 import dev.detour.android.core.t
 import dev.detour.android.terminal.Clipboard
 import kotlinx.coroutines.launch
@@ -58,6 +59,9 @@ import kotlinx.coroutines.launch
 internal fun SnippetEditor(snippet: Snippet?, saved: suspend () -> Unit, close: () -> Unit) {
     var name by remember { mutableStateOf(snippet?.name ?: "") }
     var command by remember { mutableStateOf(snippet?.command ?: "") }
+    var tags by remember { mutableStateOf(snippet?.tags?.joinToString(", ") ?: "") }
+    /** The tags the vault's hosts have: only those can match. */
+    var known by remember { mutableStateOf<List<String>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -68,13 +72,14 @@ internal fun SnippetEditor(snippet: Snippet?, saved: suspend () -> Unit, close: 
 
     LaunchedEffect(Unit) {
         if (snippet == null) runCatching { nameFocus.requestFocus() }
+        known = runCatching { Tags.known(PersonalVault.get()["hosts"]) }.getOrDefault(emptyList())
     }
 
     fun save() {
         if (!ready || busy) return
         busy = true
         error = null
-        val item = mapOf("id" to (snippet?.id ?: PersonalVault.newId()), "name" to name.trim(), "command" to command)
+        val item = mapOf("id" to (snippet?.id ?: PersonalVault.newId()), "name" to name.trim(), "command" to command, "tags" to Tags.parse(tags))
         scope.launch {
             try {
                 PersonalVault.save("snippets", item)
@@ -110,6 +115,7 @@ internal fun SnippetEditor(snippet: Snippet?, saved: suspend () -> Unit, close: 
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                 )
             }
+            section(t("Host tags")) { TagsCell(tags, { tags = it }, t("Every host"), known) }
             error?.let { e -> item { Text(e, color = colors.red, fontSize = 13.sp, modifier = Modifier.padding(32.dp, 8.dp)) } }
         }
     }

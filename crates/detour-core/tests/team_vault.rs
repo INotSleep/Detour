@@ -407,7 +407,7 @@ fn joining_rejects_a_swapped_creator() {
 #[test]
 fn snippets_roundtrip() {
     let (_t, mut a) = new_team();
-    let s = Snippet { id: "s1".into(), name: "Disk".into(), command: "df -h".into(), by_agent: None };
+    let s = Snippet { id: "s1".into(), name: "Disk".into(), command: "df -h".into(), by_agent: None, tags: vec![] };
     a.put(VaultUpdate { hosts: vec![], keys: vec![], snippets: vec![s], tunnels: vec![], proxies: None, groups: None }).unwrap();
     assert_eq!(a.view().data.snippets[0].command, "df -h");
 }

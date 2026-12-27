@@ -137,6 +137,45 @@ pub fn records_of(v: &VaultData, me: &Identity) -> BTreeMap<String, SyncRecord> 
     out
 }
 
+/// A vault saved by an older version (`saved`, as in its file) lacks the fields that version didn't
+/// know, but its last synced records have them, kept as they came. They are filled in from there:
+/// read as empty, they would go to the other devices as this person's clearing of them. A field the
+/// person cleared is in the file, as null.
+pub fn fill_unknown(saved: &mut Value) {
+    fn fill(record: &mut Value, synced: &Value) {
+        let (Some(record), Some(synced)) = (record.as_object_mut(), synced["fields"].as_object()) else { return };
+        for (k, v) in synced {
+            if !record.contains_key(k) {
+                record.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let Some(base) = saved.get("syncBase").filter(|b| b.as_object().is_some_and(|b| !b.is_empty())).cloned() else { return };
+    // Records with ids of their own.
+    for list in ["hosts", "keys", "snippets", "tunnels", "proxies", "groups"] {
+        for r in saved.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(b) = r["id"].as_str().and_then(|id| base.get(id)) {
+                fill(r, b);
+            }
+        }
+    }
+    // Those told by a name. Team links are left out: they leave out what is off, so a missing field
+    // says nothing there.
+    let Some(me) = saved.get("memberIdentity").and_then(|m| serde_json::from_value::<StoredIdentity>(m.clone()).ok()).and_then(|m| Identity::from_stored(&m).ok()) else { return };
+    for r in saved.get_mut("knownHosts").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(b) = r["endpoint"].as_str().and_then(|e| base.get(derived_id(&me, "known", e))) {
+            fill(r, b);
+        }
+    }
+    for (map, kind) in [("teamOwn", "own"), ("layouts", "layout"), ("groupPrefs", "group")] {
+        for (key, r) in saved.get_mut(map).and_then(Value::as_object_mut).into_iter().flatten() {
+            if let Some(b) = base.get(derived_id(&me, kind, key)) {
+                fill(r, b);
+            }
+        }
+    }
+}
+
 /// What this device changed since `base`, to write to the synced vault.
 pub fn changes(base: &BTreeMap<String, SyncRecord>, local: &BTreeMap<String, SyncRecord>) -> Vec<Change> {
     let mut out = Vec::new();

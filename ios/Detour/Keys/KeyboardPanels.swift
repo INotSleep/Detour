@@ -14,10 +14,12 @@ enum KeysPanel: String, CaseIterable, Identifiable {
     }
 }
 
-/// The snippets on the keyboard: a tap runs one.
+/// The snippets for the session's host on the keyboard, and on request the others: a tap runs one.
 struct SnippetsPanel: View {
     @ObservedObject var session: TerminalSession
     @State private var groups: [SnippetGroup]?
+    @State private var hostTags: [String] = []
+    @State private var all = false
     /// A snippet an agent changed, waiting for the person's yes before it runs.
     @State private var asking: AgentSnippetAsk?
 
@@ -28,7 +30,8 @@ struct SnippetsPanel: View {
                     if groups.isEmpty {
                         Text("No snippets").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
                     }
-                    ForEach(groups) { g in
+                    let shown = all ? groups : groups.compactMap { $0.forHost(hostTags) }
+                    ForEach(shown) { g in
                         if let name = g.name {
                             Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
                         }
@@ -44,13 +47,24 @@ struct SnippetsPanel: View {
                             }
                         }
                     }
+                    if shown.reduce(0, { $0 + $1.snippets.count }) < groups.reduce(0, { $0 + $1.snippets.count }) {
+                        Button {
+                            Haptics.tap()
+                            all = true
+                        } label: {
+                            Text("Show all snippets").font(.system(size: 15)).frame(maxWidth: .infinity).padding(.vertical, 10).contentShape(Rectangle())
+                        }
+                    }
                 } else {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 }
             }
             .padding(.vertical, 4)
         }
-        .task { groups = await SnippetGroup.load() }
+        .task {
+            hostTags = await Tags.now(session.host)
+            groups = await SnippetGroup.load()
+        }
         .agentSnippetAlert($asking) { a in session.run(a.snippet.command) }
     }
 }

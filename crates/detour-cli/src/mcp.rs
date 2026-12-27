@@ -301,7 +301,7 @@ fn snippet_label(x: &Value) -> String {
 
 /// A vault's snippets among agent_snippets, as the vault keeps them.
 fn snippets_in(all: &Value, vault: &str) -> Vec<Value> {
-    all.as_array().into_iter().flatten().filter(|x| x["vaultId"] == vault).map(|x| json!({ "id": x["id"], "name": x["name"], "command": x["command"] })).collect()
+    all.as_array().into_iter().flatten().filter(|x| x["vaultId"] == vault).map(|x| json!({ "id": x["id"], "name": x["name"], "command": x["command"], "tags": x["tags"] })).collect()
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -1363,7 +1363,7 @@ impl Detour {
     #[tool(annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false), description = "The snippets (saved commands) you were given, the person's and their teams' (team/name); request_access asks for others.")]
     async fn list_snippets(&self) -> Out {
         let (_, all) = self.snippets(|g| g.allows("snippets:run") || g.allows("snippets:edit")).await?;
-        let list: Vec<Value> = all.as_array().into_iter().flatten().map(|x| json!({ "name": snippet_label(x), "command": x["command"] })).collect();
+        let list: Vec<Value> = all.as_array().into_iter().flatten().map(|x| json!({ "name": snippet_label(x), "command": x["command"], "tags": x["tags"] })).collect();
         Ok(serde_json::to_string_pretty(&list).unwrap_or_default())
     }
 

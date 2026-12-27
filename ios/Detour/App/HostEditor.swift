@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Adds a host to a vault (the personal one or a team's), or changes one. Fields the phone doesn't show (proxy,
-/// tags, ssh-agent forwarding...) are kept as they are.
+/// Adds a host to a vault (the personal one or a team's), or changes one. Fields the phone doesn't show
+/// (ssh-agent forwarding...) are kept as they are.
 struct HostEditor: View {
     /// The host to change; nil adds one.
     let hostId: String?
@@ -16,6 +16,9 @@ struct HostEditor: View {
     @State private var port = "22"
     @State private var user = ""
     @State private var group = ""
+    @State private var tags = ""
+    /// The tags the vault's hosts and snippets have.
+    @State private var knownTags: [String] = []
     @State private var auth = "password"
     @State private var keyId = ""
     @State private var password = ""
@@ -99,6 +102,9 @@ struct HostEditor: View {
                     }
                 }
                 Section {
+                    TagsField(placeholder: "Tags", text: $tags, known: knownTags)
+                }
+                Section {
                     Picker("Proxy", selection: $route) {
                         ForEach(routes) { r in Text(verbatim: r.name).tag(r.id) }
                     }
@@ -136,6 +142,7 @@ struct HostEditor: View {
         // The vault's own keys: a team host logs in with the team's.
         if let data = try? JSONSerialization.data(withJSONObject: v["keys"] ?? []), let k = try? JSONDecoder().decode([SshKey].self, from: data) { keys = k }
         let hosts = v["hosts"] as? [PersonalVault.JSON] ?? []
+        knownTags = Tags.known(hosts + (v["snippets"] as? [PersonalVault.JSON] ?? []))
         groups = Array(Set(hosts.compactMap { $0["group"] as? String })).sorted()
         if let id = hostId, let h = hosts.first(where: { $0["id"] as? String == id }) {
             original = h
@@ -144,6 +151,7 @@ struct HostEditor: View {
             port = String(h["port"] as? Int ?? 22)
             user = h["user"] as? String ?? ""
             group = h["group"] as? String ?? ""
+            tags = (h["tags"] as? [String] ?? []).joined(separator: ", ")
             hasPassword = h["hasPassword"] as? Bool ?? false
             let a = h["auth"] as? PersonalVault.JSON ?? [:]
             auth = a["type"] as? String ?? "password"
@@ -187,12 +195,13 @@ struct HostEditor: View {
         busy = true
         error = nil
         let a = address.trimmingCharacters(in: .whitespaces)
-        var h = original ?? ["id": PersonalVault.newId(), "tags": [String]()]
+        var h = original ?? ["id": PersonalVault.newId()]
         h["address"] = a
         h["label"] = label.trimmingCharacters(in: .whitespaces).isEmpty ? a : label.trimmingCharacters(in: .whitespaces)
         h["port"] = port
         h["user"] = user.trimmingCharacters(in: .whitespaces)
         h["group"] = group.trimmingCharacters(in: .whitespaces)
+        h["tags"] = Tags.parse(tags)
         // Unchanged, the host keeps what older versions on other devices know how to reach it by.
         if route != routeBefore {
             if route.hasPrefix("p:") {

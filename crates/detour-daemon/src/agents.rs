@@ -766,7 +766,7 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
                 return Err(json!({ "kind": "agentScope", "scope": Scope::SnippetsRun }));
             }
             let s = core.store.lock().map_err(poisoned)?;
-            let list: Vec<Value> = token_snippets(&s, &t)?.into_iter().map(|(l, x)| json!({ "vaultId": l.vault_id, "team": l.team, "id": x.id, "name": x.name, "command": x.command })).collect();
+            let list: Vec<Value> = token_snippets(&s, &t)?.into_iter().map(|(l, x)| json!({ "vaultId": l.vault_id, "team": l.team, "id": x.id, "name": x.name, "command": x.command, "tags": x.tags })).collect();
             Ok(json!(list))
         }
 

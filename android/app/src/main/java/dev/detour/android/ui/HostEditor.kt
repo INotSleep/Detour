@@ -27,6 +27,7 @@ import dev.detour.android.core.Core
 import dev.detour.android.core.CoreFailure
 import dev.detour.android.core.HostCertificate
 import dev.detour.android.core.PersonalVault
+import dev.detour.android.core.Tags
 import dev.detour.android.core.VaultData
 import dev.detour.android.core.SshKey
 import dev.detour.android.core.bool
@@ -38,8 +39,8 @@ import dev.detour.android.core.t
 import kotlinx.coroutines.launch
 
 /**
- * Adds a host to a vault (the personal one or a team's), or changes one. Fields the phone doesn't show (proxy, tags,
- * agent forwarding...) are kept as they are.
+ * Adds a host to a vault (the personal one or a team's), or changes one. Fields the phone doesn't show
+ * (agent forwarding...) are kept as they are.
  */
 @Composable
 fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () -> Unit) {
@@ -49,6 +50,9 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
     var port by remember { mutableStateOf("22") }
     var user by remember { mutableStateOf("") }
     var group by remember { mutableStateOf("") }
+    var tags by remember { mutableStateOf("") }
+    /** The tags the vault's hosts and snippets have. */
+    var knownTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var auth by remember { mutableStateOf("password") }
     var keyId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -90,6 +94,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
             v["proxies"].list().map { it.obj() }.forEach { p -> add("p:${p.str("id")}" to (p.str("name") ?: "")) }
             all.filter { it.str("id") != hostId }.forEach { h -> add("j:${h.str("id")}" to t("Through %@", h.str("label") ?: h.str("address") ?: "")) }
         }
+        knownTags = Tags.known(v["hosts"].list() + v["snippets"].list())
         val h = hostId?.let { id -> v["hosts"].list().map { it.obj() }.firstOrNull { it.str("id") == id } }
         if (h != null) {
             original = h
@@ -98,6 +103,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
             port = (h.int("port") ?: 22).toString()
             user = h.str("user") ?: ""
             group = h.str("group") ?: ""
+            tags = Tags.of(h).joinToString(", ")
             hasPassword = h.bool("hasPassword") ?: false
             val a = h["auth"].obj()
             auth = a.str("type") ?: "password"
@@ -115,12 +121,13 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
         busy = true
         error = null
         val a = address.trim()
-        val h = (original ?: mapOf("id" to PersonalVault.newId(), "tags" to emptyList<String>())).toMutableMap()
+        val h = (original ?: mapOf("id" to PersonalVault.newId())).toMutableMap()
         h["address"] = a
         h["label"] = label.trim().ifEmpty { a }
         h["port"] = portNumber
         h["user"] = user.trim()
         h["group"] = group.trim()
+        h["tags"] = Tags.parse(tags)
         // Unchanged, the host keeps what older versions on other devices know how to reach it by.
         if (route != routeBefore) when {
             route.startsWith("p:") -> { h["proxyId"] = route.removePrefix("p:"); h.remove("proxy") }
@@ -206,6 +213,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
             section {
                 FieldCell(group, { group = it }, t("Group"), last = true, ime = androidx.compose.ui.text.input.ImeAction.Done, onDone = { save() })
             }
+            section(key = "tags") { TagsCell(tags, { tags = it }, t("Tags"), knownTags) }
             section(key = "route") {
                 PickCell(t("Proxy"), route, routes, last = true, openAtFirst = dev.detour.android.Shots.at("host-route")) { route = it }
             }

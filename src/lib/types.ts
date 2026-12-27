@@ -285,6 +285,8 @@ export interface Snippet {
   command: string;
   /** The AI agent that last made or changed it, until a person changes it or says to run it. */
   byAgent?: AgentMark | null;
+  /** The hosts it is for: those with one of these tags; none is for every host. */
+  tags?: string[] | null;
   /** Team only: your access. */
   access?: Level;
 }

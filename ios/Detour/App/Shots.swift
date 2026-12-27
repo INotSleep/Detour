@@ -91,7 +91,7 @@ enum Shots {
         let keys = ((try? await PersonalVault.get())?["keys"] as? [PersonalVault.JSON]) ?? []
         func key(_ name: String) -> String? { keys.first { $0["name"] as? String == name }?["id"] as? String }
         let bastion = host("bastion", "Production", "203.0.113.10", "ops")
-        let hosts = [
+        var hosts = [
             host("web-1", "Production", "10.0.1.11", "deploy", key: key("ci-deploy")),
             host("web-2", "Production", "10.0.1.12", "deploy", jump: bastion["id"] as? String),
             // Its key's certificate doesn't let in postgres: the editor says so.
@@ -101,12 +101,15 @@ enum Shots {
             host("ci-runner", "Staging", "10.0.9.3", "runner", key: key("deploy")),
             host(localLabel, "Lab", "127.0.0.1", env["DETOUR_SHOTS_USER"] ?? "deploy", key: key(localLabel)),
         ]
+        for (label, tags) in ["web-1": ["nginx", "prod"], "db-primary": ["postgres", "prod"]] {
+            if let i = hosts.firstIndex(where: { $0["label"] as? String == label }) { hosts[i]["tags"] = tags }
+        }
         func hostId(_ label: String) -> Any { hosts.first { $0["label"] as? String == label }?["id"] ?? "" }
         let snippets: [PersonalVault.JSON] = [
             ["id": PersonalVault.newId(), "name": "Disk usage", "command": "df -h"],
             ["id": PersonalVault.newId(), "name": "Top processes", "command": "ps aux | sort -rk 3 | head"],
-            ["id": PersonalVault.newId(), "name": "Follow nginx logs", "command": "journalctl -fu nginx"],
-            ["id": PersonalVault.newId(), "name": "Restart nginx", "command": "sudo systemctl restart nginx"],
+            ["id": PersonalVault.newId(), "name": "Follow nginx logs", "command": "journalctl -fu nginx", "tags": ["nginx"]],
+            ["id": PersonalVault.newId(), "name": "Restart nginx", "command": "sudo systemctl restart nginx", "tags": ["nginx"]],
         ]
         try? await PersonalVault.edit { v in
             v["hosts"] = hosts

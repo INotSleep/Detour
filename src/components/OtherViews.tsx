@@ -3,9 +3,10 @@ import { Bot, Code, Download, Ellipsis, Folder, FolderSync, Heart, History, Info
 import { languages, locale, useT } from "../i18n";
 import { api, errorText, isCoreError } from "../lib/api";
 import { uid, useStore } from "../lib/store";
+import { hasTag, isFor, parseTags } from "../lib/tags";
 import { atLeast, writable } from "../lib/teams";
 import { ShortcutsSetting } from "./Shortcuts";
-import type { AgentMark, Snippet } from "../lib/types";
+import type { AgentMark, Host, Snippet } from "../lib/types";
 import { Button, Empty, Field, IconButton, Menu, Modal, PageHeader, PasswordInput, Segmented, Switch } from "./ui";
 import { AgentsSettings, McpClients, marked } from "./Agents";
 import { SyncSettings } from "./SyncSettings";
@@ -66,6 +67,7 @@ export function SnippetsView() {
               <span className="item-title">{s.name}</span>
               <span className="item-sub mono">{s.command}</span>
             </div>
+            {!!s.tags?.length && <div className="item-tags">{s.tags.map((tag) => <span className="tag" key={tag}>{tag}</span>)}</div>}
             {s.byAgent && (
               <span className="agent-mark" title={t.byAgent(s.byAgent.agent)}>
                 <Bot size={13} />
@@ -73,13 +75,7 @@ export function SnippetsView() {
               </span>
             )}
             <div className="row-actions visible">
-              {hosts.length > 0 && (
-                <Menu
-                  header={t.runOn}
-                  trigger={(toggle, open) => <Button size="sm" icon={Play} className={open ? "pressed" : ""} onClick={toggle}>{t.run}</Button>}
-                  items={hosts.map((h) => ({ label: h.label, hint: h.online === false ? t.unavailable : undefined, onSelect: () => void run(s, h.id) }))}
-                />
-              )}
+              {hosts.length > 0 && <RunMenu snippet={s} hosts={hosts} run={(hostId) => void run(s, hostId)} />}
               {(canEdit || history) && (
                 <Menu
                   trigger={(toggle, open) => <IconButton icon={Ellipsis} label={t.more} className={open ? "pressed" : ""} onClick={toggle} />}
@@ -126,10 +122,46 @@ export function SnippetsView() {
   );
 }
 
+/** Where to run a snippet: the hosts it is for, and on request the vault's others. */
+function RunMenu({ snippet, hosts, run }: { snippet: Snippet; hosts: Host[]; run: (hostId: string) => void }) {
+  const t = useT().settings.snippets;
+  const [all, setAll] = useState(false);
+  const fitting = hosts.filter((h) => isFor(snippet, h));
+  // For no host here: all of them, rather than a menu with nothing to run it on.
+  const shown = all || fitting.length === 0 ? hosts : fitting;
+  return (
+    <Menu
+      header={t.runOn}
+      trigger={(toggle, open) => (
+        <Button
+          size="sm"
+          icon={Play}
+          className={open ? "pressed" : ""}
+          onClick={() => {
+            setAll(false);
+            toggle();
+          }}
+        >
+          {t.run}
+        </Button>
+      )}
+      items={[
+        ...shown.map((h) => ({ label: h.label, hint: h.online === false ? t.unavailable : undefined, onSelect: () => run(h.id) })),
+        ...(shown.length < hosts.length ? [{ label: t.allHosts, sepBefore: true, keepOpen: true, onSelect: () => setAll(true) }] : []),
+      ]}
+    />
+  );
+}
+
 function SnippetDialog({ snippet, onClose }: { snippet: Snippet | null; onClose: () => void }) {
-  const { vault, update, toast } = useStore();
+  const { ws, vault, update, toast } = useStore();
   const all = useT();
   const t = all.settings.snippets;
+  const [tags, setTags] = useState((snippet?.tags ?? []).join(", "));
+  const picked = parseTags(tags);
+  // The tags its hosts have: only those can match.
+  const known = parseTags(ws.hosts.filter((h) => h.vaultId === vault.id).flatMap((h) => h.tags).join(",")).sort((a, b) => a.localeCompare(b));
+  const pick = (tag: string) => setTags((hasTag(picked, tag) ? picked.filter((x) => !hasTag([x], tag)) : [...picked, tag]).join(", "));
   const [name, setName] = useState(snippet?.name ?? "");
   const [command, setCommand] = useState(snippet?.command ?? "");
   const valid = name.trim() && command.trim();
@@ -137,10 +169,10 @@ function SnippetDialog({ snippet, onClose }: { snippet: Snippet | null; onClose:
   const submit = () => {
     if (!valid) return;
     if (snippet) {
-      update((w) => ({ ...w, snippets: w.snippets.map((s) => (s.id === snippet.id ? { ...s, name: name.trim(), command: command.trim() } : s)) }));
+      update((w) => ({ ...w, snippets: w.snippets.map((s) => (s.id === snippet.id ? { ...s, name: name.trim(), command: command.trim(), tags: picked } : s)) }));
       toast({ text: t.saved, tone: "success" });
     } else {
-      update((w) => ({ ...w, snippets: [...w.snippets, { id: uid("s"), vaultId: vault.id, name: name.trim(), command: command.trim() }] }));
+      update((w) => ({ ...w, snippets: [...w.snippets, { id: uid("s"), vaultId: vault.id, name: name.trim(), command: command.trim(), tags: picked }] }));
       toast({ text: t.created(name.trim()), tone: "success" });
     }
     onClose();
@@ -172,6 +204,18 @@ function SnippetDialog({ snippet, onClose }: { snippet: Snippet | null; onClose:
           placeholder="sudo systemctl restart nginx"
           spellCheck={false}
         />
+      </Field>
+      <Field label={t.tags}>
+        <input className="input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder={t.anyHost} spellCheck={false} />
+        {known.length > 0 && (
+          <div className="tag-picks">
+            {known.map((tag) => (
+              <button type="button" key={tag} className={`chip tag-pick ${hasTag(picked, tag) ? "on" : ""}`} aria-pressed={hasTag(picked, tag)} onClick={() => pick(tag)}>
+                {tag}
+              </button>
+            ))}
+          </div>
+        )}
       </Field>
     </Modal>
   );

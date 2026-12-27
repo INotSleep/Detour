@@ -65,6 +65,8 @@ fun SnippetsScreen() {
     var error by remember { mutableStateOf<String?>(null) }
     /** A snippet just deleted, for Undo. */
     var deleted by remember { mutableStateOf<Snippet?>(null) }
+    /** The same as the vault had it, with what this screen doesn't show. */
+    var removed by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val refresh = rememberPullToRefreshState()
@@ -78,9 +80,10 @@ fun SnippetsScreen() {
 
     fun delete(s: Snippet) {
         deleted = s
+        removed = null
         scope.launch {
             try {
-                PersonalVault.remove("snippets", s.id)
+                removed = PersonalVault.remove("snippets", s.id)
                 error = null
             } catch (e: Exception) {
                 error = failure(e)
@@ -95,7 +98,7 @@ fun SnippetsScreen() {
         deleted = null
         scope.launch {
             try {
-                PersonalVault.save("snippets", mapOf("id" to d.id, "name" to d.name, "command" to d.command))
+                PersonalVault.save("snippets", removed?.takeIf { it["id"] == d.id } ?: mapOf("id" to d.id, "name" to d.name, "command" to d.command, "tags" to d.tags))
             } catch (e: Exception) {
                 error = failure(e)
             }
@@ -171,6 +174,7 @@ private fun SnippetRow(s: Snippet, last: Boolean, open: () -> Unit, edit: (() ->
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(s.name, color = colors.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s.command, color = colors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (s.tags.isNotEmpty()) Text(s.tags.joinToString(" · "), color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     s.byAgent?.let { Text(t("Changed by %@", it), color = colors.secondary, fontSize = 12.sp) }
                 }
             }

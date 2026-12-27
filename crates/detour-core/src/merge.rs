@@ -22,6 +22,10 @@ trait Record: Serialize + Clone {
     fn touched(&self) -> bool {
         false
     }
+    /// What an edit of this record left as it was in `base`, as it is now.
+    fn keeping(self, _base: &Self, _current: &Self) -> Self {
+        self
+    }
 }
 
 impl Record for HostView {
@@ -42,6 +46,10 @@ impl Record for KeyView {
 impl Record for Snippet {
     fn id(&self) -> &str {
         &self.id
+    }
+    /// A client from before tags (an agent's `detour mcp` still running) sends none, before and after.
+    fn keeping(self, base: &Self, current: &Self) -> Self {
+        if self.tags == base.tags { Self { tags: current.tags.clone(), ..self } } else { self }
     }
 }
 
@@ -81,7 +89,11 @@ fn records<T: Record>(base: &[T], next: Vec<T>, current: Vec<T>) -> Vec<T> {
                     out.push(c.clone());
                 }
             }
-            _ => out.push(n),
+            Some(b) => match current.iter().find(|c| c.id() == n.id()) {
+                Some(c) => out.push(n.keeping(b, c)),
+                None => out.push(n),
+            },
+            None => out.push(n),
         }
     }
     for c in current {
@@ -110,7 +122,7 @@ mod tests {
     use super::*;
 
     fn snip(id: &str, command: &str) -> Snippet {
-        Snippet { id: id.into(), name: id.into(), command: command.into(), by_agent: None }
+        Snippet { id: id.into(), name: id.into(), command: command.into(), by_agent: None, tags: vec![] }
     }
 
     fn of(snippets: Vec<Snippet>) -> VaultUpdate {
@@ -127,6 +139,18 @@ mod tests {
         let merged = merge(&base, next, current).snippets;
         let got: Vec<(&str, &str)> = merged.iter().map(|s| (s.id.as_str(), s.command.as_str())).collect();
         assert_eq!(got, [("a", "ls -la"), ("c", "htop"), ("d", "uptime")]);
+    }
+
+    #[test]
+    fn a_client_that_knows_no_tags_leaves_them() {
+        let tagged = |id: &str, command: &str, tags: &[&str]| Snippet { tags: tags.iter().map(|t| t.to_string()).collect(), ..snip(id, command) };
+        let current = || of(vec![tagged("a", "ls", &["db"])]);
+        // It sends the snippet without them, before its edit and after.
+        let merged = merge(&of(vec![snip("a", "ls")]), of(vec![snip("a", "ls -la")]), current()).snippets;
+        assert_eq!((merged[0].command.as_str(), merged[0].tags.clone()), ("ls -la", vec!["db".to_string()]));
+        // One that knows them can take them off.
+        let merged = merge(&current(), of(vec![snip("a", "ls")]), current()).snippets;
+        assert!(merged[0].tags.is_empty());
     }
 
     #[test]

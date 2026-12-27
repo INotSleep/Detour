@@ -142,6 +142,9 @@
 /* Snippets */
 "Snippets" = "Сніпети";
 "My snippets" = "Мої сніпети";
+"Host tags" = "Теги хостів";
+"Every host" = "Усі хости";
+"Show all snippets" = "Показати всі сніпети";
 "No snippets" = "Сніпетів немає";
 "New snippet" = "Новий сніпет";
 "Edit snippet" = "Змінити сніпет";

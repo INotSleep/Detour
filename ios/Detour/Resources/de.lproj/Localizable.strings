@@ -142,6 +142,9 @@
 /* Snippets */
 "Snippets" = "Snippets";
 "My snippets" = "Meine Snippets";
+"Host tags" = "Host-Tags";
+"Every host" = "Alle Hosts";
+"Show all snippets" = "Alle Snippets anzeigen";
 "No snippets" = "Keine Snippets";
 "New snippet" = "Neues Snippet";
 "Edit snippet" = "Snippet bearbeiten";

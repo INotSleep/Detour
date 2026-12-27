@@ -322,6 +322,8 @@ export interface MenuItem {
   hint?: string;
   /** A line above it, between groups of items. */
   sepBefore?: boolean;
+  /** Chosen, it changes the menu (shows more of it) instead of closing it. */
+  keepOpen?: boolean;
   onSelect: () => void;
 }
 
@@ -331,6 +333,7 @@ export function Menu({ trigger, items: itemsOrMake, align = "end", header }: { t
   const anchor = useRef<HTMLSpanElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const items = open ? (typeof itemsOrMake === "function" ? itemsOrMake() : itemsOrMake) : [];
 
   useLayoutEffect(() => {
     if (!open || !anchor.current || !menu.current) return;
@@ -341,7 +344,7 @@ export function Menu({ trigger, items: itemsOrMake, align = "end", header }: { t
     let left = align === "end" ? a.right - m.width : a.left;
     left = Math.max(8, Math.min(left, window.innerWidth - m.width - 8));
     setPos({ top, left });
-  }, [open, align]);
+  }, [open, align, items.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -362,8 +365,6 @@ export function Menu({ trigger, items: itemsOrMake, align = "end", header }: { t
     };
   }, [open]);
 
-  const items = open ? (typeof itemsOrMake === "function" ? itemsOrMake() : itemsOrMake) : [];
-
   return (
     <span ref={anchor} className="menu-anchor" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
       {trigger(() => { setPos(null); setOpen((o) => !o); }, open)}
@@ -378,7 +379,7 @@ export function Menu({ trigger, items: itemsOrMake, align = "end", header }: { t
                   role="menuitem"
                   className={it.danger ? "danger" : ""}
                   onClick={() => {
-                    setOpen(false);
+                    if (!it.keepOpen) setOpen(false);
                     it.onSelect();
                   }}
                 >

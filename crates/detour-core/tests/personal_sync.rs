@@ -112,7 +112,7 @@ async fn edits_and_deletes_travel_both_ways() {
 
     // A new snippet and a deleted key.
     edit(&desktop, |u| {
-        u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df -h".into(), by_agent: None });
+        u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df -h".into(), by_agent: None, tags: vec![] });
         u.keys.clear();
     });
     laptop.lock().unwrap().sync_personal().unwrap();
@@ -130,6 +130,16 @@ async fn edits_and_deletes_travel_both_ways() {
     let v = desktop.lock().unwrap().view().unwrap();
     assert_eq!(v.groups.iter().map(|g| (g.name.as_str(), g.order)).collect::<Vec<_>>(), [("Databases", 1.0)]);
     assert_eq!(v.hosts[0].order, Some(3.5));
+
+    // A group's jump host, and its going.
+    for jump in [Some("h1".to_string()), None] {
+        edit(&laptop, |u| u.groups.as_mut().unwrap()[0].jump_host_id = jump.clone());
+        laptop.lock().unwrap().sync_personal().unwrap();
+        desktop.lock().unwrap().sync_personal().unwrap();
+        for d in [&laptop, &desktop] {
+            assert_eq!(d.lock().unwrap().view().unwrap().groups[0].jump_host_id, jump);
+        }
+    }
 
     // So do this person's settings of a group, its password included.
     let prefs = GroupPrefsView { key: "personal/team:Databases".into(), proxy: None, jump: None, user: Some("dba".into()), auth: Some(Auth::Password), has_password: false, new_password: Some("pw-dba".into()) };
@@ -403,7 +413,7 @@ async fn many_deletions_from_another_device_wait_for_the_person() {
     // All hosts at once wait: nothing is deleted or sent until the person agrees.
     edit(&desktop, |u| u.hosts.clear());
     desktop.lock().unwrap().sync_personal().unwrap();
-    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df".into(), by_agent: None }));
+    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df".into(), by_agent: None, tags: vec![] }));
     let r = laptop.lock().unwrap().sync_personal();
     assert!(matches!(r, Err(Error::SyncDeletes { count: 3 })), "{r:?}");
     assert_eq!(labels(&laptop), ["db", "web2", "web3"]);
@@ -458,7 +468,7 @@ async fn an_agents_mark_on_a_snippet_and_its_going_reach_the_other_device() {
     sync::join_folder_sync(&desktop, folder, code.code, true).await.unwrap();
 
     // As the core writes an agent's edit: the snippet with its mark.
-    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "deploy".into(), command: "make deploy".into(), by_agent: Some(AgentMark { agent: "Codex".into(), at: 7 }) }));
+    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "deploy".into(), command: "make deploy".into(), by_agent: Some(AgentMark { agent: "Codex".into(), at: 7 }), tags: vec![] }));
     laptop.lock().unwrap().sync_personal().unwrap();
     desktop.lock().unwrap().sync_personal().unwrap();
     assert_eq!(desktop.lock().unwrap().snippet_mark("personal", "s1").unwrap().map(|m| m.agent), Some("Codex".into()));

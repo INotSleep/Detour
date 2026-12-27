@@ -57,7 +57,8 @@ pub struct Group {
     #[serde(default)]
     pub proxy_id: Option<String>,
     /// A host of the same vault its hosts that have no way of their own are reached through.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Written as null when there is none, so its going syncs too.
+    #[serde(default)]
     pub jump_host_id: Option<String>,
 }
 
@@ -94,8 +95,9 @@ pub struct ProxyRef {
 pub struct GroupPrefs {
     #[serde(default)]
     pub proxy: Option<ProxyRef>,
-    /// A host of the group's vault to go through, instead of a proxy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A host of the group's vault to go through, instead of a proxy. Written as null when there
+    /// is none, so its going syncs too.
+    #[serde(default)]
     pub jump: Option<String>,
     #[serde(default)]
     pub user: Option<String>,
@@ -634,6 +636,22 @@ pub struct Snippet {
     /// when there is none, so its going syncs too.
     #[serde(default)]
     pub by_agent: Option<AgentMark>,
+    /// The hosts it is for: those with one of these tags; none is for every host. Written as null
+    /// when there are none, as a record from before tags reads: only a person's change is sent.
+    #[serde(default, with = "null_when_empty")]
+    pub tags: Vec<String>,
+}
+
+mod null_when_empty {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(tags: &[String], s: S) -> Result<S::Ok, S::Error> {
+        Some(tags).filter(|t| !t.is_empty()).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+        Ok(Option::deserialize(d)?.unwrap_or_default())
+    }
 }
 
 /// Who changed a snippet, and when: a new change has a new time, so a person's edit that keeps

@@ -6,6 +6,13 @@ struct Snippet: Decodable, Identifiable, Hashable {
     let command: String
     /// The AI agent that last made or changed it, until a person changes it or says to run it.
     var byAgent: AgentMark?
+    /// The hosts it is for: those with one of these tags; none is for every host.
+    var tags: [String]?
+
+    func isFor(_ hostTags: [String]) -> Bool {
+        guard let tags, !tags.isEmpty else { return true }
+        return tags.contains { Tags.has(hostTags, $0) }
+    }
 
     struct AgentMark: Decodable, Hashable {
         let agent: String
@@ -65,6 +72,12 @@ struct SnippetGroup: Identifiable {
     let name: String?
     let snippets: [Snippet]
 
+    /// Those for a host with these tags; nil when there are none.
+    func forHost(_ tags: [String]) -> SnippetGroup? {
+        let some = snippets.filter { $0.isFor(tags) }
+        return some.isEmpty ? nil : SnippetGroup(id: id, name: name, snippets: some)
+    }
+
     static func load() async -> [SnippetGroup] {
         let mine = (try? await Core.shared.call("vault_get", as: SnippetsData.self).snippets) ?? []
         let teams = (try? await Core.shared.call("teams_list", as: [TeamSnippets].self)) ?? []
@@ -87,15 +100,19 @@ private struct TeamSnippets: Decodable {
     }
 }
 
-/// Snippets of the vault and its teams. With a session, a tap runs one in it; without one, a tap
-/// opens it (to change, for the personal vault's; to read and copy, for a team's). Deleting
-/// one can be undone for a few seconds.
+/// Snippets of the vault and its teams. With a session, those for its host (and on request the
+/// others), and a tap runs one in it; without one, a tap opens it (to change, for the personal
+/// vault's; to read and copy, for a team's). Deleting one can be undone for a few seconds.
 struct SnippetsView: View {
     /// Where a tap runs a snippet; nil only manages them.
     var session: TerminalSession?
     @Environment(\.dismiss) private var dismiss
     @State private var mine: [Snippet]?
     @State private var teams: [TeamList] = []
+    /// The tags of the session's host.
+    @State private var hostTags: [String] = []
+    /// In a session: those for other hosts too.
+    @State private var all = false
 
     private struct TeamList: Identifiable {
         let id: String
@@ -120,11 +137,19 @@ struct SnippetsView: View {
     /// A snippet just deleted, for Undo.
     @State private var deleted: Snippet?
     @State private var deletedAt = Date.distantPast
+    /// The same as the vault had it, with what this screen doesn't show.
+    @State private var removed: PersonalVault.JSON?
+
+    private func shown(_ list: [Snippet]) -> [Snippet] {
+        session == nil || all ? list : list.filter { $0.isFor(hostTags) }
+    }
+
+    private var hides: Bool { ([mine ?? []] + teams.map(\.snippets)).contains { shown($0).count < $0.count } }
 
     var body: some View {
         NavigationStack {
             List {
-                if let mine {
+                if let mine = mine.map(shown) {
                     Section {
                         ForEach(mine) { s in
                             row(s, vault: "personal", open: { editing = s })
@@ -140,18 +165,21 @@ struct SnippetsView: View {
                                 }
                         }
                     } header: {
-                        if !teams.isEmpty { Text("My snippets") }
+                        if !teams.isEmpty && !mine.isEmpty { Text("My snippets") }
                     }
                 }
-                ForEach(teams) { t in
+                ForEach(teams.filter { !shown($0.snippets).isEmpty }) { t in
                     Section(t.name) {
-                        ForEach(t.snippets) { s in
+                        ForEach(shown(t.snippets)) { s in
                             row(s, vault: t.id, open: { viewing = s }).contextMenu {
                                 Button { UIPasteboard.general.string = s.command; Haptics.success() } label: { Label("Copy", systemImage: "doc.on.doc") }
                                 Button { historyOf = TeamSnippet(team: t.id, snippet: s) } label: { Label("History", systemImage: "clock.arrow.circlepath") }
                             }
                         }
                     }
+                }
+                if hides {
+                    Button("Show all snippets") { withAnimation { all = true } }
                 }
                 if let error {
                     Text(error).foregroundStyle(.red).font(.footnote)
@@ -213,6 +241,9 @@ struct SnippetsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(s.name).font(.body.weight(.medium)).foregroundStyle(.primary)
                 Text(s.command).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                if let tags = s.tags, !tags.isEmpty {
+                    Text(verbatim: tags.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
                 if let by = s.byAgent {
                     Label(String(localized: "Changed by \(by.agent)"), systemImage: "cpu").font(.caption2).foregroundStyle(.secondary)
                 }
@@ -223,6 +254,7 @@ struct SnippetsView: View {
     }
 
     private func load() async {
+        if let host = session?.host { hostTags = await Tags.now(host) }
         mine = (try? await Core.shared.call("vault_get", as: SnippetsData.self).snippets) ?? []
         let list = (try? await Core.shared.call("teams_list", as: [TeamSnippets].self)) ?? []
         teams = list.compactMap { t in
@@ -249,13 +281,15 @@ struct SnippetsView: View {
     private func undo() async {
         guard let d = deleted else { return }
         withAnimation { deleted = nil }
-        let item: PersonalVault.JSON = ["id": d.id, "name": d.name, "command": d.command]
+        let was = removed.flatMap { $0["id"] as? String == d.id ? $0 : nil }
+        let item: PersonalVault.JSON = was ?? ["id": d.id, "name": d.name, "command": d.command, "tags": d.tags ?? []]
         try? await PersonalVault.edit { v in v["snippets"] = (v["snippets"] as? [PersonalVault.JSON] ?? []) + [item] }
         await load()
     }
 
     private func delete(_ s: Snippet) async {
         withAnimation { deleted = s }
+        removed = nil
         let at = Date()
         deletedAt = at
         Task {
@@ -263,9 +297,13 @@ struct SnippetsView: View {
             if deletedAt == at { withAnimation { deleted = nil } }
         }
         do {
+            var was: PersonalVault.JSON?
             try await PersonalVault.edit { v in
-                v["snippets"] = (v["snippets"] as? [PersonalVault.JSON] ?? []).filter { $0["id"] as? String != s.id }
+                let list = v["snippets"] as? [PersonalVault.JSON] ?? []
+                was = list.first { $0["id"] as? String == s.id }
+                v["snippets"] = list.filter { $0["id"] as? String != s.id }
             }
+            removed = was
             error = nil
         } catch let f as CoreFailure {
             error = f["message"] ?? f.kind
@@ -282,6 +320,9 @@ private struct SnippetEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var command = ""
+    @State private var tags = ""
+    /// The tags the vault's hosts have: only those can match.
+    @State private var known: [String] = []
     @State private var busy = false
     @State private var error: String?
 
@@ -300,6 +341,11 @@ private struct SnippetEditor: View {
                 } header: {
                     Text("Command")
                 }
+                Section {
+                    TagsField(placeholder: "Every host", text: $tags, known: known)
+                } header: {
+                    Text("Host tags")
+                }
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             }
             .navigationTitle(snippet == nil ? "New snippet" : "Edit snippet")
@@ -317,14 +363,16 @@ private struct SnippetEditor: View {
                 if let snippet, name.isEmpty, command.isEmpty {
                     name = snippet.name
                     command = snippet.command
+                    tags = (snippet.tags ?? []).joined(separator: ", ")
                 }
             }
+            .task { known = Tags.known((try? await PersonalVault.get())?["hosts"]) }
         }
     }
 
     private func save() async {
         busy = true
-        let item: PersonalVault.JSON = ["id": snippet?.id ?? PersonalVault.newId(), "name": name.trimmingCharacters(in: .whitespaces), "command": command]
+        let item: PersonalVault.JSON = ["id": snippet?.id ?? PersonalVault.newId(), "name": name.trimmingCharacters(in: .whitespaces), "command": command, "tags": Tags.parse(tags)]
         do {
             try await PersonalVault.edit { v in
                 var list = v["snippets"] as? [PersonalVault.JSON] ?? []

@@ -105,9 +105,9 @@ object Shots {
         val keys = PersonalVault.get()["keys"].list().map { it.obj() }.associate { (it.str("name") ?: "") to (it.str("id") ?: "") }
         val bastion = host("bastion", "Production", "203.0.113.10", "ops")
         val hosts = listOf(
-            host("web-1", "Production", "10.0.1.11", "deploy", keys["ci-deploy"]),
+            host("web-1", "Production", "10.0.1.11", "deploy", keys["ci-deploy"]) + ("tags" to listOf("nginx", "prod")),
             host("web-2", "Production", "10.0.1.12", "deploy", jump = bastion["id"] as String),
-            host("db-primary", "Production", "10.0.2.5", "postgres", keys["ci-deploy"]),
+            host("db-primary", "Production", "10.0.2.5", "postgres", keys["ci-deploy"]) + ("tags" to listOf("postgres", "prod")),
             bastion,
             host("staging", "Staging", "staging.acme.io", "deploy"),
             host("ci-runner", "Staging", "10.0.9.3", "runner", keys["deploy"]),
@@ -122,7 +122,7 @@ object Shots {
                 "Top processes" to "ps aux | sort -rk 3 | head",
                 "Follow nginx logs" to "journalctl -fu nginx",
                 "Restart nginx" to "sudo systemctl restart nginx",
-            ).map { (name, command) -> mapOf("id" to newId(), "name" to name, "command" to command) }
+            ).map { (name, command) -> mapOf("id" to newId(), "name" to name, "command" to command, "tags" to if ("nginx" in command) listOf("nginx") else null) }
             v["proxies"] = listOf(
                 mapOf("id" to newId(), "name" to "Office SOCKS", "kind" to mapOf("type" to "socks5", "address" to "10.20.0.1", "port" to 1080, "user" to "")),
                 mapOf("id" to newId(), "name" to "Corporate HTTP", "kind" to mapOf("type" to "http", "address" to "proxy.acme.lan", "port" to 3128, "user" to "")),

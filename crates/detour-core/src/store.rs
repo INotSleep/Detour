@@ -201,7 +201,9 @@ impl Store {
         let vault_path = self.dir.join(PERSONAL_FILE);
         let vault = if vault_path.exists() {
             let plain = age::decrypt(&identity, &std::fs::read(vault_path)?).map_err(|e| Error::Internal { message: format!("personal vault: {e}") })?;
-            serde_json::from_slice(&plain)?
+            let mut saved: serde_json::Value = serde_json::from_slice(&plain)?;
+            personal::fill_unknown(&mut saved);
+            serde_json::from_value(saved)?
         } else {
             VaultData::default()
         };
@@ -1400,7 +1402,7 @@ impl Store {
     /// Records changed here since the last sync.
     fn has_unsynced(&self) -> bool {
         let (Ok(s), Ok((me, _))) = (self.unlocked(), self.member()) else { return false };
-        personal::records_of(&s.vault, &me) != s.vault.sync_base
+        !personal::changes(&s.vault.sync_base, &personal::records_of(&s.vault, &me)).is_empty()
     }
 
     /// Writes what this device changed to the synced copy, then takes the synced
@@ -1428,11 +1430,13 @@ impl Store {
         // Acknowledgements are best effort.
         let _ = sv.maintain();
         let synced = personal::synced_records(sv);
-        let came_in = synced != local;
         // The key this device reaches its repositories with stays, even deleted elsewhere: without
         // it, this device can't sync again. It goes back to the others with the next sync.
         let needed: Vec<KeyEntry> = repo_keys(&s.vault).iter().filter_map(|id| s.vault.keys.iter().find(|k| &k.id == id).cloned()).collect();
         let gone = personal::adopt(&mut s.vault, &synced);
+        // Not `synced != local`: a synced record may have fields only a newer version knows, or lack
+        // those an older one didn't.
+        let came_in = personal::records_of(&s.vault, &me) != local;
         for k in needed {
             if !s.vault.keys.iter().any(|x| x.id == k.id) {
                 s.vault.keys.push(k);
@@ -3593,6 +3597,62 @@ mod repo_key_tests {
         let mut st = s.lock().unwrap();
         let r = st.vault_mut().unwrap().sync.as_mut().unwrap();
         r.remote = Some(GitRemote { url: "git@example.com:me/vault.git".into(), auth: Auth::Key { key_id: key_id.into() }, token: None, github: false });
+    }
+
+    /// Leaves out of a device's vault file what a Detour that doesn't know these fields would, and
+    /// opens it again, as after an update.
+    fn updated_from_one_without(s: &Mutex<Store>, unknown: &[(&str, &str)]) {
+        let mut st = s.lock().unwrap();
+        let path = st.dir.join(PERSONAL_FILE);
+        let me = &st.unlocked().unwrap().identity;
+        let mut saved: serde_json::Value = serde_json::from_slice(&age::decrypt(me, &std::fs::read(&path).unwrap()).unwrap()).unwrap();
+        for (list, field) in unknown {
+            for r in saved[*list].as_array_mut().unwrap() {
+                assert!(r.as_object_mut().unwrap().remove(*field).is_some(), "{list} have no {field}");
+            }
+        }
+        let sealed = age::encrypt(&me.to_public(), &serde_json::to_vec(&saved).unwrap()).unwrap();
+        write_atomic(&path, &sealed).unwrap();
+        st.lock();
+        st.unlock("m").unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_updated_device_keeps_what_its_older_version_did_not_know() {
+        let laptop = device("laptop");
+        let edit = |s: &Mutex<Store>, f: &dyn Fn(&mut VaultUpdate)| {
+            let mut st = s.lock().unwrap();
+            let mut u = st.view().unwrap().into();
+            f(&mut u);
+            st.put(u).unwrap();
+        };
+        let sync = |s: &Mutex<Store>| s.lock().unwrap().sync_personal().unwrap();
+        let tags = |s: &Mutex<Store>| s.lock().unwrap().view().unwrap().snippets.iter().map(|x| x.tags.join(",")).collect::<Vec<_>>();
+        edit(&laptop, &|u| {
+            u.snippets = vec![Snippet { id: "s1".into(), name: "size".into(), command: "df".into(), by_agent: None, tags: vec!["db".into()] }];
+            u.groups = Some(vec![Group { id: "g1".into(), name: "Web".into(), order: 1.0, proxy_id: Some("p".into()), jump_host_id: None }]);
+        });
+        let folder = std::env::temp_dir().join(format!("detour-test-sync-{}", crate::new_id())).join("vault");
+        laptop.lock().unwrap().sync_enable(&folder.display().to_string(), None).unwrap();
+        let code = crate::sync::add_device(&laptop).await.unwrap();
+        let desktop = device("desktop");
+        crate::sync::join_folder_sync(&desktop, folder.display().to_string(), code.code, true).await.unwrap();
+
+        updated_from_one_without(&desktop, &[("snippets", "tags"), ("groups", "proxyId")]);
+        assert_eq!(tags(&desktop), ["db"]);
+        assert!(!sync(&desktop));
+        assert!(!sync(&laptop), "the update sent something");
+        assert_eq!(tags(&laptop), ["db"]);
+        assert_eq!(laptop.lock().unwrap().view().unwrap().groups[0].proxy_id.as_deref(), Some("p"));
+
+        // What a person takes off is off, after the vault is opened again too, and on the other device.
+        edit(&desktop, &|u| u.snippets[0].tags.clear());
+        desktop.lock().unwrap().lock();
+        desktop.lock().unwrap().unlock("m").unwrap();
+        assert_eq!(tags(&desktop), [""]);
+        sync(&desktop);
+        assert!(sync(&laptop));
+        assert_eq!(tags(&laptop), [""]);
     }
 
     #[tokio::test]

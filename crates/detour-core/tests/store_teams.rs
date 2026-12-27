@@ -355,7 +355,7 @@ fn a_teams_group_shares_its_jump_host() {
 fn a_snippet_an_agent_changed_asks_each_member_once_and_a_person_who_may_edit_clears_it_for_all() {
     use detour_core::model::{AgentMark, Snippet};
     let (mut alice, mut bob, id) = team_with_bob(Level::View);
-    let marked = Snippet { id: "s1".into(), name: "deploy".into(), command: "make deploy".into(), by_agent: Some(AgentMark { agent: "Codex".into(), at: 5 }) };
+    let marked = Snippet { id: "s1".into(), name: "deploy".into(), command: "make deploy".into(), by_agent: Some(AgentMark { agent: "Codex".into(), at: 5 }), tags: vec![] };
     let data = alice.team_view(&id).unwrap().data;
     alice.team_put(&id, VaultUpdate { hosts: data.hosts, keys: vec![], snippets: vec![marked], tunnels: vec![], proxies: None, groups: None }).unwrap();
 

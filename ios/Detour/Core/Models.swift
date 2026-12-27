@@ -18,6 +18,7 @@ struct Host: Decodable, Identifiable, Hashable {
     /// Set by the app: the user from this person's settings of its group (theirs, then the
     /// shared one's), which connecting uses first.
     var groupUser: String?
+    var tags: [String]?
 
     /// May this person change it: move it, edit it, delete it.
     var editable: Bool { access == nil || access == "edit" }
@@ -27,7 +28,7 @@ struct Host: Decodable, Identifiable, Hashable {
         let active: Bool?
     }
 
-    enum CodingKeys: String, CodingKey { case id, group, label, address, port, user, own, order }
+    enum CodingKeys: String, CodingKey { case id, group, label, address, port, user, own, order, tags }
 
     /// The login used to connect: this person's group settings, then their own login on a team
     /// host while it is on, then the host's.
