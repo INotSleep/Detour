@@ -421,6 +421,14 @@ fn offer_expiry(path: &Path) -> Option<Millis> {
     path.file_stem()?.to_str()?.split_once('-')?.1.parse().ok()
 }
 
+/// Whether a path of a vault's storage (`pair/<locator>-<expiry>.used`) is an offer or a marker
+/// past its time. The mirrors leave those where they are: a device with an older Detour puts
+/// back what it has in its copy, and deleting it each time would never end.
+pub(crate) fn expired_offer(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("pair/").map(Path::new) else { return false };
+    matches!(name.extension().and_then(|e| e.to_str()), Some("age" | "used")) && offer_expiry(name).is_some_and(|t| t < now_ms())
+}
+
 /// Deletes offers past their time or used, and markers past their time. Anyone may: they
 /// are useless by then.
 pub fn remove_expired(vault: &Path) {

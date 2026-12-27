@@ -66,6 +66,38 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     written
 }
 
+/// Puts a file in place through `tmp` beside it, so a reader never sees half of it. The
+/// contents are on the disk before the file takes its name: otherwise a power cut can leave
+/// the name with nothing but zeros under it.
+pub(crate) fn replace_file(path: &Path, tmp: &Path, contents: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    {
+        let mut f = std::fs::File::create(tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(tmp, path)
+}
+
+/// Reads a JSON file that can be made again from elsewhere: a missing one is the default, and
+/// so is one that can't be read as JSON, which is set aside as `<name>.broken`.
+pub(crate) fn read_rebuildable<T: serde::de::DeserializeOwned + Default>(path: &Path) -> std::io::Result<T> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(e),
+    };
+    if let Ok(v) = serde_json::from_slice(&bytes) {
+        return Ok(v);
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    std::fs::rename(path, path.with_file_name(format!("{name}.broken")))?;
+    crate::logfile::write("warn", &format!("{name} was damaged ({} bytes): set aside and made again", bytes.len()));
+    Ok(T::default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

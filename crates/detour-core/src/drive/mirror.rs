@@ -179,13 +179,8 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
 
 /// Writes through a temp file, so a reader never sees half a file.
 fn write_file(path: &Path, data: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    Ok(crate::localfs::replace_file(path, &tmp, data)?)
 }
 
 impl Mirror {
@@ -202,12 +197,10 @@ impl Mirror {
         self.dir.join("drive.json")
     }
 
+    /// What was last seen in the drive. Without it (a damaged one counts as none) the next pull
+    /// downloads everything and finds what is here already.
     fn state(&self) -> Result<State> {
-        match std::fs::read(self.state_path()) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|_| bad("drive.json")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(crate::localfs::read_rebuildable(&self.state_path())?)
     }
 
     fn save_state(&self, st: &State) -> Result<()> {
@@ -274,6 +267,9 @@ impl Mirror {
         let mut taken: BTreeMap<String, &String> = local.keys().map(|p| (crate::untrusted::fold_key(p), p)).collect();
         let mut usable: BTreeMap<&String, &Item> = BTreeMap::new();
         for (path, item) in &listing.files {
+            if crate::personal::expired_offer(path) {
+                continue;
+            }
             let same = match self.local_path(path) {
                 None => false,
                 Some(_) => *taken.entry(crate::untrusted::fold_key(path)).or_insert(path) == path,
@@ -545,6 +541,60 @@ mod tests {
         b.sync(&drive.folder()).unwrap();
         let versions = |m: &Mirror| m.local().unwrap().keys().filter_map(|p| read(m, p)).filter(|s| s != "base").collect::<std::collections::BTreeSet<_>>();
         assert_eq!(versions(&a), versions(&b));
+    }
+
+    #[test]
+    fn an_expired_pairing_file_another_device_keeps_sending_is_left_alone() {
+        let drive = FakeDrive::new();
+        let (new, old) = (mirror(), mirror());
+        let file = "pair/abcd-1000.used";
+        put(&new, "vault.json", "v");
+        new.sync(&drive.folder()).unwrap();
+        for _ in 0..3 {
+            // An older Detour sends its copy again whenever the drive lacks it.
+            put(&old, file, "");
+            old.sync(&drive.folder()).unwrap();
+            assert!(drive.has(file));
+            let s = new.sync(&drive.folder()).unwrap();
+            assert!(!s.pulled && !s.pushed && s.refused.is_empty(), "{s:?}");
+            assert!(!new.pending().unwrap());
+            assert_eq!(read(&new, file), None);
+            assert!(drive.has(file));
+        }
+        // One that is still good travels.
+        put(&old, "pair/efgh-9999999999999.age", "offer");
+        old.sync(&drive.folder()).unwrap();
+        assert!(new.sync(&drive.folder()).unwrap().pulled);
+        assert_eq!(read(&new, "pair/efgh-9999999999999.age").as_deref(), Some("offer"));
+    }
+
+    #[test]
+    fn a_damaged_state_file_is_made_again() {
+        let drive = FakeDrive::new();
+        let (a, b) = (mirror(), mirror());
+        put(&a, "pair/p.age", "from a");
+        put(&b, "pair/p.age", "from b");
+        a.sync(&drive.folder()).unwrap();
+        b.sync(&drive.folder()).unwrap();
+        a.sync(&drive.folder()).unwrap();
+        put(&a, "ops/a/00000001.json", "a1");
+        a.sync(&drive.folder()).unwrap();
+        put(&b, "ops/b/00000001.json", "b1");
+        // A power cut left B's state file full of zeros, or half written.
+        for damage in [vec![0u8; 4096], b"{\"remote\": {".to_vec(), vec![]] {
+            std::fs::write(b.state_path(), &damage).unwrap();
+            assert!(b.pending().unwrap());
+            assert_eq!(std::fs::read(b.dir.join("drive.json.broken")).unwrap(), damage);
+            b.sync(&drive.folder()).unwrap();
+            assert!(!b.pending().unwrap());
+        }
+        a.sync(&drive.folder()).unwrap();
+        assert_eq!(read(&b, "ops/a/00000001.json").as_deref(), Some("a1"));
+        assert_eq!(read(&a, "ops/b/00000001.json").as_deref(), Some("b1"));
+        assert_eq!(read(&b, "pair/p.age").as_deref(), Some("from b"));
+        // Two versions of the one file both devices wrote, not more, and nothing keeps going out.
+        assert_eq!(drive.paths().iter().filter(|p| p.starts_with("pair/")).count(), 2, "{:?}", drive.paths());
+        assert!(!a.sync(&drive.folder()).unwrap().pushed && !b.sync(&drive.folder()).unwrap().pushed);
     }
 
     /// A folder listing whatever names it is given, each file holding its own name.

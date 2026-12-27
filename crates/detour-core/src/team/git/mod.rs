@@ -392,13 +392,7 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    Ok(crate::localfs::replace_file(path, &path.with_extension("tmp"), bytes)?)
 }
 
 /// A team vault's local copy of a Git repository.
@@ -431,12 +425,10 @@ impl Mirror {
         self.dir.join("git.json")
     }
 
+    /// What was last seen at the remote. Without it (a damaged one counts as none) the next pull
+    /// fetches everything and finds what is here already.
     fn state(&self) -> Result<GitState> {
-        match std::fs::read(self.state_path()) {
-            Ok(b) => Ok(serde_json::from_slice(&b).map_err(|_| bad("git.json"))?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GitState::default()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(crate::localfs::read_rebuildable(&self.state_path())?)
     }
 
     fn save_state(&self, st: &GitState) -> Result<()> {
@@ -470,7 +462,7 @@ impl Mirror {
 
     /// Local files the remote doesn't have yet.
     pub fn pending(&self) -> Result<bool> {
-        Ok(self.local_files()? != self.state()?.files)
+        Ok(without_expired(self.local_files()?) != without_expired(self.state()?.files))
     }
 
     /// Is there anything at the remote? Used before creating a vault there.
@@ -516,7 +508,7 @@ impl Mirror {
         same_file_elsewhere(files.keys().chain(local.keys()))?;
         let by_id: HashMap<Oid, &String> = local.iter().map(|(p, id)| (*id, p)).collect();
         for (path, id) in &files {
-            if local.get(path) == Some(id) {
+            if local.get(path) == Some(id) || crate::personal::expired_offer(path) {
                 continue;
             }
             let content = match f.objects.get(id) {
@@ -543,8 +535,8 @@ impl Mirror {
         let mut synced = Synced::default();
         for _ in 0..5 {
             let st = self.state()?;
-            let local = self.local_files()?;
-            if local == st.files {
+            let local = without_expired(self.local_files()?);
+            if local == without_expired(st.files.clone()) {
                 return Ok(synced);
             }
             let previous_blobs: BTreeSet<Oid> = st.files.values().copied().collect();
@@ -588,6 +580,12 @@ impl Mirror {
         s.new_known_host = s.new_known_host.or(p.new_known_host);
         Ok(s)
     }
+}
+
+/// The files without pairing codes past their time: those alone are no reason to send anything.
+fn without_expired(mut files: BTreeMap<String, Oid>) -> BTreeMap<String, Oid> {
+    files.retain(|p, _| !crate::personal::expired_offer(p));
+    files
 }
 
 /// A second version of `path` that the remote holds, kept beside ours.

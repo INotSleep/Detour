@@ -183,6 +183,65 @@ async fn deleted_entries_come_back() {
 }
 
 #[tokio::test]
+async fn an_expired_pairing_file_another_device_keeps_sending_is_left_alone() {
+    let Some((repo, remote, alice, mut a, _bob, _b)) = two_people().await else { return };
+    let (old, good) = ("pair/abcd-1000.used", "pair/efgh-9999999999999.age");
+    let commits = || git(&repo, &["rev-list", "--count", "main"]).trim().parse::<u32>().unwrap();
+    let send = |file: &str| {
+        tamper(&repo, |w| {
+            std::fs::create_dir_all(w.join("pair")).unwrap();
+            std::fs::write(w.join(file), b"x").unwrap();
+            git(w, &["add", file]);
+        })
+    };
+    // An older Detour put it into the repository again: nothing to answer with.
+    send(old);
+    let before = commits();
+    for _ in 0..2 {
+        assert!(!alice.mirror.sync(&remote).await.unwrap().pushed);
+    }
+    assert_eq!(commits(), before);
+    assert!(!alice.mirror.files().join(old).exists() && !alice.mirror.pending().unwrap());
+
+    // One that is still good travels, and what Alice changes goes out as before.
+    send(good);
+    alice.mirror.sync(&remote).await.unwrap();
+    assert!(alice.mirror.files().join(good).exists());
+    put(&mut a, vec![host("h1", "api-1"), host("h2", "new")]);
+    assert!(alice.mirror.pending().unwrap());
+    assert!(alice.mirror.sync(&remote).await.unwrap().pushed);
+    git(&repo, &["fsck", "--full", "--strict"]);
+    let listed = git(&repo, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(listed.contains(good) && !listed.contains(old), "{listed}");
+}
+
+#[tokio::test]
+async fn a_damaged_state_file_is_made_again() {
+    let Some((repo, remote, alice, mut a, bob, mut b)) = two_people().await else { return };
+    // Both wrote something, then a power cut left Bob's state file full of zeros.
+    put(&mut a, vec![host("h1", "api-1"), host("h2", "from-alice")]);
+    alice.mirror.push(&remote).await.unwrap();
+    let mut data = b.view().data;
+    data.hosts.push(host("h3", "from-bob"));
+    b.put(VaultUpdate { hosts: data.hosts, keys: vec![], snippets: vec![], tunnels: vec![], proxies: None, groups: None }).unwrap();
+    let state = bob.mirror.files().with_file_name("git.json");
+    for damage in [vec![0u8; 18016], b"{\"branch\": \"refs/he".to_vec(), vec![]] {
+        std::fs::write(&state, &damage).unwrap();
+        assert!(bob.mirror.pending().unwrap());
+        assert_eq!(std::fs::read(state.with_file_name("git.json.broken")).unwrap(), damage);
+        bob.mirror.sync(&remote).await.unwrap();
+        assert!(!bob.mirror.pending().unwrap());
+    }
+    alice.mirror.pull(&remote).await.unwrap();
+    a.reload().unwrap();
+    b.reload().unwrap();
+    assert_eq!(labels(&a), ["api-1", "from-alice", "from-bob"]);
+    assert_eq!(labels(&a), labels(&b));
+    assert!(b.view().problems.is_empty(), "{:?}", b.view().problems);
+    assert!(!git(&repo, &["ls-tree", "-r", "--name-only", "main"]).contains("conflict"), "nothing was taken for another version");
+}
+
+#[tokio::test]
 async fn unsafe_paths_are_refused() {
     let Some((repo, remote, _alice, _a, bob, _b)) = two_people().await else { return };
     tamper(&repo, |w| {
