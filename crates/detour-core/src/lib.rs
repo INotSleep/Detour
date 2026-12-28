@@ -172,6 +172,17 @@ pub enum Error {
     SyncExists,
     #[error("{path} is not available")]
     Unavailable { path: String },
+    /// The folder for a new vault is there (or could be made), but the system doesn't let Detour
+    /// write to it: no permission, or a program guarding the folder (an antivirus, Windows'
+    /// controlled folder access), which answers "file not found" as often as "access denied".
+    /// `program`: what to allow there, on Windows.
+    #[error("can't write to {path}: {message}")]
+    CantWrite {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        program: Option<String>,
+        message: String,
+    },
     #[error("the team vault's creator key changed")]
     RootChanged,
     #[error("already a member")]

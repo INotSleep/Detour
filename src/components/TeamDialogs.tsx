@@ -539,7 +539,7 @@ export function CreateTeamDialog({ onClose, onDone }: { onClose: () => void; onD
               const where = await api.saveTextFile(`detour-recovery-${name.trim().toLowerCase().replace(/\s+/g, "-") || "team"}.txt`, `${name.trim()}\n${recovery}\n`);
               if (where) toast({ text: t.teams.create.saved(where), tone: "success" });
             } catch (e) {
-              toast({ text: errorText(e), tone: "error" });
+              toast({ text: t.common.saveFailed(errorText(e)), tone: "error" });
             }
           }}
         >

@@ -372,3 +372,45 @@ fn a_snippet_an_agent_changed_asks_each_member_once_and_a_person_who_may_edit_cl
     bob.sync_team(&id).unwrap();
     assert!(bob.team_view(&id).unwrap().data.snippets[0].by_agent.is_none());
 }
+
+/// A folder the system doesn't let Detour write to says so, with its path and, on Windows, the
+/// program to allow (issue #25); nothing is left half made. Not on Unix as root, who may write.
+#[test]
+fn a_folder_that_refuses_writing_is_named() {
+    let dir = temp_dir("refused");
+    let deny = |on: bool| {
+        #[cfg(windows)]
+        {
+            let user = std::env::var("USERNAME").unwrap();
+            let mut cmd = std::process::Command::new("icacls");
+            cmd.arg(&dir);
+            if on { cmd.args(["/deny", &format!("{user}:(WD,AD)")]) } else { cmd.args(["/remove:d", &user]) };
+            assert!(cmd.output().unwrap().status.success());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(if on { 0o500 } else { 0o700 })).unwrap();
+        }
+    };
+    let mut alice = Store::open(temp_dir("alice"));
+    alice.create("alice-master").unwrap();
+    deny(true);
+    if std::fs::write(dir.join("probe"), b"").is_ok() {
+        return;
+    }
+    let refused = alice.create_team(dir.to_str().unwrap(), "Acme", "Alice", &Store::new_recovery_key()).map(|_| ());
+    let sync = alice.sync_enable(dir.to_str().unwrap(), None).map(|_| ());
+    deny(false);
+    for r in [refused, sync] {
+        match r {
+            Err(Error::CantWrite { path, program, .. }) => {
+                assert_eq!(path, dir.to_str().unwrap());
+                assert_eq!(program.is_some(), cfg!(windows));
+            }
+            r => panic!("{r:?}"),
+        }
+    }
+    assert!(alice.teams().is_empty());
+    alice.create_team(dir.to_str().unwrap(), "Acme", "Alice", &Store::new_recovery_key()).unwrap();
+}

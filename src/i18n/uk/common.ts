@@ -92,6 +92,7 @@ const uk: typeof en = {
       proxyUser: "Користувач проксі: без пробілів, лапок і символів на кшталт ; $ |, без дефіса на початку",
     },
     unavailable: (path: string) => `Сховище недоступне: ${path}`,
+    cantWrite: (path: string, program?: string) => (program ? `Не вдається записати в ${path}. Перевірте права на папку й дозвольте в антивірусі ${program}` : `Не вдається записати в ${path}. Перевірте права на папку`),
     portBusy: (port: number) => `Порт ${port} зайнятий іншою програмою`,
     forwardRefused: (port: number) => `Сервер не дозволяє відкрити порт ${port}`,
     fileExists: "Файл із такою назвою вже існує",

@@ -92,6 +92,7 @@ const zh: typeof en = {
       proxyUser: "代理用户名不能包含空格、引号或 ; $ | 等符号，且不能以 - 开头",
     },
     unavailable: (path: string) => `存储不可用：${path}`,
+    cantWrite: (path: string, program?: string) => (program ? `无法写入 ${path}。请检查文件夹权限，并在杀毒软件中允许 ${program}` : `无法写入 ${path}。请检查文件夹权限`),
     portBusy: (port: number) => `端口 ${port} 已被其他程序占用`,
     forwardRefused: (port: number) => `服务器不允许打开端口 ${port}`,
     fileExists: "已存在同名文件",

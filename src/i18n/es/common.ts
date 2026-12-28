@@ -92,6 +92,7 @@ const es: typeof en = {
       proxyUser: "Usuario del proxy: sin espacios, comillas ni símbolos como ; $ |, y sin - al principio",
     },
     unavailable: (path: string) => `Almacenamiento no disponible: ${path}`,
+    cantWrite: (path: string, program?: string) => (program ? `No se puede escribir en ${path}. Comprueba los permisos de la carpeta y permite ${program} en el antivirus` : `No se puede escribir en ${path}. Comprueba los permisos de la carpeta`),
     portBusy: (port: number) => `Otro programa está usando el puerto ${port}`,
     forwardRefused: (port: number) => `El servidor no permite abrir el puerto ${port}`,
     fileExists: "Ya existe un archivo con este nombre",

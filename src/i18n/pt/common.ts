@@ -92,6 +92,7 @@ const pt: typeof en = {
       proxyUser: "Usuário do proxy: sem espaços, aspas ou símbolos como ; $ |, e sem - no início",
     },
     unavailable: (path: string) => `Armazenamento indisponível: ${path}`,
+    cantWrite: (path: string, program?: string) => (program ? `Não é possível gravar em ${path}. Verifique as permissões da pasta e permita ${program} no antivírus` : `Não é possível gravar em ${path}. Verifique as permissões da pasta`),
     portBusy: (port: number) => `A porta ${port} está em uso por outro programa`,
     forwardRefused: (port: number) => `O servidor não permite abrir a porta ${port}`,
     fileExists: "Já existe um arquivo com este nome",

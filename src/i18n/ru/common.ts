@@ -92,6 +92,7 @@ const ru: typeof en = {
       proxyUser: "Пользователь прокси: без пробелов, кавычек и символов вроде ; $ |, без дефиса в начале",
     },
     unavailable: (path: string) => `Хранилище недоступно: ${path}`,
+    cantWrite: (path: string, program?: string) => (program ? `Не удаётся записать в ${path}. Проверьте права на папку и разрешите в антивирусе ${program}` : `Не удаётся записать в ${path}. Проверьте права на папку`),
     portBusy: (port: number) => `Порт ${port} занят другой программой`,
     forwardRefused: (port: number) => `Сервер не разрешает открыть порт ${port}`,
     fileExists: "Уже есть файл с таким именем",

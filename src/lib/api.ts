@@ -53,6 +53,8 @@ export type CoreError =
   | { kind: "driveNoAccess"; provider: string }
   | { kind: "portBusy" | "forwardRefused"; port: number }
   | { kind: "unavailable"; path: string }
+  /** The system or an antivirus doesn't let Detour write there; `program` is what to allow (Windows). */
+  | { kind: "cantWrite"; path: string; program?: string; message: string }
   | { kind: "sftp"; message: string }
   | { kind: "cancelled" }
   | { kind: "notTrusted"; window?: boolean }
@@ -114,6 +116,7 @@ export function errorText(e: unknown): string {
     case "coreBusy": return t.coreBusy;
     case "invalidField": return e.field === "address" || e.field === "user" || e.field === "proxyAddress" || e.field === "proxyUser" ? t.invalidField[e.field] : t.invalidField.name;
     case "unavailable": return t.unavailable(e.path);
+    case "cantWrite": return t.cantWrite(e.path, e.program);
     case "git": return gitReason(e.message);
     case "portBusy": return t.portBusy(e.port);
     case "forwardRefused": return t.forwardRefused(e.port);

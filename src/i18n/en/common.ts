@@ -93,6 +93,7 @@ const en = {
       proxyUser: "Proxy user: no spaces, quotes or symbols like ; $ |, and no - at the start",
     },
     unavailable: (path: string) => `Storage unavailable: ${path}`,
+    cantWrite: (path: string, program?: string) => (program ? `Can't write to ${path}. Check the folder's permissions and that your antivirus allows ${program}` : `Can't write to ${path}. Check the folder's permissions`),
     portBusy: (port: number) => `Port ${port} is used by another program`,
     forwardRefused: (port: number) => `The server doesn't allow opening port ${port}`,
     fileExists: "A file with this name already exists",

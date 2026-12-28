@@ -339,8 +339,13 @@ impl Folder {
         Ok(Some(meta))
     }
 
+    /// The first file of a new vault, so also where it shows whether the folder can be written to.
     pub fn write_meta(&self, meta: &VaultMeta) -> Result<()> {
-        write_new(&self.root.join("vault.json"), &serde_json::to_vec_pretty(meta)?)
+        let path = self.root.join("vault.json");
+        if path.exists() {
+            return Err(corrupt(format!("{} already exists", path.display())));
+        }
+        put_new(&path, &serde_json::to_vec_pretty(meta)?).map_err(|e| cant_write(&self.root, e))
     }
 
     /// Reads every file in the folder and sorts it into entries and everything else.
@@ -407,6 +412,21 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     if path.exists() {
         return Err(corrupt(format!("{} already exists", path.display())));
     }
+    Ok(put_new(path, bytes)?)
+}
+
+/// Why a new vault can't be put in `root`: refused there (see `Error::CantWrite`), or something
+/// else, such as a drive that isn't connected or a full disk.
+fn cant_write(root: &Path, e: std::io::Error) -> Error {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    if !matches!(e.kind(), NotFound | PermissionDenied) || !root.ancestors().any(Path::is_dir) {
+        return e.into();
+    }
+    let program = if cfg!(windows) { std::env::current_exe().ok().map(|p| p.display().to_string()) } else { None };
+    Error::CantWrite { path: root.display().to_string(), program, message: e.to_string() }
+}
+
+fn put_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -416,6 +436,22 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
     }
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn only_a_refusal_in_a_place_that_is_there_names_a_folder() {
+        let root = std::env::temp_dir().join("detour-not-made-yet");
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+            assert!(matches!(cant_write(&root, kind.into()), Error::CantWrite { path, .. } if path == root.display().to_string()));
+        }
+        assert!(matches!(cant_write(&root, ErrorKind::StorageFull.into()), Error::Io { .. }));
+        // Nothing of the path is there: a drive that isn't connected.
+        assert!(matches!(cant_write(Path::new("not-there/vault"), ErrorKind::NotFound.into()), Error::Io { .. }));
+    }
 }

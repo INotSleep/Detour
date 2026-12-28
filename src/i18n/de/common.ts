@@ -92,6 +92,7 @@ const de: typeof en = {
       proxyUser: "Proxy-Benutzer: keine Leerzeichen, Anführungszeichen oder Zeichen wie ; $ |, kein - am Anfang",
     },
     unavailable: (path: string) => `Speicher nicht erreichbar: ${path}`,
+    cantWrite: (path: string, program?: string) => (program ? `In ${path} kann nicht geschrieben werden. Prüfe die Rechte für den Ordner und erlaube ${program} im Virenschutz` : `In ${path} kann nicht geschrieben werden. Prüfe die Rechte für den Ordner`),
     portBusy: (port: number) => `Port ${port} wird von einem anderen Programm belegt`,
     forwardRefused: (port: number) => `Der Server erlaubt das Öffnen von Port ${port} nicht`,
     fileExists: "Eine Datei mit diesem Namen existiert bereits",

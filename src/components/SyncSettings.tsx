@@ -371,7 +371,7 @@ function RecoveryDialog({ onClose }: { onClose: () => void }) {
               const where = await api.saveTextFile("detour-recovery-personal.txt", t.recoveryFile(key));
               if (where) toast({ text: t.savedTo(where), tone: "success" });
             } catch (e) {
-              toast({ text: errorText(e), tone: "error" });
+              toast({ text: all.common.saveFailed(errorText(e)), tone: "error" });
             }
           }}
         >
