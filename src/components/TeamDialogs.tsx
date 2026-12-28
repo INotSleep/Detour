@@ -11,7 +11,7 @@ import { tr, useT } from "../i18n";
 
 const demoChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const demoGroup = () => Array.from({ length: 4 }, () => demoChars[Math.floor(Math.random() * demoChars.length)]).join("");
-const demoRecoveryKey = () => `DETOUR-RECOVERY-${Array.from({ length: 28 }, demoGroup).join("-")}`;
+const demoRecoveryKey = () => `DETOUR-RECOVERY-${demoGroup()[0]}${Array.from({ length: 27 }, demoGroup).join("-")}`;
 const DEMO_ID = { detourId: "detour1q8m3x5r7k2w9t4v6n1p0s8d3f7g2h5j9k4l6z1c8b3n7m2q5w0e4r9t6y1u3i8o5p2a7s4d6f9g1h3j8k5l0z2x7c4v9b6", fingerprint: "K7QM-2XPA-9DTE-WN4F" };
 
 export function useMyId() {
@@ -430,8 +430,9 @@ export function CreateTeamDialog({ onClose, onDone }: { onClose: () => void; onD
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const lastFour = recovery.replace(/[^A-Z0-9]/gi, "").slice(-4).toUpperCase();
-  const confirmed = confirm.replace(/[^A-Z0-9]/gi, "").toUpperCase() === lastFour;
+  // A core up to 0.7.3 may still answer this window: its key ends with a dash and one character.
+  const lastFour = recovery.replace(/-/g, "").slice(-4);
+  const confirmed = confirm === lastFour;
   const detailsOk = name.trim() && storageReady(storage) && myName.trim();
 
   const next = async () => {
@@ -534,15 +535,19 @@ export function CreateTeamDialog({ onClose, onDone }: { onClose: () => void; onD
           type="button"
           icon={Download}
           onClick={async () => {
-            const where = await api.saveTextFile(`detour-recovery-${name.trim().toLowerCase().replace(/\s+/g, "-") || "team"}.txt`, `${name.trim()}\n${recovery}\n`);
-            if (where) toast({ text: t.teams.create.saved(where), tone: "success" });
+            try {
+              const where = await api.saveTextFile(`detour-recovery-${name.trim().toLowerCase().replace(/\s+/g, "-") || "team"}.txt`, `${name.trim()}\n${recovery}\n`);
+              if (where) toast({ text: t.teams.create.saved(where), tone: "success" });
+            } catch (e) {
+              toast({ text: errorText(e), tone: "error" });
+            }
           }}
         >
           {t.teams.create.saveToFile}
         </Button>
       </div>
       <Field label={t.teams.create.lastFour} error={confirm.length >= 4 && !confirmed ? t.teams.create.mismatch : error}>
-        <input className={`input mono confirm-input ${confirm.length >= 4 && !confirmed ? "invalid" : ""}`} value={confirm} onChange={(e) => setConfirm(e.target.value.slice(0, 4))} placeholder="••••" autoComplete="off" spellCheck={false} />
+        <input className={`input mono confirm-input ${confirm.length >= 4 && !confirmed ? "invalid" : ""}`} value={confirm} onChange={(e) => setConfirm(e.target.value.replace(/[^A-Z0-9]/gi, "").slice(-4).toUpperCase())} placeholder="••••" autoComplete="off" spellCheck={false} />
       </Field>
       {serverKey && <ServerKeyCard url={storage.url} fingerprint={serverKey} />}
     </Modal>

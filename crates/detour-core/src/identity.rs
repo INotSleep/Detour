@@ -76,15 +76,18 @@ impl Identity {
         Ok(Self { age, signing: SigningKey::from_bytes(&bytes) })
     }
 
-    /// The recovery key text: both secret keys, grouped for writing down.
+    /// The recovery key text: both secret keys, grouped for writing down. The text is 109
+    /// characters long: the odd one goes to the first group, so the key ends with a whole group
+    /// (the window asks for the last four). Reading a key skips the dashes wherever they are.
     pub fn to_recovery_key(&self) -> String {
         let mut raw = Vec::with_capacity(68);
         raw.extend_from_slice(&age_secret_bytes(&self.age));
         raw.extend_from_slice(&self.signing.to_bytes());
         raw.extend_from_slice(&checksum(&raw));
         let text = base32(&raw).to_uppercase();
-        let groups: Vec<&str> = text.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap()).collect();
-        format!("{RECOVERY_PREFIX}{}", groups.join("-"))
+        let (first, rest) = text.split_at(4 + text.len() % 4);
+        let groups: Vec<&str> = rest.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap()).collect();
+        format!("{RECOVERY_PREFIX}{first}-{}", groups.join("-"))
     }
 
     pub fn from_recovery_key(text: &str) -> Result<Self> {
@@ -249,6 +252,22 @@ mod tests {
         let i = RECOVERY_PREFIX.len() + 2;
         tampered[i] = if tampered[i] == b'Q' { b'R' } else { b'Q' };
         assert!(Identity::from_recovery_key(std::str::from_utf8(&tampered).unwrap()).is_err());
+    }
+
+    #[test]
+    fn recovery_key_ends_with_a_whole_group_and_older_grouping_is_read() {
+        let me = Identity::generate();
+        let key = me.to_recovery_key();
+        let body = key.strip_prefix(RECOVERY_PREFIX).unwrap();
+        let sizes: Vec<usize> = body.split('-').map(str::len).collect();
+        assert_eq!(sizes[0], 5);
+        assert!(sizes[1..].iter().all(|&n| n == 4), "{sizes:?}");
+        // Up to 0.7.3 the odd character stood alone at the end.
+        let chars = body.replace('-', "");
+        let older: Vec<&str> = chars.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap()).collect();
+        assert_eq!(older.last().unwrap().len(), 1);
+        let back = Identity::from_recovery_key(&format!("{RECOVERY_PREFIX}{}", older.join("-"))).unwrap();
+        assert_eq!(back.public(), me.public());
     }
 
     #[test]

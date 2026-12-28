@@ -367,8 +367,12 @@ function RecoveryDialog({ onClose }: { onClose: () => void }) {
           icon={Download}
           disabled={!key}
           onClick={async () => {
-            const where = await api.saveTextFile("detour-recovery-personal.txt", t.recoveryFile(key));
-            if (where) toast({ text: t.savedTo(where), tone: "success" });
+            try {
+              const where = await api.saveTextFile("detour-recovery-personal.txt", t.recoveryFile(key));
+              if (where) toast({ text: t.savedTo(where), tone: "success" });
+            } catch (e) {
+              toast({ text: errorText(e), tone: "error" });
+            }
           }}
         >
           {t.saveToFile}

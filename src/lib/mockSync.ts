@@ -46,7 +46,7 @@ export const demoSync = {
     return { code: [group(), group(), group(), group()].join("-"), expiresAt: Date.now() + 60 * 60 * 1000 };
   },
   async recoveryKey() {
-    return `DETOUR-RECOVERY-${Array.from({ length: 28 }, group).join("-")}`;
+    return `DETOUR-RECOVERY-${group()[0]}${Array.from({ length: 27 }, group).join("-")}`;
   },
   async disable() {
     state = { ...off };
