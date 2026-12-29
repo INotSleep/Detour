@@ -83,13 +83,27 @@ jobs:
           "$RUNNER_TEMP/highlight-check"
 
       # A check that the app builds; an App Store run builds it anyway.
+      # No -sdk: it would reach SwiftTerm's build tool too, which is a program for the Mac.
+      # `shell: bash` stops on a failed xcodebuild; the default shell sees only xcbeautify's end.
       - name: Simulator build
         if: ${{ !inputs.appstore }}
+        shell: bash
         run: |
           xcodebuild -project ios/Detour.xcodeproj -scheme Detour -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -destination 'generic/platform=iOS Simulator' \
             -skipPackagePluginValidation -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO build | xcbeautify --renderer github-actions
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | xcbeautify --renderer github-actions
+
+      # Where nothing is signed, the release build for a device is checked without a signature.
+      - name: Device build
+        if: env.SIGNING_REF != 'true'
+        shell: bash
+        run: |
+          xcodebuild -project ios/Detour.xcodeproj -scheme Detour -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/check.xcarchive" \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO archive | xcbeautify --renderer github-actions
+          plutil -p "$RUNNER_TEMP/check.xcarchive/Products/Applications/Detour.app/Info.plist" | grep -E 'DTXcode|DTSDKName|MinimumOSVersion'
 
       - name: Drag tests
         if: inputs.uitest
