@@ -495,6 +495,11 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .item-row .row-actions.visible .icon-btn, .item-row .row-actions.visible .btn { opacity: 0.75; }
 .item-row:hover .row-actions.visible .icon-btn, .item-row:hover .row-actions.visible .btn, .row-actions .pressed { opacity: 1; }
 
+/* snippets */
+.snippet-tags { min-width: 0; max-width: 50%; }
+.snippet-tags svg { flex: none; }
+.snippet-tags span { overflow: hidden; text-overflow: ellipsis; }
+
 /* tunnels */
 .tunnel-row { min-height: 62px; }
 .tunnel-row .item-main { gap: 4px; }
@@ -788,6 +793,10 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .modal-scroll .modal-foot { border-top: 1px solid var(--line); padding-top: 14px; }
 
 /* ============ menu ============ */
+
+.tag-field { position: relative; }
+.menu.tag-suggestions { position: absolute; bottom: calc(100% + 4px); left: 0; width: min(100%, 300px); min-width: 0; }
+.tag-suggestions button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
 
 .menu-anchor { display: inline-flex; }
 .menu {

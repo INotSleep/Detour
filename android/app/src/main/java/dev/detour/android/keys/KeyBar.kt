@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.detour.android.core.Snippet
+import dev.detour.android.core.SnippetGroup
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -14,6 +16,8 @@ data class BarKey(
     val label: String = "",
     val value: String = "",
     val id: String = UUID.randomUUID().toString(),
+    val snippetVault: String? = null,
+    val snippetId: String? = null,
 ) {
     enum class Kind(val raw: String) {
         Esc("esc"), Tab("tab"), Ctrl("ctrl"), Alt("alt"), Up("up"), Down("down"), Left("left"), Right("right"),
@@ -24,7 +28,7 @@ data class BarKey(
         Combo("combo"),
         /** A named key (`f5`, `insert`, `space`, see `KeyCodes.named`) or one character (`|`). */
         Key("key"),
-        /** A snippet: `label` is its name, `value` its command, typed and run with Enter. */
+        /** A snippet in a vault. Only older keys carry the command in `value`. */
         Snippet("snippet");
 
         companion object { fun of(raw: String?) = entries.firstOrNull { it.raw == raw } }
@@ -71,7 +75,21 @@ data class BarKey(
             }
         }
 
-    /** The bytes it sends; null for Ctrl and Alt, which apply to the next key. */
+    /** Resolve a pin against the current session, including older keys saved by name and command. */
+    fun snippet(groups: List<SnippetGroup>): Pair<String, Snippet>? {
+        for (group in groups) {
+            val match = if (snippetId != null) {
+                if (group.id != snippetVault) continue
+                group.snippets.firstOrNull { it.id == snippetId }
+            } else {
+                group.snippets.firstOrNull { it.name == label && it.command == value }
+            }
+            if (match != null) return group.id to match
+        }
+        return null
+    }
+
+    /** Ctrl, Alt and snippets are handled separately by the session. */
     fun bytes(appCursor: Boolean = false): ByteArray? {
         val named = mapOf(
             Kind.Esc to "esc", Kind.Tab to "tab", Kind.Up to "up", Kind.Down to "down", Kind.Left to "left", Kind.Right to "right",
@@ -80,7 +98,6 @@ data class BarKey(
         named[kind]?.let { return KeyCodes.bytes(it, appCursor = appCursor) }
         return when (kind) {
             Kind.Text -> value.replace("\\n", "\r").replace("\n", "\r").toByteArray()
-            Kind.Snippet -> (value.trim('\n', '\r').replace("\r\n", "\r").replace("\n", "\r") + "\r").toByteArray()
             Kind.Key -> KeyCodes.bytes(value, appCursor = appCursor)
             Kind.Combo -> comboParts?.let { KeyCodes.bytes(it.key, it.ctrl, it.alt, it.shift, appCursor) }
             else -> null
@@ -88,10 +105,14 @@ data class BarKey(
     }
 
     fun json(): JSONObject = JSONObject().put("kind", kind.raw).put("label", label).put("value", value).put("id", id)
+        .put("snippetVault", snippetVault).put("snippetId", snippetId)
 
     companion object {
         fun from(o: JSONObject): BarKey? = Kind.of(o.optString("kind"))?.let {
-            BarKey(it, o.optString("label"), o.optString("value"), o.optString("id").ifEmpty { UUID.randomUUID().toString() })
+            BarKey(
+                it, o.optString("label"), o.optString("value"), o.optString("id").ifEmpty { UUID.randomUUID().toString() },
+                o.optString("snippetVault").ifEmpty { null }, o.optString("snippetId").ifEmpty { null },
+            )
         }
 
         /** Whether a combination's text is one Detour can send. */

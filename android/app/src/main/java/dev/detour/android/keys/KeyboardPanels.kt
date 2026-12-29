@@ -41,57 +41,62 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.detour.android.core.Core
 import dev.detour.android.core.CoreFailure
-import dev.detour.android.core.SnippetGroup
+import dev.detour.android.core.Snippet
+import dev.detour.android.core.SnippetMark
 import dev.detour.android.core.t
 import dev.detour.android.terminal.TerminalSession
 import dev.detour.android.ui.colors
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
-/** The snippets on the keyboard: a tap runs one. */
+/** The panel and both kinds of pinned keys confirm agent changes before running. */
 @Composable
-fun SnippetsPanel(session: TerminalSession) {
-    var groups by remember { mutableStateOf<List<SnippetGroup>?>(null) }
-    // A snippet an agent changed, with its vault and agent, waiting for the person's yes.
-    var asking by remember { mutableStateOf<Triple<dev.detour.android.core.Snippet, String, String>?>(null) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    asking?.let { (s, vault, agent) ->
+internal fun snippetAction(session: TerminalSession, s: Snippet, vault: String): () -> Unit {
+    var asking by remember(session, s, vault) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    asking?.let { agent ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { asking = null },
             title = { Text(t("%@ changed this snippet", agent)) },
-            text = { Text(s.command, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) },
+            text = { Text(s.command, fontFamily = FontFamily.Monospace) },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     asking = null
                     scope.launch {
-                        dev.detour.android.core.SnippetMark.seen(s, vault)
-                        session.run(s.command)
+                        if (session.allows(s, vault)) {
+                            SnippetMark.seen(s, vault)
+                            if (session.allows(s, vault)) session.run(s.command)
+                        }
                     }
                 }) { Text(t("Run")) }
             },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { asking = null }) { Text(t("Cancel")) } },
         )
     }
-    LaunchedEffect(Unit) { groups = runCatching { SnippetGroup.load() }.getOrDefault(emptyList()) }
-    val g = groups
-    if (g == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { CircularProgressIndicator(Modifier.padding(top = 40.dp), color = colors.accent) }
-        return
+    return {
+        scope.launch {
+            val agent = SnippetMark.agent(s, vault)
+            if (session.allows(s, vault)) {
+                if (agent != null) asking = agent else session.run(s.command)
+            }
+        }
     }
-    if (g.all { it.snippets.isEmpty() }) {
+}
+
+/** The snippets on the keyboard: a tap runs one. */
+@Composable
+fun SnippetsPanel(session: TerminalSession) {
+    val groups = session.snippetGroups
+    if (groups.isEmpty()) {
         Text(t("No snippets"), color = colors.secondary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
         return
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (group in g) {
+        for (group in groups) {
             group.name?.let { name -> item { Text(name, color = colors.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp)) } }
             items(group.snippets) { s ->
-                PanelRow(s.name, s.command) {
-                    scope.launch {
-                        val agent = dev.detour.android.core.SnippetMark.agent(s, group.id)
-                        if (agent != null) asking = Triple(s, group.id, agent) else session.run(s.command)
-                    }
-                }
+                val run = snippetAction(session, s, group.id)
+                PanelRow(s.name, s.command) { run() }
             }
         }
     }

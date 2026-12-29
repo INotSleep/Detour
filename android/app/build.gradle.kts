@@ -55,6 +55,8 @@ android {
 kotlin { jvmToolchain(21) }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+
     val compose = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(compose)
     implementation("androidx.compose.ui:ui")

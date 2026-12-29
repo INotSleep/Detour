@@ -82,41 +82,13 @@ struct KeysKeyboardView: View {
                     ForEach(store.blocks) { block in
                         HStack(spacing: 5) {
                             ForEach(0..<KeyBlock.size, id: \.self) { i in
-                                KeysKeyboardKey(key: block.keys.indices.contains(i) ? block.keys[i] : nil, session: session)
+                                SessionKey(key: block.keys.indices.contains(i) ? block.keys[i] : nil, session: session)
                             }
                         }
                     }
                 }
                 .padding(.bottom, 4)
             }
-        }
-    }
-}
-
-/// A key of the keys keyboard.
-private struct KeysKeyboardKey: View {
-    let key: BarKey?
-    @ObservedObject var session: TerminalSession
-
-    var body: some View {
-        if let key {
-            Button { press(key) } label: { KeyCap(key: key, on: on(key), height: 40) }
-                .buttonStyle(.plain)
-        } else {
-            Color.clear.frame(maxWidth: .infinity, maxHeight: 40)
-        }
-    }
-
-    private func on(_ key: BarKey) -> Bool {
-        (key.kind == .ctrl && session.ctrl) || (key.kind == .alt && session.alt)
-    }
-
-    private func press(_ key: BarKey) {
-        Haptics.tap()
-        switch key.kind {
-        case .ctrl: session.ctrl.toggle()
-        case .alt: session.alt.toggle()
-        default: if let b = key.bytes(appCursor: session.appCursor) { session.send(b) }
         }
     }
 }

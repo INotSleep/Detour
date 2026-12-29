@@ -142,6 +142,9 @@
 /* Snippets */
 "Snippets" = "Snippets";
 "My snippets" = "Meus snippets";
+"Host tags (match any)" = "Tags do host (qualquer uma)";
+"All hosts" = "Todos os hosts";
+"Tags (comma-separated)" = "Tags (separadas por vírgulas)";
 "No snippets" = "Nenhum snippet";
 "New snippet" = "Novo snippet";
 "Edit snippet" = "Editar snippet";

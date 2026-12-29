@@ -110,6 +110,7 @@ pub const LANG: T = T {
     allow_question: "Permitir? [y/N] ",
     snippet_by_agent: "alterou este snippet:",
     snippet_run_question: "Executar? [y/N] ",
+    snippet_wrong_host: "Este host não tem nenhuma das tags do snippet",
     snippet_needs_terminal: "Um agente de IA alterou este snippet: execute-o em um terminal para vê-lo e confirmar",
     allow_command_question: "Permitir? [y/N, a: sempre para este agente] ",
     allowed: "Permitido",

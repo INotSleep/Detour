@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,6 +28,7 @@ import dev.detour.android.core.Core
 import dev.detour.android.core.CoreFailure
 import dev.detour.android.core.HostCertificate
 import dev.detour.android.core.PersonalVault
+import dev.detour.android.core.HostTags
 import dev.detour.android.core.VaultData
 import dev.detour.android.core.SshKey
 import dev.detour.android.core.bool
@@ -38,7 +40,7 @@ import dev.detour.android.core.t
 import kotlinx.coroutines.launch
 
 /**
- * Adds a host to a vault (the personal one or a team's), or changes one. Fields the phone doesn't show (proxy, tags,
+ * Adds a host to a vault (the personal one or a team's), or changes one. Fields the phone doesn't show (proxy,
  * agent forwarding...) are kept as they are.
  */
 @Composable
@@ -49,6 +51,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
     var port by remember { mutableStateOf("22") }
     var user by remember { mutableStateOf("") }
     var group by remember { mutableStateOf("") }
+    var tags by remember { mutableStateOf(TextFieldValue()) }
     var auth by remember { mutableStateOf("password") }
     var keyId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -65,6 +68,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
+    val tagFocus = remember { FocusRequester() }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
 
     val portNumber = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
@@ -98,6 +102,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
             port = (h.int("port") ?: 22).toString()
             user = h.str("user") ?: ""
             group = h.str("group") ?: ""
+            tags = TextFieldValue(h["tags"].list().filterIsInstance<String>().joinToString(", "))
             hasPassword = h.bool("hasPassword") ?: false
             val a = h["auth"].obj()
             auth = a.str("type") ?: "password"
@@ -121,6 +126,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
         h["port"] = portNumber
         h["user"] = user.trim()
         h["group"] = group.trim()
+        if (tags.text != h["tags"].list().joinToString(", ")) h["tags"] = HostTags.parse(tags.text)
         // Unchanged, the host keeps what older versions on other devices know how to reach it by.
         if (route != routeBefore) when {
             route.startsWith("p:") -> { h["proxyId"] = route.removePrefix("p:"); h.remove("proxy") }
@@ -204,7 +210,8 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
                 }
             }
             section {
-                FieldCell(group, { group = it }, t("Group"), last = true, ime = androidx.compose.ui.text.input.ImeAction.Done, onDone = { save() })
+                FieldCell(group, { group = it }, t("Group"), onDone = { tagFocus.requestFocus() })
+                HostTagField(tags, { tags = it }, t("Tags (comma-separated)"), vault, Modifier.focusRequester(tagFocus)) { save() }
             }
             section(key = "route") {
                 PickCell(t("Proxy"), route, routes, last = true, openAtFirst = dev.detour.android.Shots.at("host-route")) { route = it }

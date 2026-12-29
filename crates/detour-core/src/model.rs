@@ -624,12 +624,24 @@ pub struct Snippet {
     pub id: String,
     pub name: String,
     pub command: String,
+    /// Any one of these host tags matches. Write an empty list too, so clearing it syncs.
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// The AI agent that last made or changed it, until a person changes it or says to run it:
     /// whoever runs it first sees its command and who wrote it. Part of the record, so it reaches
     /// the person's other devices and a team's members (older versions drop it). Written as null
     /// when there is none, so its going syncs too.
     #[serde(default)]
     pub by_agent: Option<AgentMark>,
+}
+
+impl Snippet {
+    pub fn matches_tags<'a>(&self, host_tags: impl IntoIterator<Item = &'a str>) -> bool {
+        self.tags.is_empty() || host_tags.into_iter().any(|tag| {
+            let tag = tag.trim().to_lowercase();
+            !tag.is_empty() && self.tags.iter().any(|t| t.trim().to_lowercase() == tag)
+        })
+    }
 }
 
 /// Who changed a snippet, and when: a new change has a new time, so a person's edit that keeps
@@ -852,6 +864,18 @@ pub struct VaultView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snippet_tags_are_optional_and_match_any_whole_tag() {
+        let mut snippet: Snippet = serde_json::from_str(r#"{"id":"s","name":"test","command":""}"#).unwrap();
+        assert!(snippet.matches_tags([]));
+        assert!(snippet.matches_tags(["other"]));
+        snippet.tags = vec!["web".into(), "DB".into()];
+        assert!(snippet.matches_tags(["other", " db "]));
+        assert!(snippet.matches_tags(["web"]));
+        assert!(!snippet.matches_tags(["webserver"]));
+        assert!(!snippet.matches_tags([]));
+    }
 
     #[test]
     fn auth_serializes_with_type_tag_and_camel_case_fields() {

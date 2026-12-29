@@ -116,6 +116,7 @@ pub struct T {
     pub allow_question: &'static str,
     pub snippet_by_agent: &'static str,
     pub snippet_run_question: &'static str,
+    pub snippet_wrong_host: &'static str,
     pub snippet_needs_terminal: &'static str,
     pub allow_command_question: &'static str,
     pub allowed: &'static str,

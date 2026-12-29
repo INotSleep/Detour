@@ -4,6 +4,7 @@ struct Snippet: Decodable, Identifiable, Hashable {
     let id: String
     let name: String
     let command: String
+    let tags: [String]?
     /// The AI agent that last made or changed it, until a person changes it or says to run it.
     var byAgent: AgentMark?
 
@@ -55,35 +56,29 @@ extension View {
     }
 }
 
-private struct SnippetsData: Decodable {
-    let snippets: [Snippet]
-}
-
 /// Snippets of one vault: the personal one (no name) or a team's.
 struct SnippetGroup: Identifiable {
     let id: String
     let name: String?
     let snippets: [Snippet]
 
-    static func load() async -> [SnippetGroup] {
-        let mine = (try? await Core.shared.call("vault_get", as: SnippetsData.self).snippets) ?? []
-        let teams = (try? await Core.shared.call("teams_list", as: [TeamSnippets].self)) ?? []
-        var out = mine.isEmpty ? [] : [SnippetGroup(id: "personal", name: nil, snippets: mine)]
-        for t in teams {
-            guard let v = t.view, !v.data.snippets.isEmpty else { continue }
-            out.append(SnippetGroup(id: v.id, name: v.name, snippets: v.data.snippets))
+    func matching(_ hostTags: Set<String>) -> SnippetGroup? {
+        let matches = snippets.filter { snippet in
+            guard let tags = snippet.tags, !tags.isEmpty else { return true }
+            return tags.contains { hostTags.contains(HostTags.key($0)) }
         }
-        return out
+        return matches.isEmpty ? nil : SnippetGroup(id: id, name: name, snippets: matches)
     }
 }
 
-private struct TeamSnippets: Decodable {
-    let view: Team?
+struct SnippetTags: View {
+    let snippet: Snippet
 
-    struct Team: Decodable {
-        let id: String
-        let name: String
-        let data: SnippetsData
+    var body: some View {
+        if let tags = snippet.tags, !tags.isEmpty {
+            Label(tags.joined(separator: ", "), systemImage: "tag")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
     }
 }
 
@@ -94,14 +89,9 @@ struct SnippetsView: View {
     /// Where a tap runs a snippet; nil only manages them.
     var session: TerminalSession?
     @Environment(\.dismiss) private var dismiss
-    @State private var mine: [Snippet]?
-    @State private var teams: [TeamList] = []
-
-    private struct TeamList: Identifiable {
-        let id: String
-        let name: String
-        let snippets: [Snippet]
-    }
+    @EnvironmentObject private var app: AppModel
+    private var groups: [SnippetGroup] { session?.snippetGroups ?? app.snippetGroups }
+    private var teams: [SnippetGroup] { groups.filter { $0.id != VaultData.personal } }
 
     private struct TeamSnippet: Identifiable {
         let team: String
@@ -118,16 +108,16 @@ struct SnippetsView: View {
     /// A snippet an agent changed, waiting for the person's yes before it runs.
     @State private var asking: AgentSnippetAsk?
     /// A snippet just deleted, for Undo.
-    @State private var deleted: Snippet?
+    @State private var deleted: (name: String, item: PersonalVault.JSON)?
     @State private var deletedAt = Date.distantPast
 
     var body: some View {
         NavigationStack {
             List {
-                if let mine {
+                if let mine = groups.first(where: { $0.id == VaultData.personal })?.snippets {
                     Section {
                         ForEach(mine) { s in
-                            row(s, vault: "personal", open: { editing = s })
+                            row(s, vault: VaultData.personal, open: { editing = s })
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) { Task { await delete(s) } } label: { Label("Delete", systemImage: "trash") }
                                         .tint(.red)
@@ -144,7 +134,7 @@ struct SnippetsView: View {
                     }
                 }
                 ForEach(teams) { t in
-                    Section(t.name) {
+                    Section(t.name ?? "") {
                         ForEach(t.snippets) { s in
                             row(s, vault: t.id, open: { viewing = s }).contextMenu {
                                 Button { UIPasteboard.general.string = s.command; Haptics.success() } label: { Label("Copy", systemImage: "doc.on.doc") }
@@ -158,9 +148,7 @@ struct SnippetsView: View {
                 }
             }
             .overlay {
-                if mine == nil {
-                    ProgressView()
-                } else if mine?.isEmpty == true && teams.isEmpty {
+                if groups.isEmpty {
                     ContentUnavailableView {
                         Label("No snippets", systemImage: "chevron.left.forwardslash.chevron.right")
                     } actions: {
@@ -179,22 +167,19 @@ struct SnippetsView: View {
                         .accessibilityLabel("New snippet")
                 }
             }
-            .sheet(isPresented: $adding) { SnippetEditor(snippet: nil, saved: { await load() }) }
-            .sheet(item: $editing) { s in SnippetEditor(snippet: s, saved: { await load() }) }
+            .sheet(isPresented: $adding) { SnippetEditor(snippet: nil, saved: { await app.reload() }) }
+            .sheet(item: $editing) { s in SnippetEditor(snippet: s, saved: { await app.reload() }) }
             .sheet(item: $viewing) { s in SnippetViewer(snippet: s) }
-            .sheet(item: $historyOf, onDismiss: { Task { await load() } }) { h in RecordHistoryView(vault: h.team, record: h.snippet.id, name: h.snippet.name) }
+            .sheet(item: $historyOf, onDismiss: { Task { await app.reload() } }) { h in RecordHistoryView(vault: h.team, record: h.snippet.id, name: h.snippet.name) }
             .safeAreaInset(edge: .bottom) { undoBar }
             .agentSnippetAlert($asking) { a in
-                session?.run(a.snippet.command)
+                session?.run(a.snippet, vault: a.vault)
                 dismiss()
             }
-            .task {
-                await load()
-                #if DEBUG
-                if Shots.at("snippet-new") { adding = true }
-                #endif
-            }
-            .refreshable { await load() }
+            #if DEBUG
+            .onAppear { if Shots.at("snippet-new") { adding = true } }
+            #endif
+            .refreshable { await app.reload() }
         }
     }
 
@@ -205,7 +190,7 @@ struct SnippetsView: View {
                 if let agent = await SnippetMark.agent(s, vault: vault) {
                     asking = AgentSnippetAsk(snippet: s, vault: vault, agent: agent)
                 } else {
-                    session.run(s.command)
+                    session.run(s, vault: vault)
                     dismiss()
                 }
             }
@@ -213,6 +198,7 @@ struct SnippetsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(s.name).font(.body.weight(.medium)).foregroundStyle(.primary)
                 Text(s.command).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                SnippetTags(snippet: s)
                 if let by = s.byAgent {
                     Label(String(localized: "Changed by \(by.agent)"), systemImage: "cpu").font(.caption2).foregroundStyle(.secondary)
                 }
@@ -220,15 +206,6 @@ struct SnippetsView: View {
         }
         // A row, not a link: iOS 26 tints a list's buttons with the accent colour.
         .tint(.primary)
-    }
-
-    private func load() async {
-        mine = (try? await Core.shared.call("vault_get", as: SnippetsData.self).snippets) ?? []
-        let list = (try? await Core.shared.call("teams_list", as: [TeamSnippets].self)) ?? []
-        teams = list.compactMap { t in
-            guard let v = t.view, !v.data.snippets.isEmpty else { return nil }
-            return TeamList(id: v.id, name: v.name, snippets: v.data.snippets)
-        }
     }
 
     @ViewBuilder private var undoBar: some View {
@@ -249,22 +226,32 @@ struct SnippetsView: View {
     private func undo() async {
         guard let d = deleted else { return }
         withAnimation { deleted = nil }
-        let item: PersonalVault.JSON = ["id": d.id, "name": d.name, "command": d.command]
-        try? await PersonalVault.edit { v in v["snippets"] = (v["snippets"] as? [PersonalVault.JSON] ?? []) + [item] }
-        await load()
+        do {
+            try await PersonalVault.edit { v in v["snippets"] = (v["snippets"] as? [PersonalVault.JSON] ?? []) + [d.item] }
+            await app.reload()
+        } catch {
+            self.error = AppModel.describe(error)
+        }
     }
 
     private func delete(_ s: Snippet) async {
-        withAnimation { deleted = s }
-        let at = Date()
-        deletedAt = at
-        Task {
-            try? await Task.sleep(for: .seconds(5))
-            if deletedAt == at { withAnimation { deleted = nil } }
-        }
         do {
+            var removed: PersonalVault.JSON?
             try await PersonalVault.edit { v in
-                v["snippets"] = (v["snippets"] as? [PersonalVault.JSON] ?? []).filter { $0["id"] as? String != s.id }
+                var list = v["snippets"] as? [PersonalVault.JSON] ?? []
+                if let i = list.firstIndex(where: { $0["id"] as? String == s.id }) {
+                    removed = list.remove(at: i)
+                    v["snippets"] = list
+                }
+            }
+            if let removed {
+                withAnimation { deleted = (s.name, removed) }
+                let at = Date()
+                deletedAt = at
+                Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    if deletedAt == at { withAnimation { deleted = nil } }
+                }
             }
             error = nil
         } catch let f as CoreFailure {
@@ -272,7 +259,7 @@ struct SnippetsView: View {
         } catch {
             self.error = error.localizedDescription
         }
-        await load()
+        await app.reload()
     }
 }
 
@@ -282,6 +269,7 @@ private struct SnippetEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var command = ""
+    @State private var tagText = ""
     @State private var busy = false
     @State private var error: String?
 
@@ -300,6 +288,9 @@ private struct SnippetEditor: View {
                 } header: {
                     Text("Command")
                 }
+                Section("Host tags (match any)") {
+                    HostTagField(placeholder: "All hosts", text: $tagText)
+                }
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             }
             .navigationTitle(snippet == nil ? "New snippet" : "Edit snippet")
@@ -317,6 +308,7 @@ private struct SnippetEditor: View {
                 if let snippet, name.isEmpty, command.isEmpty {
                     name = snippet.name
                     command = snippet.command
+                    tagText = snippet.tags?.joined(separator: ", ") ?? ""
                 }
             }
         }
@@ -324,11 +316,17 @@ private struct SnippetEditor: View {
 
     private func save() async {
         busy = true
-        let item: PersonalVault.JSON = ["id": snippet?.id ?? PersonalVault.newId(), "name": name.trimmingCharacters(in: .whitespaces), "command": command]
+        let id = snippet?.id ?? PersonalVault.newId()
         do {
             try await PersonalVault.edit { v in
                 var list = v["snippets"] as? [PersonalVault.JSON] ?? []
-                if let i = list.firstIndex(where: { $0["id"] as? String == item["id"] as? String }) { list[i] = item } else { list.append(item) }
+                let index = list.firstIndex { $0["id"] as? String == id }
+                // A tag-only change keeps the agent mark until the command is confirmed.
+                var item = index.map { list[$0] } ?? ["id": id]
+                item["name"] = name.trimmingCharacters(in: .whitespaces)
+                item["command"] = command
+                item["tags"] = HostTags.parse(tagText)
+                if let index { list[index] = item } else { list.append(item) }
                 v["snippets"] = list
             }
             await saved()
@@ -353,6 +351,7 @@ private struct SnippetViewer: View {
             Form {
                 Section {
                     Text(snippet.command).font(.body.monospaced()).textSelection(.enabled)
+                    SnippetTags(snippet: snippet)
                 }
                 Section {
                     Button {

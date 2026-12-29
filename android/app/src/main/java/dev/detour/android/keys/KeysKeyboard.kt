@@ -19,13 +19,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import dev.detour.android.core.t
-import dev.detour.android.terminal.KeyCap
+import dev.detour.android.terminal.KeyButton
 import dev.detour.android.terminal.TerminalSession
-import dev.detour.android.terminal.appCursor
 import dev.detour.android.ui.Segmented
 import org.json.JSONArray
 import org.json.JSONObject
@@ -108,7 +105,6 @@ fun KeysKeyboardView(session: TerminalSession, modifier: Modifier = Modifier) {
 
 @Composable
 private fun KeysGrid(session: TerminalSession) {
-    val haptic = LocalHapticFeedback.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             GridCells.Fixed(if (maxWidth >= 700.dp) 2 else 1),
@@ -118,20 +114,7 @@ private fun KeysGrid(session: TerminalSession) {
             items(KeysKeyboardStore.blocks, key = { it.id }) { block ->
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     for (i in 0 until KeyBlock.SIZE) {
-                        val key = block.keys.getOrNull(i)
-                        if (key == null) {
-                            Box(Modifier.weight(1f).height(40.dp))
-                        } else {
-                            val on = (key.kind == BarKey.Kind.Ctrl && session.ctrl) || (key.kind == BarKey.Kind.Alt && session.alt)
-                            KeyCap(key, on, Modifier.weight(1f).height(40.dp)) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                when (key.kind) {
-                                    BarKey.Kind.Ctrl -> session.ctrl = !session.ctrl
-                                    BarKey.Kind.Alt -> session.alt = !session.alt
-                                    else -> key.bytes(session.appCursor)?.let { session.send(it) }
-                                }
-                            }
-                        }
+                        KeyButton(block.keys.getOrNull(i), session, Modifier.weight(1f).height(40.dp))
                     }
                 }
             }

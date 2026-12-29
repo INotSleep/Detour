@@ -17,6 +17,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     let id = UUID()
     let host: Host
+    @Published var snippetGroups: [SnippetGroup] = []
     @Published var state: State = .connecting
     @Published var title: String
     /// Ctrl and Alt from the key bar, for the next key typed.
@@ -222,6 +223,13 @@ final class TerminalSession: ObservableObject, Identifiable {
         ctrl = false
         alt = false
         input(out)
+    }
+
+    /// Recheck the target after a possible agent confirmation or a sync.
+    func run(_ snippet: Snippet, vault: String) {
+        guard let group = snippetGroups.first(where: { $0.id == vault }),
+              group.snippets.contains(where: { $0.id == snippet.id && $0.command == snippet.command }) else { return }
+        run(snippet.command)
     }
 
     /// Types a snippet's command and presses Enter (each line of a longer one too).

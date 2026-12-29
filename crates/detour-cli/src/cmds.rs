@@ -1022,7 +1022,10 @@ pub async fn host_import_file(ctx: &Ctx, file: &std::path::Path, names: Vec<Stri
 const MAX_STDIN: usize = 32 * 1024 * 1024;
 
 pub async fn exec(ctx: &Ctx, name: &str, command: &str) -> Res<i32> {
-    let h = host(ctx, name).await?;
+    exec_on(ctx, host(ctx, name).await?, command).await
+}
+
+async fn exec_on(ctx: &Ctx, h: Value, command: &str) -> Res<i32> {
     // Piped input goes to the command; a terminal's doesn't (the command gets none, as with ssh -n).
     let stdin = if std::io::stdin().is_terminal() {
         None
@@ -1561,11 +1564,16 @@ pub async fn snippet_rm(ctx: &Ctx, name: &str) -> Res<()> {
 
 pub async fn snippet_run(ctx: &Ctx, name: &str, host: &str) -> Res<i32> {
     let d = data(ctx).await?;
-    let snippet = find(&d["snippets"], name, "name", t().unknown_snippet)?.clone();
-    let command = s(&snippet["command"]);
+    let snippet = find(&d["snippets"], name, "name", t().unknown_snippet)?;
+    let snippet: detour_core::model::Snippet = serde_json::from_value(snippet.clone()).map_err(|_| Fail(t().unknown_snippet.into()))?;
+    let target = find(&d["hosts"], host, "label", t().unknown_host)?;
+    if !snippet.matches_tags(target["tags"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
+        return fail(t().snippet_wrong_host);
+    }
+    let command = snippet.command;
     // One an agent changed runs after the person at this terminal saw it and said yes: never a
     // pipe, which an agent could answer itself.
-    let mark = ctx.c.call("snippet_mark", json!({ "vaultId": ctx.vault, "id": snippet["id"] })).await?;
+    let mark = ctx.c.call("snippet_mark", json!({ "vaultId": ctx.vault, "id": snippet.id })).await?;
     if !mark.is_null() {
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() {
@@ -1576,9 +1584,9 @@ pub async fn snippet_run(ctx: &Ctx, name: &str, host: &str) -> Res<i32> {
         if !crate::agents::yes(&crate::agents::ask(t().snippet_run_question)) {
             return Ok(1);
         }
-        ctx.c.call("snippet_ack", json!({ "vaultId": ctx.vault, "id": snippet["id"] })).await?;
+        ctx.c.call("snippet_ack", json!({ "vaultId": ctx.vault, "id": snippet.id })).await?;
     }
-    exec(ctx, host, &command).await
+    exec_on(ctx, target.clone(), &command).await
 }
 
 /* ---------- sync ---------- */

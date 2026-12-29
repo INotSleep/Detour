@@ -28,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBackIos
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import dev.detour.android.ui.DropdownMenu
 import dev.detour.android.ui.DropdownMenuItem
 import dev.detour.android.ui.menuIcon
@@ -36,7 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.detour.android.core.SnippetGroup
+import dev.detour.android.AppModel
 import dev.detour.android.core.t
 import dev.detour.android.terminal.KeyCap
 import dev.detour.android.ui.BarButton
@@ -58,6 +56,7 @@ import dev.detour.android.ui.FieldCell
 import dev.detour.android.ui.Segmented
 import dev.detour.android.ui.Sheet
 import dev.detour.android.ui.SheetBar
+import dev.detour.android.ui.SnippetTags
 import dev.detour.android.ui.ToggleCell
 import dev.detour.android.ui.colors
 import dev.detour.android.ui.section
@@ -314,24 +313,22 @@ private fun ModifierToggle(name: String, on: Boolean, toggle: () -> Unit) {
 /** A snippet of the vault or a team, run with a tap of the key; or any text to type. */
 @Composable
 private fun SnippetChooser(pick: (BarKey) -> Unit) {
-    var groups by remember { mutableStateOf<List<SnippetGroup>?>(null) }
+    val groups = AppModel.snippetGroups
     var text by remember { mutableStateOf("") }
     var label by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { groups = runCatching { SnippetGroup.load() }.getOrDefault(emptyList()) }
     Column(Modifier.padding(horizontal = 16.dp)) {
-        val g = groups
-        if (g == null) {
-            CircularProgressIndicator(Modifier.padding(24.dp).align(Alignment.CenterHorizontally), color = colors.accent)
-        } else if (g.all { it.snippets.isEmpty() }) {
+        if (groups.isEmpty()) {
             Text(t("No snippets"), color = colors.secondary, fontSize = 15.sp, modifier = Modifier.padding(16.dp, 22.dp))
         } else {
-            for (group in g) {
-                if (group.snippets.isEmpty()) continue
+            for (group in groups) {
                 Text((group.name ?: t("My snippets")).uppercase(), color = colors.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp))
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.cell)) {
                     group.snippets.forEachIndexed { i, s ->
-                        Cell(last = i == group.snippets.lastIndex, onClick = { pick(BarKey(BarKey.Kind.Snippet, label = s.name, value = s.command)) }) {
-                            CellText(s.name, s.command, mono = true)
+                        Cell(last = i == group.snippets.lastIndex, onClick = { pick(BarKey(BarKey.Kind.Snippet, label = s.name, snippetVault = group.id, snippetId = s.id)) }) {
+                            Column(Modifier.weight(1f)) {
+                                Row { CellText(s.name, s.command, mono = true) }
+                                SnippetTags(s)
+                            }
                         }
                     }
                 }

@@ -17,6 +17,7 @@ data class Host(
     val access: String? = null,
     /** The user from this person's settings of its group (theirs, then the shared one's), which connecting uses first. */
     val groupUser: String? = null,
+    val tags: List<String> = emptyList(),
 ) {
     /** May this person change it: move it, edit it, delete it. */
     val editable: Boolean get() = access == null || access == "edit"
@@ -38,6 +39,7 @@ data class Host(
             vaultId = vault,
             order = m.double("order"),
             access = access,
+            tags = m["tags"].list().filterIsInstance<String>(),
         )
     }
 }

@@ -142,6 +142,9 @@
 /* Snippets */
 "Snippets" = "Fragmentos";
 "My snippets" = "Mis fragmentos";
+"Host tags (match any)" = "Etiquetas del host (cualquiera)";
+"All hosts" = "Todos los hosts";
+"Tags (comma-separated)" = "Etiquetas (separadas por comas)";
 "No snippets" = "No hay fragmentos";
 "New snippet" = "Nuevo fragmento";
 "Edit snippet" = "Editar fragmento";

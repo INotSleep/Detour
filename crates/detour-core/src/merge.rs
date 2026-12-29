@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     fn snip(id: &str, command: &str) -> Snippet {
-        Snippet { id: id.into(), name: id.into(), command: command.into(), by_agent: None }
+        Snippet { id: id.into(), name: id.into(), command: command.into(), tags: vec![], by_agent: None }
     }
 
     fn of(snippets: Vec<Snippet>) -> VaultUpdate {

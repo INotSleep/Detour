@@ -45,7 +45,15 @@ enum MainTab: String, CaseIterable, Identifiable {
 final class AppModel: ObservableObject {
     enum Phase { case loading, setup, locked, ready }
 
-    @Published var phase: Phase = .loading
+    @Published var phase: Phase = .loading {
+        didSet {
+            if phase == .locked {
+                snippetGroups = []
+                for terminal in terminals { terminal.snippetGroups = [] }
+            }
+        }
+    }
+    @Published private(set) var snippetGroups: [SnippetGroup] = []
     @Published var sections: [HostSection] = []
     @Published var sync: SyncStatus?
     /// Drives to sign in to again: the vault's sync or a team is kept there.
@@ -188,7 +196,11 @@ final class AppModel: ObservableObject {
     private func loadAll() async {
         let began = shownAt
         var all: [VaultHosts] = []
+        var snippets: [SnippetGroup] = []
         if let personal = try? await Core.shared.call("vault_get", as: VaultView.self) {
+            if let mine = personal.snippets, !mine.isEmpty {
+                snippets.append(SnippetGroup(id: VaultData.personal, name: nil, snippets: mine))
+            }
             all.append(VaultHosts(id: VaultData.personal, name: nil, role: nil, hosts: personal.hosts.map { h in var h = h; h.vaultId = VaultData.personal; return h }, groups: personal.groups ?? [], layout: nil))
         }
         var signIns: [CoreErrorInfo?] = []
@@ -203,6 +215,9 @@ final class AppModel: ObservableObject {
                     h.vaultId = v.id
                     h.access = levels[h.id] ?? "none"
                     return h
+                }
+                if let shared = v.data.snippets, !shared.isEmpty {
+                    snippets.append(SnippetGroup(id: v.id, name: v.name, snippets: shared))
                 }
                 all.append(VaultHosts(id: v.id, name: v.name, role: me?.role, hosts: hosts, groups: v.data.groups ?? [], layout: v.layout?.groups))
                 signIns.append(v.remote?.error)
@@ -228,6 +243,10 @@ final class AppModel: ObservableObject {
                     return h
                 }
                 return next
+            }
+            if phase == .ready {
+                snippetGroups = snippets
+                for terminal in terminals { updateSnippets(terminal) }
             }
             sections = vaults.flatMap { v in
                 Groups.list(v.hosts, v.groups, withEmpty: false).map { g in
@@ -332,8 +351,17 @@ final class AppModel: ObservableObject {
 
     // MARK: terminals
 
+    /// Tags may change while a session stays open. Use the current host in its own vault.
+    private func updateSnippets(_ terminal: TerminalSession) {
+        let host = terminal.host
+        let current = vaults.first { $0.id == host.vaultId }?.hosts.first { $0.id == host.id }
+        let tags = Set((current?.tags ?? []).map(HostTags.key).filter { !$0.isEmpty })
+        terminal.snippetGroups = snippetGroups.compactMap { $0.matching(tags) }
+    }
+
     func open(_ host: Host) {
         let t = TerminalSession(host: host)
+        updateSnippets(t)
         sessions.append(.terminal(t))
         current = t.id
         showTerminals = true

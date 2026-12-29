@@ -110,6 +110,7 @@ pub const LANG: T = T {
     allow_question: "允许？[y/N] ",
     snippet_by_agent: "修改了这个代码片段：",
     snippet_run_question: "运行？[y/N] ",
+    snippet_wrong_host: "此主机不含该代码片段的任何标签",
     snippet_needs_terminal: "AI 智能体修改了这个代码片段：请在终端中运行，查看后确认",
     allow_command_question: "允许？[y/N，a：对此智能体始终允许] ",
     allowed: "已允许",

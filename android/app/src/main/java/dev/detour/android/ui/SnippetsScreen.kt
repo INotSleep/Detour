@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -36,11 +35,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.detour.android.AppModel
-import dev.detour.android.MainTab
 import dev.detour.android.core.CoreFailure
 import dev.detour.android.core.PersonalVault
 import dev.detour.android.core.Snippet
-import dev.detour.android.core.SnippetGroup
+import dev.detour.android.core.VaultData
+import dev.detour.android.core.str
 import dev.detour.android.core.t
 import dev.detour.android.terminal.Clipboard
 import kotlinx.coroutines.delay
@@ -53,9 +52,9 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SnippetsScreen() {
-    /** Null until the first load. */
-    var mine by remember { mutableStateOf<List<Snippet>?>(null) }
-    var teams by remember { mutableStateOf<List<SnippetGroup>>(emptyList()) }
+    val groups = AppModel.snippetGroups
+    val mine = groups.firstOrNull { it.id == VaultData.PERSONAL }?.snippets.orEmpty()
+    val teams = groups.filter { it.id != VaultData.PERSONAL }
     /** The editor: a snippet to change, or one with no id for a new one. */
     var editing by remember { mutableStateOf(if (dev.detour.android.Shots.at("snippet-new")) Snippet("", "", "") else null) }
     /** A team's snippet, shown to read and copy. */
@@ -64,29 +63,23 @@ fun SnippetsScreen() {
     var historyOf by remember { mutableStateOf<Pair<String, Snippet>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     /** A snippet just deleted, for Undo. */
-    var deleted by remember { mutableStateOf<Snippet?>(null) }
+    var deleted by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val refresh = rememberPullToRefreshState()
 
-    suspend fun load() {
-        mine = SnippetGroup.personal()
-        teams = SnippetGroup.teams()
-    }
-
     fun failure(e: Exception) = if (e is CoreFailure) e["message"] ?: e.kind else e.message
 
     fun delete(s: Snippet) {
-        deleted = s
         scope.launch {
             try {
-                PersonalVault.remove("snippets", s.id)
+                deleted = PersonalVault.remove("snippets", s.id)
                 error = null
             } catch (e: Exception) {
                 error = failure(e)
                 deleted = null
             }
-            load()
+            AppModel.reload()
         }
     }
 
@@ -95,17 +88,14 @@ fun SnippetsScreen() {
         deleted = null
         scope.launch {
             try {
-                PersonalVault.save("snippets", mapOf("id" to d.id, "name" to d.name, "command" to d.command))
+                PersonalVault.save("snippets", d)
             } catch (e: Exception) {
                 error = failure(e)
             }
-            load()
+            AppModel.reload()
         }
     }
 
-    // The tab stays alive behind the others: read again when it comes back and when the vault
-    // changes (a sync, another device), as the host list does.
-    LaunchedEffect(AppModel.sections, AppModel.tab == MainTab.Snippets) { load() }
     LaunchedEffect(deleted) {
         if (deleted != null) { delay(5000); deleted = null }
     }
@@ -117,7 +107,7 @@ fun SnippetsScreen() {
             }
             PullToRefreshBox(
                 refreshing,
-                onRefresh = { scope.launch { refreshing = true; load(); refreshing = false } },
+                onRefresh = { scope.launch { refreshing = true; AppModel.reload(); refreshing = false } },
                 Modifier.weight(1f).fillMaxWidth(),
                 state = refresh,
                 indicator = {
@@ -125,20 +115,13 @@ fun SnippetsScreen() {
                 },
             ) {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    val m = mine
-                    if (m == null) {
-                        item {
-                            Box(Modifier.fillMaxWidth().padding(top = 160.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = colors.secondary)
-                            }
-                        }
-                    } else if (m.isEmpty() && teams.isEmpty()) {
+                    if (groups.isEmpty()) {
                         item { EmptyState(Icons.Outlined.Code, t("No snippets"), t("New snippet")) { editing = Snippet("", "", "") } }
                     }
-                    if (!m.isNullOrEmpty()) {
+                    if (mine.isNotEmpty()) {
                         section(if (teams.isEmpty()) null else t("My snippets"), key = "personal") {
-                            m.forEachIndexed { i, s ->
-                                SnippetRow(s, last = i == m.lastIndex, open = { editing = s }, edit = { editing = s }, delete = { delete(s) })
+                            mine.forEachIndexed { i, s ->
+                                SnippetRow(s, last = i == mine.lastIndex, open = { editing = s }, edit = { editing = s }, delete = { delete(s) })
                             }
                         }
                     }
@@ -154,11 +137,11 @@ fun SnippetsScreen() {
                 }
             }
         }
-        UndoBar(deleted?.let { t("Deleted %@", it.name) }, Modifier.align(Alignment.BottomCenter)) { undo() }
+        UndoBar(deleted?.str("name")?.let { t("Deleted %@", it) }, Modifier.align(Alignment.BottomCenter)) { undo() }
     }
-    editing?.let { s -> SnippetEditor(s.takeIf { it.id.isNotEmpty() }, saved = { load() }) { editing = null } }
+    editing?.let { s -> SnippetEditor(s.takeIf { it.id.isNotEmpty() }, saved = { AppModel.reload() }) { editing = null } }
     viewing?.let { s -> SnippetViewer(s) { viewing = null } }
-    historyOf?.let { (team, s) -> RecordHistorySheet(team, s.id, s.name) { historyOf = null; scope.launch { load() } } }
+    historyOf?.let { (team, s) -> RecordHistorySheet(team, s.id, s.name) { historyOf = null; scope.launch { AppModel.reload() } } }
 }
 
 /** A snippet's name and its command under it; a long press shows what iOS puts in a swipe. */
@@ -171,6 +154,7 @@ private fun SnippetRow(s: Snippet, last: Boolean, open: () -> Unit, edit: (() ->
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(s.name, color = colors.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s.command, color = colors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    SnippetTags(s)
                     s.byAgent?.let { Text(t("Changed by %@", it), color = colors.secondary, fontSize = 12.sp) }
                 }
             }
@@ -181,5 +165,12 @@ private fun SnippetRow(s: Snippet, last: Boolean, open: () -> Unit, edit: (() ->
             if (history != null) DropdownMenuItem(leadingIcon = menuIcon("History"), text = { Text(t("History")) }, onClick = { menu = false; history() })
             if (delete != null) DropdownMenuItem(leadingIcon = menuIcon("Delete"), text = { Text(t("Delete"), color = colors.red) }, onClick = { menu = false; delete() })
         }
+    }
+}
+
+@Composable
+internal fun SnippetTags(s: Snippet) {
+    if (s.tags.isNotEmpty()) {
+        Text(s.tags.joinToString(", "), color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

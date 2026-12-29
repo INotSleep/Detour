@@ -8,6 +8,7 @@ struct Host: Decodable, Identifiable, Hashable {
     let address: String
     let port: Int
     let user: String
+    let tags: [String]?
     var own: OwnLogin?
     /// Its place in its group; hosts without one come after, as they are.
     var order: Double?
@@ -27,7 +28,7 @@ struct Host: Decodable, Identifiable, Hashable {
         let active: Bool?
     }
 
-    enum CodingKeys: String, CodingKey { case id, group, label, address, port, user, own, order }
+    enum CodingKeys: String, CodingKey { case id, group, label, address, port, user, tags, own, order }
 
     /// The login used to connect: this person's group settings, then their own login on a team
     /// host while it is on, then the host's.
@@ -37,6 +38,7 @@ struct Host: Decodable, Identifiable, Hashable {
 struct VaultView: Decodable {
     let hosts: [Host]
     var groups: [HostGroup]?
+    var snippets: [Snippet]?
 }
 
 /// A vault's record of a group: its place among the others (its hosts name it).

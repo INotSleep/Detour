@@ -1,11 +1,12 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
-import { Bot, Code, Download, Ellipsis, Folder, FolderSync, Heart, History, Info, Keyboard, Lock, Pencil, Play, Plus, RefreshCw, SlidersHorizontal, SquareTerminal, Trash2, type LucideIcon } from "lucide-react";
+import { Bot, Code, Download, Ellipsis, Folder, FolderSync, Heart, History, Info, Keyboard, Lock, Pencil, Play, Plus, RefreshCw, SlidersHorizontal, SquareTerminal, Tags, Trash2, type LucideIcon } from "lucide-react";
 import { languages, locale, useT } from "../i18n";
 import { api, errorText, isCoreError } from "../lib/api";
 import { uid, useStore } from "../lib/store";
 import { atLeast, writable } from "../lib/teams";
 import { ShortcutsSetting } from "./Shortcuts";
-import type { AgentMark, Snippet } from "../lib/types";
+import type { AgentMark, Host, Snippet } from "../lib/types";
+import { TagField, uniqueTags } from "./TagField";
 import { Button, Empty, Field, IconButton, Menu, Modal, PageHeader, PasswordInput, Segmented, Switch } from "./ui";
 import { AgentsSettings, McpClients, marked } from "./Agents";
 import { SyncSettings } from "./SyncSettings";
@@ -18,6 +19,12 @@ import { RecordHistoryDialog } from "./TeamHistory";
 const KOFI = "https://ko-fi.com/inotsleep";
 
 /* ---------- snippets ---------- */
+
+function snippetTargets(s: Snippet, hosts: Host[]) {
+  if (!s.tags?.length) return hosts;
+  const tags = new Set(s.tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean));
+  return hosts.filter((h) => h.tags.some((tag) => tags.has(tag.trim().toLowerCase())));
+}
 
 export function SnippetsView() {
   const { ws, vault, update, toast, connect } = useStore();
@@ -43,7 +50,7 @@ export function SnippetsView() {
   const hosts = ws.hosts.filter((h) => h.vaultId === vault.id);
 
   const remove = (s: Snippet) => {
-    update((w) => ({ ...w, snippets: w.snippets.filter((x) => x.id !== s.id) }));
+    update((w) => ({ ...w, snippets: w.snippets.filter((x) => x.id !== s.id || x.vaultId !== s.vaultId) }));
     toast({ text: t.removed(s.name), action: { label: t.restore, run: () => update((w) => ({ ...w, snippets: [...w.snippets, s] })) } });
   };
 
@@ -58,11 +65,15 @@ export function SnippetsView() {
       <div className="rows">
         {snippets.map((s) => {
           const canEdit = atLeast(s.access, "edit");
+          const targets = snippetTargets(s, hosts);
           return (
           <div className="item-row" key={s.id} onDoubleClick={() => canEdit && setEditing(s)}>
             <span className="item-icon"><Code size={15} /></span>
             <div className="item-main">
-              <span className="item-title">{s.name}</span>
+              <span className="item-title">
+                {s.name}
+                {!!s.tags?.length && <span className="chip snippet-tags" title={s.tags.join(", ")}><Tags size={12} /><span>{s.tags.join(", ")}</span></span>}
+              </span>
               <span className="item-sub mono">{s.command}</span>
             </div>
             {s.byAgent && (
@@ -72,11 +83,12 @@ export function SnippetsView() {
               </span>
             )}
             <div className="row-actions visible">
-              {hosts.length > 0 && (
+              {!!s.tags?.length && !targets.length && <span className="item-meta">{t.noMatchingHosts}</span>}
+              {targets.length > 0 && (
                 <Menu
                   header={t.runOn}
                   trigger={(toggle, open) => <Button size="sm" icon={Play} className={open ? "pressed" : ""} onClick={toggle}>{t.run}</Button>}
-                  items={hosts.map((h) => ({ label: h.label, hint: h.online === false ? t.unavailable : undefined, onSelect: () => void run(s, h.id) }))}
+                  items={() => targets.map((h) => ({ label: h.label, hint: h.online === false ? t.unavailable : undefined, onSelect: () => void run(s, h.id) }))}
                 />
               )}
               {(canEdit || history) && (
@@ -106,6 +118,12 @@ export function SnippetsView() {
           onSubmit={() => {
             const { snippet, hostId } = asking;
             setAsking(null);
+            // The vault may have synced while the confirmation was open.
+            const current = snippets.find((s) => s.id === snippet.id && s.vaultId === snippet.vaultId);
+            if (!current || current.command !== snippet.command || !snippetTargets(current, hosts).some((h) => h.id === hostId)) {
+              toast({ text: t.noMatchingHosts, tone: "error" });
+              return;
+            }
             void api.snippetAck(snippet).then(
               () => connect(hostId, snippet.command),
               (e) => toast({ text: errorText(e), tone: "error" }),
@@ -131,15 +149,18 @@ function SnippetDialog({ snippet, onClose }: { snippet: Snippet | null; onClose:
   const t = all.settings.snippets;
   const [name, setName] = useState(snippet?.name ?? "");
   const [command, setCommand] = useState(snippet?.command ?? "");
+  const [tagText, setTagText] = useState(snippet?.tags?.join(", ") ?? "");
+  const tags = uniqueTags(tagText.split(","));
   const valid = name.trim() && command.trim();
 
   const submit = () => {
     if (!valid) return;
+    const fields = { name: name.trim(), command: command === snippet?.command ? command : command.trim(), tags };
     if (snippet) {
-      update((w) => ({ ...w, snippets: w.snippets.map((s) => (s.id === snippet.id ? { ...s, name: name.trim(), command: command.trim() } : s)) }));
+      update((w) => ({ ...w, snippets: w.snippets.map((s) => (s.id === snippet.id && s.vaultId === snippet.vaultId ? { ...s, ...fields } : s)) }));
       toast({ text: t.saved, tone: "success" });
     } else {
-      update((w) => ({ ...w, snippets: [...w.snippets, { id: uid("s"), vaultId: vault.id, name: name.trim(), command: command.trim() }] }));
+      update((w) => ({ ...w, snippets: [...w.snippets, { id: uid("s"), vaultId: vault.id, ...fields }] }));
       toast({ text: t.created(name.trim()), tone: "success" });
     }
     onClose();
@@ -172,6 +193,7 @@ function SnippetDialog({ snippet, onClose }: { snippet: Snippet | null; onClose:
           spellCheck={false}
         />
       </Field>
+      <TagField label={t.hostTags} placeholder={t.allHosts} value={tagText} onChange={setTagText} />
     </Modal>
   );
 }

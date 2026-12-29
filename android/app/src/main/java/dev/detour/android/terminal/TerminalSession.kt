@@ -1,5 +1,6 @@
 package dev.detour.android.terminal
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,6 +10,7 @@ import dev.detour.android.AppModel
 import dev.detour.android.core.Core
 import dev.detour.android.core.CoreFailure
 import dev.detour.android.core.Host
+import dev.detour.android.core.Snippet
 import dev.detour.android.core.bool
 import dev.detour.android.core.obj
 import dev.detour.android.core.str
@@ -36,6 +38,13 @@ class TerminalSession(val host: Host) {
     val id: UUID = UUID.randomUUID()
     var state by mutableStateOf<State>(State.Connecting)
     var title by mutableStateOf(host.label)
+    /** Tags can change while a session stays open. Resolve the host in its own vault. */
+    val snippetGroups by derivedStateOf {
+        val current = AppModel.vaults.firstOrNull { it.id == host.vaultId }?.hosts?.firstOrNull { it.id == host.id }
+        val tags = current?.tags.orEmpty().map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        AppModel.snippetGroups.mapNotNull { it.matching(tags) }
+    }
+
     /** Ctrl and Alt from the key bar, for the next key typed. */
     var ctrl by mutableStateOf(false)
     var alt by mutableStateOf(false)
@@ -189,6 +198,10 @@ class TerminalSession(val host: Host) {
         alt = false
         input(out)
     }
+
+    /** Check again after a possible confirmation or a sync. */
+    fun allows(snippet: Snippet, vault: String): Boolean =
+        snippetGroups.any { it.id == vault && it.snippets.any { s -> s.id == snippet.id && s.command == snippet.command } }
 
     /** Types a snippet's command and presses Enter (each line of a longer one too). */
     fun run(command: String) {

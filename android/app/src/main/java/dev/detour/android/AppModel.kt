@@ -20,6 +20,7 @@ import dev.detour.android.core.MyGroup
 import dev.detour.android.core.VaultData
 import dev.detour.android.core.VaultHosts
 import dev.detour.android.core.HostSection
+import dev.detour.android.core.SnippetGroup
 import dev.detour.android.core.SyncStatus
 import dev.detour.android.core.bool
 import dev.detour.android.core.double
@@ -68,7 +69,15 @@ object AppModel {
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    var phase by mutableStateOf(Phase.Loading)
+    private var currentPhase by mutableStateOf(Phase.Loading)
+    var phase: Phase
+        get() = currentPhase
+        private set(value) {
+            currentPhase = value
+            if (value == Phase.Locked) snippetGroups = emptyList()
+        }
+    var snippetGroups by mutableStateOf<List<SnippetGroup>>(emptyList())
+        private set
     var sections by mutableStateOf<List<HostSection>>(emptyList())
     /** The personal vault and the teams, with their hosts, groups and this person's own grouping. */
     var vaults by mutableStateOf<List<VaultHosts>>(emptyList())
@@ -234,7 +243,9 @@ object AppModel {
     private suspend fun load() {
         val began = shownAt
         val all = ArrayList<VaultHosts>()
+        val snippets = ArrayList<SnippetGroup>()
         runCatching { Core.call("vault_get").obj() }.getOrNull()?.let { v ->
+            SnippetGroup.from(VaultData.PERSONAL, null, v)?.let { snippets += it }
             all += VaultHosts(VaultData.PERSONAL, null, null, v["hosts"].list().map { Host.from(it.obj(), VaultData.PERSONAL) }, v["groups"].list().map { HostGroup.from(it.obj()) }, null)
         }
         val signIns = ArrayList<ErrorDetail?>()
@@ -244,6 +255,7 @@ object AppModel {
             val me = view["members"].list().map { it.obj() }.firstOrNull { it.bool("isYou") == true }
             val levels = view["access"].list().map { it.obj() }.filter { it.str("member") == me?.str("id") }.associate { (it.str("record") ?: "") to (it.str("level") ?: "none") }
             val data = view["data"].obj()
+            SnippetGroup.from(id, view.str("name"), data)?.let { snippets += it }
             all += VaultHosts(
                 id, view.str("name") ?: "", me?.str("role"),
                 data["hosts"].list().map { h -> h.obj().let { Host.from(it, id, levels[it.str("id")] ?: "none") } },
@@ -266,6 +278,7 @@ object AppModel {
                     login?.str("user")?.takeIf { it.isNotEmpty() }?.let { h.copy(groupUser = it) } ?: h
                 })
             }
+            if (phase == Phase.Ready) snippetGroups = snippets
             sections = vaults.flatMap { v ->
                 Groups.list(v.hosts, v.groups, false).map { g ->
                     HostSection("${v.id}/${g.name}", listOfNotNull(v.name, g.name.ifEmpty { null }).joinToString(" / "), g.hosts)

@@ -110,6 +110,7 @@ pub const LANG: T = T {
     allow_question: "¿Permitir? [y/N] ",
     snippet_by_agent: "modificó este fragmento:",
     snippet_run_question: "¿Ejecutarlo? [y/N] ",
+    snippet_wrong_host: "El host no tiene ninguna de las etiquetas del fragmento",
     snippet_needs_terminal: "Un agente de IA modificó este fragmento: ejecútalo en una terminal para verlo y confirmarlo",
     allow_command_question: "¿Permitir? [y/N, a: siempre para este agente] ",
     allowed: "Permitido",

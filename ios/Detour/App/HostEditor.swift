@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Adds a host to a vault (the personal one or a team's), or changes one. Fields the phone doesn't show (proxy,
-/// tags, ssh-agent forwarding...) are kept as they are.
+/// ssh-agent forwarding...) are kept as they are.
 struct HostEditor: View {
     /// The host to change; nil adds one.
     let hostId: String?
@@ -16,6 +16,7 @@ struct HostEditor: View {
     @State private var port = "22"
     @State private var user = ""
     @State private var group = ""
+    @State private var tags = ""
     @State private var auth = "password"
     @State private var keyId = ""
     @State private var password = ""
@@ -97,6 +98,7 @@ struct HostEditor: View {
                             Button(g) { group = g }
                         }
                     }
+                    HostTagField(placeholder: "Tags (comma-separated)", text: $tags, vault: vault)
                 }
                 Section {
                     Picker("Proxy", selection: $route) {
@@ -144,6 +146,7 @@ struct HostEditor: View {
             port = String(h["port"] as? Int ?? 22)
             user = h["user"] as? String ?? ""
             group = h["group"] as? String ?? ""
+            tags = (h["tags"] as? [String] ?? []).joined(separator: ", ")
             hasPassword = h["hasPassword"] as? Bool ?? false
             let a = h["auth"] as? PersonalVault.JSON ?? [:]
             auth = a["type"] as? String ?? "password"
@@ -187,12 +190,15 @@ struct HostEditor: View {
         busy = true
         error = nil
         let a = address.trimmingCharacters(in: .whitespaces)
-        var h = original ?? ["id": PersonalVault.newId(), "tags": [String]()]
+        var h = original ?? ["id": PersonalVault.newId()]
         h["address"] = a
         h["label"] = label.trimmingCharacters(in: .whitespaces).isEmpty ? a : label.trimmingCharacters(in: .whitespaces)
         h["port"] = port
         h["user"] = user.trimmingCharacters(in: .whitespaces)
         h["group"] = group.trimmingCharacters(in: .whitespaces)
+        if tags != (original?["tags"] as? [String])?.joined(separator: ", ") {
+            h["tags"] = HostTags.parse(tags)
+        }
         // Unchanged, the host keeps what older versions on other devices know how to reach it by.
         if route != routeBefore {
             if route.hasPrefix("p:") {

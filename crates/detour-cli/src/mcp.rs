@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Span, Instant};
 
-use detour_core::model::{Tunnel, TunnelKind};
+use detour_core::model::{Snippet, Tunnel, TunnelKind};
 use detour_ipc::Client;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -301,7 +301,7 @@ fn snippet_label(x: &Value) -> String {
 
 /// A vault's snippets among agent_snippets, as the vault keeps them.
 fn snippets_in(all: &Value, vault: &str) -> Vec<Value> {
-    all.as_array().into_iter().flatten().filter(|x| x["vaultId"] == vault).map(|x| json!({ "id": x["id"], "name": x["name"], "command": x["command"] })).collect()
+    all.as_array().into_iter().flatten().filter(|x| x["vaultId"] == vault).map(|x| json!({ "id": x["id"], "name": x["name"], "command": x["command"], "tags": x["tags"] })).collect()
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -722,25 +722,33 @@ impl Detour {
         self.with_tokens(|g| g.hosts.iter().any(|h| (h.0.clone(), h.1.clone()) == key), method, params).await
     }
 
-    /// A session of this agent: the token that owns it.
-    async fn session_token(&self, id: &str) -> Result<String, String> {
+    /// A session of this agent and the token that owns it.
+    async fn session_info(&self, id: &str) -> Result<(String, Value), String> {
         for g in self.grants().await {
             if let Ok(list) = self.core("agent_sessions", json!({ "token": g.secret })).await
-                && list.as_array().into_iter().flatten().any(|x| x["id"] == id)
+                && let Some(info) = list.as_array().into_iter().flatten().find(|x| x["id"] == id)
             {
-                return Ok(g.secret);
+                return Ok((g.secret, info.clone()));
             }
         }
         Err(explain(&json!({ "kind": "notYourSession" })))
     }
 
     /// The session to run something in: the one named, or one of this agent's on the host (opened if none).
-    async fn session_for(&self, session_id: Option<String>, host: Option<String>) -> Result<(String, String), String> {
+    async fn session_for(&self, session_id: Option<String>, host: Option<String>, snippet: Option<&Snippet>) -> Result<(String, String), String> {
+        let scoped = snippet.filter(|s| !s.tags.is_empty());
         if let Some(id) = session_id {
-            return Ok((self.session_token(&id).await?, id));
+            let (token, info) = self.session_info(&id).await?;
+            if let Some(snippet) = scoped {
+                self.check_snippet_host(snippet, &s(&info["vaultId"]), &s(&info["hostId"])).await?;
+            }
+            return Ok((token, id));
         }
         let Some(host) = host else { return Err("Give session_id, or host.".into()) };
         let h = self.host(&host).await?;
+        if let Some(snippet) = scoped {
+            self.check_snippet_host(snippet, &h.0, &h.1).await?;
+        }
         for g in self.grants().await {
             if let Ok(list) = self.core("agent_sessions", json!({ "token": g.secret })).await
                 && let Some(x) = list.as_array().into_iter().flatten().find(|x| x["vaultId"] == h.0.as_str() && x["hostId"] == h.1.as_str())
@@ -1031,7 +1039,7 @@ impl Detour {
 
     #[tool(annotations(read_only_hint = false, destructive_hint = false), description = "Close a session of yours.")]
     async fn close_session(&self, Parameters(a): Parameters<SessionArg>) -> Out {
-        let token = self.session_token(&a.session_id).await?;
+        let (token, _) = self.session_info(&a.session_id).await?;
         self.core("agent_session_close", json!({ "token": token, "sessionId": a.session_id })).await.map_err(|e| explain(&e))?;
         Ok("Closed.".into())
     }
@@ -1040,13 +1048,13 @@ impl Detour {
         non-interactively, beside the terminal (not typed into it); the person sees it in the session's tab. Don't run \
         commands that wait for input; use send_input for interactive programs.")]
     async fn run_command(&self, Parameters(a): Parameters<RunCommand>) -> Out {
-        let (token, session) = self.session_for(a.session_id, a.host).await?;
+        let (token, session) = self.session_for(a.session_id, a.host, None).await?;
         self.run(&token, &session, &a.command, a.timeout_secs).await
     }
 
     #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Type into the session's terminal, as the person would: for interactive programs. Read the result with read_screen.")]
     async fn send_input(&self, Parameters(a): Parameters<SendInput>) -> Out {
-        let token = self.session_token(&a.session_id).await?;
+        let (token, _) = self.session_info(&a.session_id).await?;
         let mut text = a.text;
         if a.enter.unwrap_or(true) {
             text.push('\r');
@@ -1057,7 +1065,7 @@ impl Detour {
 
     #[tool(annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false), description = "What the session's terminal shows now, as text.")]
     async fn read_screen(&self, Parameters(a): Parameters<SessionArg>) -> Out {
-        let token = self.session_token(&a.session_id).await?;
+        let (token, _) = self.session_info(&a.session_id).await?;
         let r = self.core("agent_screen", json!({ "token": token, "sessionId": a.session_id, "bytes": 256 * 1024 })).await.map_err(|e| explain(&e))?;
         let (cols, rows) = (r["cols"].as_u64().unwrap_or(120).clamp(10, 1000) as u16, r["rows"].as_u64().unwrap_or(40).clamp(5, 500) as u16);
         let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
@@ -1348,6 +1356,15 @@ impl Detour {
         self.with_tokens(fits, "agent_snippets", |token| json!({ "token": token })).await
     }
 
+    async fn check_snippet_host(&self, snippet: &Snippet, vault: &str, host: &str) -> Result<(), String> {
+        let hosts = self.all_hosts().await?;
+        let target = hosts.as_array().into_iter().flatten().find(|h| h["vaultId"] == vault && h["id"] == host);
+        if target.is_some_and(|h| snippet.matches_tags(h["tags"].as_array().into_iter().flatten().filter_map(Value::as_str))) {
+            return Ok(());
+        }
+        Err("This host has none of the snippet's tags. Check list_hosts and list_snippets.".into())
+    }
+
     /// Saves a vault's changed snippets (the person's or a team's) with this token.
     async fn put_snippets(&self, token: &str, vault: &str, base: Vec<Value>, next: Vec<Value>) -> Result<(), String> {
         let with = |snippets: Vec<Value>| json!({ "hosts": [], "keys": [], "snippets": snippets, "tunnels": [] });
@@ -1363,16 +1380,16 @@ impl Detour {
     #[tool(annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false), description = "The snippets (saved commands) you were given, the person's and their teams' (team/name); request_access asks for others.")]
     async fn list_snippets(&self) -> Out {
         let (_, all) = self.snippets(|g| g.allows("snippets:run") || g.allows("snippets:edit")).await?;
-        let list: Vec<Value> = all.as_array().into_iter().flatten().map(|x| json!({ "name": snippet_label(x), "command": x["command"] })).collect();
+        let list: Vec<Value> = all.as_array().into_iter().flatten().map(|x| json!({ "name": snippet_label(x), "command": x["command"], "tags": x["tags"] })).collect();
         Ok(serde_json::to_string_pretty(&list).unwrap_or_default())
     }
 
     #[tool(annotations(read_only_hint = false, destructive_hint = true), description = "Run a snippet you were given in a session, like run_command (needs snippets:run, and access to the host).")]
     async fn run_snippet(&self, Parameters(a): Parameters<RunSnippet>) -> Out {
         let (_, all) = self.snippets(|g| g.allows("snippets:run") || g.allows("snippets:edit")).await?;
-        let command = s(&find_snippet(&all, &a.name)?["command"]);
-        let (token, session) = self.session_for(a.session_id, a.host).await?;
-        self.run(&token, &session, &command, None).await
+        let snippet: Snippet = serde_json::from_value(find_snippet(&all, &a.name)?.clone()).map_err(|_| "Cannot read this snippet.")?;
+        let (token, session) = self.session_for(a.session_id, a.host, Some(&snippet)).await?;
+        self.run(&token, &session, &snippet.command, None).await
     }
 
     /* ---------- the vault (vault:edit) ---------- */
@@ -1867,7 +1884,7 @@ mod tests {
     async fn an_agent_lists_changes_adds_and_removes_the_snippets_it_was_given() {
         let core = Core::start().await;
         let v = core.me.call("vault_get", json!({})).await.unwrap();
-        let update = json!({ "hosts": v["hosts"], "keys": [], "snippets": [{ "id": "s1", "name": "restart", "command": "systemctl restart api" }, { "id": "s2", "name": "other", "command": "id" }], "tunnels": [] });
+        let update = json!({ "hosts": v["hosts"], "keys": [], "snippets": [{ "id": "s1", "name": "restart", "command": "systemctl restart api", "tags": ["api"] }, { "id": "s2", "name": "other", "command": "id" }], "tunnels": [] });
         core.me.call("vault_put", json!({ "update": update })).await.unwrap();
         core.granted().await;
         // Hosts, but no snippet: told how to ask.
@@ -1880,6 +1897,9 @@ mod tests {
         let names = |out: String| serde_json::from_str::<Value>(&out).unwrap().as_array().unwrap().iter().map(|x| s(&x["name"])).collect::<Vec<_>>();
         assert_eq!(names(core.agent.list_snippets().await.unwrap()), ["restart"]);
 
+        let run = RunSnippet { name: "restart".into(), host: Some("web".into()), session_id: None };
+        assert!(core.agent.run_snippet(Parameters(run)).await.unwrap_err().contains("tags"));
+
         let add = AddSnippet { name: "logs".into(), command: "journalctl -u api".into(), team: None };
         assert_eq!(core.agent.add_snippet(Parameters(add)).await.unwrap(), "Saved.");
         assert_eq!(names(core.agent.list_snippets().await.unwrap()), ["restart", "logs"]);
@@ -1890,6 +1910,7 @@ mod tests {
         assert!(core.agent.update_snippet(Parameters(other)).await.unwrap_err().contains("no snippet called other"));
 
         let mine = core.me.call("vault_get", json!({})).await.unwrap();
+        assert_eq!(mine["snippets"][0]["tags"], json!(["api"]));
         let list: Vec<(String, String)> = mine["snippets"].as_array().unwrap().iter().map(|x| (s(&x["name"]), s(&x["command"]))).collect();
         assert_eq!(list, [("restart".into(), "systemctl restart api web".into()), ("other".into(), "id".into())]);
     }

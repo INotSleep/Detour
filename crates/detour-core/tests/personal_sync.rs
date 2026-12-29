@@ -112,7 +112,7 @@ async fn edits_and_deletes_travel_both_ways() {
 
     // A new snippet and a deleted key.
     edit(&desktop, |u| {
-        u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df -h".into(), by_agent: None });
+        u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df -h".into(), tags: vec![], by_agent: None });
         u.keys.clear();
     });
     laptop.lock().unwrap().sync_personal().unwrap();
@@ -403,7 +403,7 @@ async fn many_deletions_from_another_device_wait_for_the_person() {
     // All hosts at once wait: nothing is deleted or sent until the person agrees.
     edit(&desktop, |u| u.hosts.clear());
     desktop.lock().unwrap().sync_personal().unwrap();
-    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df".into(), by_agent: None }));
+    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "disk".into(), command: "df".into(), tags: vec![], by_agent: None }));
     let r = laptop.lock().unwrap().sync_personal();
     assert!(matches!(r, Err(Error::SyncDeletes { count: 3 })), "{r:?}");
     assert_eq!(labels(&laptop), ["db", "web2", "web3"]);
@@ -458,14 +458,19 @@ async fn an_agents_mark_on_a_snippet_and_its_going_reach_the_other_device() {
     sync::join_folder_sync(&desktop, folder, code.code, true).await.unwrap();
 
     // As the core writes an agent's edit: the snippet with its mark.
-    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "deploy".into(), command: "make deploy".into(), by_agent: Some(AgentMark { agent: "Codex".into(), at: 7 }) }));
+    edit(&laptop, |u| u.snippets.push(Snippet { id: "s1".into(), name: "deploy".into(), command: "make deploy".into(), tags: vec!["web".into()], by_agent: Some(AgentMark { agent: "Codex".into(), at: 7 }) }));
     laptop.lock().unwrap().sync_personal().unwrap();
     desktop.lock().unwrap().sync_personal().unwrap();
     assert_eq!(desktop.lock().unwrap().snippet_mark("personal", "s1").unwrap().map(|m| m.agent), Some("Codex".into()));
+
+    assert_eq!(desktop.lock().unwrap().view().unwrap().snippets[0].tags, ["web"]);
+    edit(&desktop, |u| u.snippets[0].tags.clear());
+    assert!(desktop.lock().unwrap().snippet_mark("personal", "s1").unwrap().is_some());
 
     // Said yes to on the desktop: the laptop no longer asks either.
     desktop.lock().unwrap().snippet_ack("personal", "s1").unwrap();
     desktop.lock().unwrap().sync_personal().unwrap();
     laptop.lock().unwrap().sync_personal().unwrap();
     assert!(laptop.lock().unwrap().snippet_mark("personal", "s1").unwrap().is_none());
+    assert!(laptop.lock().unwrap().view().unwrap().snippets[0].tags.is_empty());
 }

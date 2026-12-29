@@ -284,6 +284,8 @@ export interface Snippet {
   vaultId: string;
   name: string;
   command: string;
+  /** A host needs any of these tags. Empty or absent matches every host. */
+  tags?: string[];
   /** The AI agent that last made or changed it, until a person changes it or says to run it. */
   byAgent?: AgentMark | null;
   /** Team only: your access. */

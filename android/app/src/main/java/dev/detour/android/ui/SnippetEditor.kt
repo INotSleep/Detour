@@ -42,13 +42,18 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.detour.android.core.CoreFailure
+import dev.detour.android.core.HostTags
 import dev.detour.android.core.PersonalVault
 import dev.detour.android.core.Snippet
+import dev.detour.android.core.list
+import dev.detour.android.core.obj
+import dev.detour.android.core.str
 import dev.detour.android.core.t
 import dev.detour.android.terminal.Clipboard
 import kotlinx.coroutines.launch
@@ -58,6 +63,7 @@ import kotlinx.coroutines.launch
 internal fun SnippetEditor(snippet: Snippet?, saved: suspend () -> Unit, close: () -> Unit) {
     var name by remember { mutableStateOf(snippet?.name ?: "") }
     var command by remember { mutableStateOf(snippet?.command ?: "") }
+    var tags by remember { mutableStateOf(TextFieldValue(snippet?.tags.orEmpty().joinToString(", "))) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -74,10 +80,17 @@ internal fun SnippetEditor(snippet: Snippet?, saved: suspend () -> Unit, close: 
         if (!ready || busy) return
         busy = true
         error = null
-        val item = mapOf("id" to (snippet?.id ?: PersonalVault.newId()), "name" to name.trim(), "command" to command)
+        val id = snippet?.id ?: PersonalVault.newId()
+        val fields = mapOf("id" to id, "name" to name.trim(), "command" to command, "tags" to HostTags.parse(tags.text))
         scope.launch {
             try {
-                PersonalVault.save("snippets", item)
+                PersonalVault.edit { vault ->
+                    val items = vault["snippets"].list().map { it.obj() }.toMutableList()
+                    val i = items.indexOfFirst { it.str("id") == id }
+                    // Keep the agent mark when only the tags change.
+                    if (i < 0) items.add(fields) else items[i] = items[i] + fields
+                    vault["snippets"] = items
+                }
                 saved()
                 close()
             } catch (f: CoreFailure) {
@@ -110,6 +123,9 @@ internal fun SnippetEditor(snippet: Snippet?, saved: suspend () -> Unit, close: 
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                 )
             }
+            section(t("Host tags (match any)")) {
+                HostTagField(tags, { tags = it }, t("All hosts")) { save() }
+            }
             error?.let { e -> item { Text(e, color = colors.red, fontSize = 13.sp, modifier = Modifier.padding(32.dp, 8.dp)) } }
         }
     }
@@ -138,6 +154,11 @@ internal fun SnippetViewer(snippet: Snippet, close: () -> Unit) {
                         snippet.command, color = colors.label, fontSize = 17.sp, fontFamily = FontFamily.Monospace,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                     )
+                }
+            }
+            if (snippet.tags.isNotEmpty()) {
+                section(t("Host tags (match any)")) {
+                    Text(snippet.tags.joinToString(", "), color = colors.label, fontSize = 17.sp, modifier = Modifier.padding(16.dp, 11.dp))
                 }
             }
             section {

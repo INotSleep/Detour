@@ -110,6 +110,7 @@ pub const LANG: T = T {
     allow_question: "Разрешить? [y/N] ",
     snippet_by_agent: "изменил этот сниппет:",
     snippet_run_question: "Выполнить? [y/N] ",
+    snippet_wrong_host: "У этого хоста нет ни одного из тегов сниппета",
     snippet_needs_terminal: "Этот сниппет изменил ИИ-агент: запустите его в терминале, чтобы увидеть команду и подтвердить",
     allow_command_question: "Разрешить? [y/N, a: всегда для этого агента] ",
     allowed: "Разрешено",

@@ -76,6 +76,7 @@ import dev.detour.android.keys.BarKey
 import dev.detour.android.keys.KeyBarStore
 import dev.detour.android.keys.KeyboardEditor
 import dev.detour.android.keys.KeysKeyboardView
+import dev.detour.android.keys.snippetAction
 import dev.detour.android.ui.Field
 import dev.detour.android.ui.HostPicker
 import dev.detour.android.ui.NewKind
@@ -326,14 +327,22 @@ private fun TerminalBar(session: TerminalSession, shown: Boolean) {
 }
 
 @Composable
-private fun KeyButton(key: BarKey, session: TerminalSession) {
+internal fun KeyButton(key: BarKey?, session: TerminalSession, slot: Modifier? = null) {
+    val match = if (key?.kind == BarKey.Kind.Snippet) key.snippet(session.snippetGroups) else null
+    if (key == null || (key.kind == BarKey.Kind.Snippet && match == null)) {
+        if (slot != null) Box(slot)
+        return
+    }
+    val run = match?.let { (vault, s) -> snippetAction(session, s, vault) }
+    val shown = if (match == null) key else key.copy(label = match.second.name)
     val haptic = LocalHapticFeedback.current
     val on = (key.kind == BarKey.Kind.Ctrl && session.ctrl) || (key.kind == BarKey.Kind.Alt && session.alt)
-    KeyCap(key, on, Modifier.width(40.dp).height(34.dp)) {
+    KeyCap(shown, on, slot ?: Modifier.width(40.dp).height(34.dp)) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         when (key.kind) {
             BarKey.Kind.Ctrl -> session.ctrl = !session.ctrl
             BarKey.Kind.Alt -> session.alt = !session.alt
+            BarKey.Kind.Snippet -> run?.invoke()
             else -> key.bytes(session.appCursor)?.let { session.send(it) }
         }
     }

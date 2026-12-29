@@ -308,29 +308,26 @@ private struct ComboBuilder: View {
 /// A snippet of the vault or a team, run with a tap of the key; or any text to type.
 private struct SnippetChooser: View {
     let pick: (BarKey) -> Void
-    @State private var groups: [SnippetGroup]?
+    @EnvironmentObject private var app: AppModel
     @State private var text = ""
     @State private var label = ""
 
     var body: some View {
-        if let groups {
-            if groups.isEmpty {
-                Section { Text("No snippets").foregroundStyle(.secondary) }
-            }
-            ForEach(groups) { g in
-                Section(g.name ?? String(localized: "My snippets")) {
-                    ForEach(g.snippets) { s in
-                        Button { pick(BarKey(kind: .snippet, label: s.name, value: s.command)) } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(s.name).foregroundStyle(.primary)
-                                Text(s.command).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
-                            }
+        if app.snippetGroups.isEmpty {
+            Section { Text("No snippets").foregroundStyle(.secondary) }
+        }
+        ForEach(app.snippetGroups) { g in
+            Section(g.name ?? String(localized: "My snippets")) {
+                ForEach(g.snippets) { s in
+                    Button { pick(BarKey(kind: .snippet, label: s.name, snippetVault: g.id, snippetId: s.id)) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.name).foregroundStyle(.primary)
+                            Text(s.command).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                            SnippetTags(snippet: s)
                         }
                     }
                 }
             }
-        } else {
-            Section { ProgressView().task { groups = await SnippetGroup.load() } }
         }
         Section {
             TextField("Text to type", text: $text)

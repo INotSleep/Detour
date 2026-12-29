@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { Auth, Host, Proxy, SshKey } from "../lib/types";
 import { Button, Checkbox, Field, PasswordInput, Segmented } from "./ui";
+import { TagField } from "./TagField";
 import { isNoGroup } from "./common";
 import { useStore } from "../lib/store";
 import { ProxyDialog, proxySummary } from "./ProxiesView";
@@ -238,9 +239,7 @@ export function HostFields({ draft, set, keys, groups, showErrors, passwordSaved
             {groups.map((g) => <option key={g} value={g} />)}
           </datalist>
         </Field>
-        <Field label={t.hosts.form.tags}>
-          <input className="input" value={draft.tags} onChange={(e) => set({ tags: e.target.value })} placeholder="prod, api" />
-        </Field>
+        <TagField label={t.hosts.form.tags} value={draft.tags} onChange={(tags) => set({ tags })} placeholder="prod, api" />
       </div>
     </>
   );

@@ -17,41 +17,35 @@ enum KeysPanel: String, CaseIterable, Identifiable {
 /// The snippets on the keyboard: a tap runs one.
 struct SnippetsPanel: View {
     @ObservedObject var session: TerminalSession
-    @State private var groups: [SnippetGroup]?
     /// A snippet an agent changed, waiting for the person's yes before it runs.
     @State private var asking: AgentSnippetAsk?
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
-                if let groups {
-                    if groups.isEmpty {
-                        Text("No snippets").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
+                if session.snippetGroups.isEmpty {
+                    Text("No snippets").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
+                }
+                ForEach(session.snippetGroups) { g in
+                    if let name = g.name {
+                        Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
                     }
-                    ForEach(groups) { g in
-                        if let name = g.name {
-                            Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
-                        }
-                        ForEach(g.snippets) { s in
-                            PanelRow(title: s.name, detail: s.command) {
-                                Task {
-                                    if let agent = await SnippetMark.agent(s, vault: g.id) {
-                                        asking = AgentSnippetAsk(snippet: s, vault: g.id, agent: agent)
-                                    } else {
-                                        session.run(s.command)
-                                    }
+                    ForEach(g.snippets) { s in
+                        PanelRow(title: s.name, detail: s.command) {
+                            Task {
+                                if let agent = await SnippetMark.agent(s, vault: g.id) {
+                                    asking = AgentSnippetAsk(snippet: s, vault: g.id, agent: agent)
+                                } else {
+                                    session.run(s, vault: g.id)
                                 }
                             }
                         }
                     }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 }
             }
             .padding(.vertical, 4)
         }
-        .task { groups = await SnippetGroup.load() }
-        .agentSnippetAlert($asking) { a in session.run(a.snippet.command) }
+        .agentSnippetAlert($asking) { a in session.run(a.snippet, vault: a.vault) }
     }
 }
 

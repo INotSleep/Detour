@@ -407,9 +407,14 @@ fn joining_rejects_a_swapped_creator() {
 #[test]
 fn snippets_roundtrip() {
     let (_t, mut a) = new_team();
-    let s = Snippet { id: "s1".into(), name: "Disk".into(), command: "df -h".into(), by_agent: None };
+    let s = Snippet { id: "s1".into(), name: "Disk".into(), command: "df -h".into(), tags: vec!["db".into()], by_agent: None };
     a.put(VaultUpdate { hosts: vec![], keys: vec![], snippets: vec![s], tunnels: vec![], proxies: None, groups: None }).unwrap();
     assert_eq!(a.view().data.snippets[0].command, "df -h");
+    let mut update = VaultUpdate::from(a.view().data);
+    assert_eq!(update.snippets[0].tags, ["db"]);
+    update.snippets[0].tags.clear();
+    a.put(update).unwrap();
+    assert!(a.view().data.snippets[0].tags.is_empty());
 }
 
 /* ---------- access is enforced by encryption ---------- */
