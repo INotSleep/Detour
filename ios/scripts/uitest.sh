@@ -11,7 +11,7 @@ mkdir -p "$out"
 phone=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 d = json.load(sys.stdin)["devices"]
-found = [x for k, v in sorted(d.items()) if "iOS" in k for x in v if "iPhone 17 Pro" in x["name"] or "iPhone 16 Pro" in x["name"]]
+found = [x for k, v in sorted(d.items()) if "iOS" in k for x in v if x["name"].startswith("iPhone") and " Pro" in x["name"]]
 print(found[-1]["udid"] if found else "")')
 echo "simulator: $phone"
 xcrun simctl boot "$phone" 2>/dev/null || true

@@ -18,7 +18,15 @@ keychain="$work/signing.keychain-db"
 kc_pass="$(uuidgen)"
 security create-keychain -p "$kc_pass" "$keychain"
 security set-keychain-settings -lut 3600 "$keychain"
-security unlock-keychain -p "$kc_pass" "$keychain"
+# GitHub's Xcode 27 image refuses to unlock a keychain even with its right password
+# (actions/runner-images#14837); one without a password opens there.
+if ! security unlock-keychain -p "$kc_pass" "$keychain"; then
+  security delete-keychain "$keychain"
+  kc_pass=""
+  security create-keychain -p "$kc_pass" "$keychain"
+  security set-keychain-settings -lut 3600 "$keychain"
+  security unlock-keychain -p "$kc_pass" "$keychain"
+fi
 security import "$work/cert.p12" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
 security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain" > /dev/null
 security list-keychains -d user -s "$keychain" $(security list-keychains -d user | sed 's/"//g')

@@ -64,8 +64,7 @@ d = json.load(sys.stdin)["devices"]
 found = [x for k, v in sorted(d.items()) if "iOS" in k for x in v if sys.argv[1] in x["name"]]
 print(found[-1]["udid"] if found else "")' "$1"
 }
-phone=$(newest "iPhone 17 Pro Max")
-[ -n "$phone" ] || phone=$(newest "Pro Max")
+phone=$(newest "Pro Max")
 pad=$(newest "iPad Pro 13-inch")
 # As on a phone: no Mac keyboard attached.
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false

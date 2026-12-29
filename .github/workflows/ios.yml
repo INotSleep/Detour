@@ -42,7 +42,10 @@ concurrency:
 jobs:
   build:
     name: iOS app
-    runs-on: macos-latest
+    # Xcode 27: App Store Connect takes only apps built with the iOS 27 SDK from April 2027, and
+    # `macos-latest` has Xcode 26. A simulator that hangs must not hold the runner for hours.
+    runs-on: xcode-27
+    timeout-minutes: 120
     # Signed only from the branches releases come from (`ios`, `main`) and `v*` tags; signing
     # secrets can live in this environment, limited to those.
     environment: ${{ (github.ref == 'refs/heads/ios' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'ios-release' || '' }}
