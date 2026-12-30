@@ -168,6 +168,7 @@ struct KeyButton: View {
     @ObservedObject var session: TerminalSession
     var bar = false
     @State private var asking: AgentSnippetAsk?
+    @State private var gone = false
 
     var body: some View {
         let on = (key.kind == .ctrl && session.ctrl) || (key.kind == .alt && session.alt)
@@ -176,6 +177,11 @@ struct KeyButton: View {
         }
         .buttonStyle(.plain)
         .agentSnippetAlert($asking) { a in session.run(a.snippet.command) }
+        .alert("Snippet not found", isPresented: $gone) {
+            Button("Close", role: .cancel) {}
+        } message: {
+            Text("It was deleted, or you no longer have access to it")
+        }
     }
 
     private func press() {
@@ -185,7 +191,10 @@ struct KeyButton: View {
         case .alt: session.alt.toggle()
         case .snippet where key.snippetVault != nil:
             Task {
-                guard let vault = key.snippetVault, let s = key.snippet(in: await SnippetGroup.load()) else { return }
+                guard let vault = key.snippetVault, let s = key.snippet(in: await SnippetGroup.load()) else {
+                    gone = true
+                    return
+                }
                 if let agent = await SnippetMark.agent(s, vault: vault) {
                     asking = AgentSnippetAsk(snippet: s, vault: vault, agent: agent)
                 } else {

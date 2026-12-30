@@ -37,10 +37,12 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardHide
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -336,12 +338,21 @@ internal fun KeyButton(key: BarKey, session: TerminalSession, modifier: Modifier
     val vault = key.snippetVault
     val scope = rememberCoroutineScope()
     val runSnippet = if (key.kind == BarKey.Kind.Snippet && vault != null) snippetRunner(session) else null
+    var gone by remember { mutableStateOf(false) }
+    if (gone) {
+        AlertDialog(
+            onDismissRequest = { gone = false },
+            title = { Text(t("Snippet not found")) },
+            text = { Text(t("It was deleted, or you no longer have access to it")) },
+            confirmButton = { TextButton(onClick = { gone = false }) { Text(t("Close")) } },
+        )
+    }
     KeyCap(key, on, modifier) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         when {
             runSnippet != null && vault != null -> scope.launch {
-                val snippet = key.snippet(SnippetGroup.load()) ?: return@launch
-                runSnippet(snippet, vault)
+                val snippet = key.snippet(runCatching { SnippetGroup.load() }.getOrDefault(emptyList()))
+                if (snippet != null) runSnippet(snippet, vault) else gone = true
             }
             key.kind == BarKey.Kind.Ctrl -> session.ctrl = !session.ctrl
             key.kind == BarKey.Kind.Alt -> session.alt = !session.alt

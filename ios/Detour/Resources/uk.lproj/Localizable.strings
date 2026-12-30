@@ -445,4 +445,6 @@
 "Share log" = "Надіслати журнал";
 "Detour log" = "Журнал Detour";
 "%@ changed this snippet" = "%@ змінив цей сніпет";
+"Snippet not found" = "Сніпет не знайдено";
+"It was deleted, or you no longer have access to it" = "Його видалено, або ви більше не маєте до нього доступу";
 "Changed by %@" = "Змінено: %@";
