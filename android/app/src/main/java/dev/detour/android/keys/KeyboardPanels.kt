@@ -50,9 +50,12 @@ import dev.detour.android.ui.colors
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
-/** The same agent confirmation for the snippets panel and pinned keys. */
+/**
+ * Runs a snippet of a vault in the session, asking first when an agent changed it: for the panel
+ * and for pinned keys alike.
+ */
 @Composable
-internal fun snippetRunner(session: TerminalSession): suspend (Snippet, String) -> Unit {
+internal fun rememberSnippetRunner(session: TerminalSession): suspend (Snippet, String) -> Unit {
     // A snippet an agent changed, with its vault and agent, waiting for the person's yes.
     var asking by remember(session) { mutableStateOf<Triple<Snippet, String, String>?>(null) }
     val scope = rememberCoroutineScope()
@@ -83,7 +86,7 @@ internal fun snippetRunner(session: TerminalSession): suspend (Snippet, String) 
 @Composable
 fun SnippetsPanel(session: TerminalSession) {
     var groups by remember { mutableStateOf<List<SnippetGroup>?>(null) }
-    val runSnippet = snippetRunner(session)
+    val runSnippet = rememberSnippetRunner(session)
     val scope = rememberCoroutineScope()
     var hostTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var all by remember { mutableStateOf(false) }

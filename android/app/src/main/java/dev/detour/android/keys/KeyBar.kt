@@ -15,6 +15,7 @@ data class BarKey(
     val label: String = "",
     val value: String = "",
     val id: String = UUID.randomUUID().toString(),
+    /** The snippet's vault and id. A key pinned before these were kept has its command in `value`. */
     val snippetVault: String? = null,
     val snippetId: String? = null,
 ) {
@@ -27,12 +28,13 @@ data class BarKey(
         Combo("combo"),
         /** A named key (`f5`, `insert`, `space`, see `KeyCodes.named`) or one character (`|`). */
         Key("key"),
-        /** A pinned snippet. Only older keys store a command in `value`. */
+        /** A snippet: `label` is its name when it was pinned; the command is looked up at each tap. */
         Snippet("snippet");
 
         companion object { fun of(raw: String?) = entries.firstOrNull { it.raw == raw } }
     }
 
+    /** The snippet as it is now; null when it is gone. */
     fun snippet(groups: List<SnippetGroup>) = groups.firstOrNull { it.id == snippetVault }?.snippets?.firstOrNull { it.id == snippetId }
 
     data class Combo(val ctrl: Boolean, val alt: Boolean, val shift: Boolean, val key: String)

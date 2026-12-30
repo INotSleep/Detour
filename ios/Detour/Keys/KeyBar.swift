@@ -11,7 +11,7 @@ struct BarKey: Codable, Identifiable, Hashable {
         case combo
         /// A named key (`f5`, `insert`, `space`, see `KeyCodes.named`) or one character (`|`).
         case key
-        /// A pinned snippet. Only older keys store a command in `value`.
+        /// A snippet: `label` is its name when it was pinned; the command is looked up at each tap.
         case snippet
     }
 
@@ -19,9 +19,11 @@ struct BarKey: Codable, Identifiable, Hashable {
     var kind: Kind
     var label: String = ""
     var value: String = ""
+    /// The snippet's vault and id. A key pinned before these were kept has its command in `value`.
     var snippetVault: String?
     var snippetId: String?
 
+    /// The snippet as it is now; nil when it is gone.
     func snippet(in groups: [SnippetGroup]) -> Snippet? {
         guard let snippetVault, let snippetId else { return nil }
         return groups.first { $0.id == snippetVault }?.snippets.first { $0.id == snippetId }

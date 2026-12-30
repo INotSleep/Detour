@@ -80,7 +80,7 @@ import dev.detour.android.keys.BarKey
 import dev.detour.android.keys.KeyBarStore
 import dev.detour.android.keys.KeyboardEditor
 import dev.detour.android.keys.KeysKeyboardView
-import dev.detour.android.keys.snippetRunner
+import dev.detour.android.keys.rememberSnippetRunner
 import dev.detour.android.ui.Field
 import dev.detour.android.ui.HostPicker
 import dev.detour.android.ui.NewKind
@@ -337,14 +337,15 @@ internal fun KeyButton(key: BarKey, session: TerminalSession, modifier: Modifier
     val on = (key.kind == BarKey.Kind.Ctrl && session.ctrl) || (key.kind == BarKey.Kind.Alt && session.alt)
     val vault = key.snippetVault
     val scope = rememberCoroutineScope()
-    val runSnippet = if (key.kind == BarKey.Kind.Snippet && vault != null) snippetRunner(session) else null
+    val runSnippet = if (key.kind == BarKey.Kind.Snippet && vault != null) rememberSnippetRunner(session) else null
     var gone by remember { mutableStateOf(false) }
     if (gone) {
         AlertDialog(
             onDismissRequest = { gone = false },
-            title = { Text(t("Snippet not found")) },
-            text = { Text(t("It was deleted, or you no longer have access to it")) },
-            confirmButton = { TextButton(onClick = { gone = false }) { Text(t("Close")) } },
+            containerColor = colors.cell,
+            title = { Text(t("Snippet not found"), color = colors.label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = { Text(t("It was deleted, or you no longer have access to it"), color = colors.secondary) },
+            confirmButton = { TextButton({ gone = false }) { Text(t("Close"), color = colors.accent) } },
         )
     }
     KeyCap(key, on, modifier) {
