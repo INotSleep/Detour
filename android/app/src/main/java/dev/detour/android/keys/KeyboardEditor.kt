@@ -330,7 +330,7 @@ private fun SnippetChooser(pick: (BarKey) -> Unit) {
                 Text((group.name ?: t("My snippets")).uppercase(), color = colors.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp))
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.cell)) {
                     group.snippets.forEachIndexed { i, s ->
-                        Cell(last = i == group.snippets.lastIndex, onClick = { pick(BarKey(BarKey.Kind.Snippet, label = s.name, value = s.command)) }) {
+                        Cell(last = i == group.snippets.lastIndex, onClick = { pick(BarKey(BarKey.Kind.Snippet, label = s.name, snippetVault = group.id, snippetId = s.id)) }) {
                             CellText(s.name, s.command, mono = true)
                         }
                     }

@@ -41,20 +41,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.detour.android.core.Core
 import dev.detour.android.core.CoreFailure
+import dev.detour.android.core.Snippet
 import dev.detour.android.core.SnippetGroup
+import dev.detour.android.core.SnippetMark
 import dev.detour.android.core.t
 import dev.detour.android.terminal.TerminalSession
 import dev.detour.android.ui.colors
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
-/** The snippets for the session's host on the keyboard, and on request the others: a tap runs one. */
+/** The same agent confirmation for the snippets panel and pinned keys. */
 @Composable
-fun SnippetsPanel(session: TerminalSession) {
-    var groups by remember { mutableStateOf<List<SnippetGroup>?>(null) }
+internal fun snippetRunner(session: TerminalSession): suspend (Snippet, String) -> Unit {
     // A snippet an agent changed, with its vault and agent, waiting for the person's yes.
-    var asking by remember { mutableStateOf<Triple<dev.detour.android.core.Snippet, String, String>?>(null) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var asking by remember(session) { mutableStateOf<Triple<Snippet, String, String>?>(null) }
+    val scope = rememberCoroutineScope()
     asking?.let { (s, vault, agent) ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { asking = null },
@@ -64,7 +65,7 @@ fun SnippetsPanel(session: TerminalSession) {
                 androidx.compose.material3.TextButton(onClick = {
                     asking = null
                     scope.launch {
-                        dev.detour.android.core.SnippetMark.seen(s, vault)
+                        SnippetMark.seen(s, vault)
                         session.run(s.command)
                     }
                 }) { Text(t("Run")) }
@@ -72,6 +73,18 @@ fun SnippetsPanel(session: TerminalSession) {
             dismissButton = { androidx.compose.material3.TextButton(onClick = { asking = null }) { Text(t("Cancel")) } },
         )
     }
+    return { s, vault ->
+        val agent = SnippetMark.agent(s, vault)
+        if (agent != null) asking = Triple(s, vault, agent) else session.run(s.command)
+    }
+}
+
+/** The snippets for the session's host on the keyboard, and on request the others: a tap runs one. */
+@Composable
+fun SnippetsPanel(session: TerminalSession) {
+    var groups by remember { mutableStateOf<List<SnippetGroup>?>(null) }
+    val runSnippet = snippetRunner(session)
+    val scope = rememberCoroutineScope()
     var hostTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var all by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -93,10 +106,7 @@ fun SnippetsPanel(session: TerminalSession) {
             group.name?.let { name -> item { Text(name, color = colors.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp)) } }
             items(group.snippets) { s ->
                 PanelRow(s.name, s.command) {
-                    scope.launch {
-                        val agent = dev.detour.android.core.SnippetMark.agent(s, group.id)
-                        if (agent != null) asking = Triple(s, group.id, agent) else session.run(s.command)
-                    }
+                    scope.launch { runSnippet(s, group.id) }
                 }
             }
         }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.detour.android.core.SnippetGroup
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -14,6 +15,8 @@ data class BarKey(
     val label: String = "",
     val value: String = "",
     val id: String = UUID.randomUUID().toString(),
+    val snippetVault: String? = null,
+    val snippetId: String? = null,
 ) {
     enum class Kind(val raw: String) {
         Esc("esc"), Tab("tab"), Ctrl("ctrl"), Alt("alt"), Up("up"), Down("down"), Left("left"), Right("right"),
@@ -24,11 +27,13 @@ data class BarKey(
         Combo("combo"),
         /** A named key (`f5`, `insert`, `space`, see `KeyCodes.named`) or one character (`|`). */
         Key("key"),
-        /** A snippet: `label` is its name, `value` its command, typed and run with Enter. */
+        /** A pinned snippet. Only older keys store a command in `value`. */
         Snippet("snippet");
 
         companion object { fun of(raw: String?) = entries.firstOrNull { it.raw == raw } }
     }
+
+    fun snippet(groups: List<SnippetGroup>) = groups.firstOrNull { it.id == snippetVault }?.snippets?.firstOrNull { it.id == snippetId }
 
     data class Combo(val ctrl: Boolean, val alt: Boolean, val shift: Boolean, val key: String)
 
@@ -80,7 +85,7 @@ data class BarKey(
         named[kind]?.let { return KeyCodes.bytes(it, appCursor = appCursor) }
         return when (kind) {
             Kind.Text -> value.replace("\\n", "\r").replace("\n", "\r").toByteArray()
-            Kind.Snippet -> (value.trim('\n', '\r').replace("\r\n", "\r").replace("\n", "\r") + "\r").toByteArray()
+            Kind.Snippet -> if (snippetVault != null || snippetId != null) null else (value.trim('\n', '\r').replace("\r\n", "\r").replace("\n", "\r") + "\r").toByteArray()
             Kind.Key -> KeyCodes.bytes(value, appCursor = appCursor)
             Kind.Combo -> comboParts?.let { KeyCodes.bytes(it.key, it.ctrl, it.alt, it.shift, appCursor) }
             else -> null
@@ -88,10 +93,14 @@ data class BarKey(
     }
 
     fun json(): JSONObject = JSONObject().put("kind", kind.raw).put("label", label).put("value", value).put("id", id)
+        .put("snippetVault", snippetVault).put("snippetId", snippetId)
 
     companion object {
         fun from(o: JSONObject): BarKey? = Kind.of(o.optString("kind"))?.let {
-            BarKey(it, o.optString("label"), o.optString("value"), o.optString("id").ifEmpty { UUID.randomUUID().toString() })
+            BarKey(
+                it, o.optString("label"), o.optString("value"), o.optString("id").ifEmpty { UUID.randomUUID().toString() },
+                o.opt("snippetVault") as? String, o.opt("snippetId") as? String,
+            )
         }
 
         /** Whether a combination's text is one Detour can send. */
