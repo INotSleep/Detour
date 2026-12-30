@@ -216,6 +216,31 @@ fn a_hosts_way_and_login_come_from_its_groups_by_priority() {
 }
 
 #[test]
+fn a_members_own_login_stays_with_a_group_someone_renames() {
+    let (mut alice, mut bob, id) = team_with_bob(Level::Secret);
+    let mut h1 = alice.team_view(&id).unwrap().data.hosts[0].clone();
+    let group = |name: &str| Some(vec![Group { id: "g1".into(), name: name.into(), order: 1.0, proxy_id: None, jump_host_id: None }]);
+    let mut put = |alice: &mut Store, name: &str| {
+        h1.group = format!("{name} / DB");
+        alice.team_put(&id, VaultUpdate { hosts: vec![h1.clone()], keys: vec![], snippets: vec![], tunnels: vec![], proxies: None, groups: group(name) }).unwrap();
+    };
+    put(&mut alice, "Prod");
+    bob.sync_team(&id).unwrap();
+    bob.group_prefs_set(GroupPrefsView { key: format!("{id}/team:Prod"), proxy: None, jump: None, user: Some("bob".into()), auth: None, has_password: false, new_password: None }, false).unwrap();
+    let user = |s: &Store| s.connect_request_in(&id, "h1", None, None).unwrap().host.user;
+    assert_eq!(user(&bob), "bob");
+    bob.sync_team(&id).unwrap();
+
+    // Alice renames the group while Bob's Detour is closed.
+    put(&mut alice, "Live");
+    bob.lock();
+    bob.unlock("bob-master").unwrap();
+    bob.sync_team(&id).unwrap();
+    assert_eq!(user(&bob), "bob");
+    assert_eq!(bob.group_prefs().unwrap()[0].key, format!("{id}/team:Live"));
+}
+
+#[test]
 fn access_changes_reach_the_member() {
     let (mut alice, mut bob, id) = team_with_bob(Level::None);
     assert!(bob.sync_team(&id).unwrap().data.hosts.is_empty());

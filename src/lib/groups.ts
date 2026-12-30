@@ -19,6 +19,20 @@ export interface ListedGroup {
 export const sharedKey = (name: string) => `s:${name}`;
 export const mineKey = (id: string) => `m:${id}`;
 
+/** Between the names of a group's path (`detour_core::groups`): a group's name is `ORG 1 / Firewalls`. */
+export const SEPARATOR = " / ";
+
+/** A group and those it is in, from the nearest; nothing for no group. */
+export function groupsUp(name: string): string[] {
+  const out: string[] = [];
+  for (let n = name; n; ) {
+    out.push(n);
+    const at = n.lastIndexOf(SEPARATOR);
+    n = at > 0 ? n.slice(0, at) : "";
+  }
+  return out;
+}
+
 const nameOf = (h: Host) => (isNoGroup(h.group) ? "" : h.group);
 
 /** Hosts by their order; those without one keep the order they come in, after the rest. */
@@ -107,12 +121,13 @@ export function setGroupWay(ws: Workspace, vaultId: string, name: string, way: {
   return { ...w, groups: w.groups.map((g) => (g.vaultId === vaultId && g.name === name ? { ...g, ...set } : g)) };
 }
 
-/** Renames a group and the group of its hosts. */
+/** Renames a group and the group of its hosts; this person's settings of it go along, as in the core. */
 export function renameGroup(ws: Workspace, vaultId: string, from: string, to: string): Workspace {
   return {
     ...ws,
     groups: ws.groups.map((g) => (g.vaultId === vaultId && g.name === from ? { ...g, name: to } : g)),
     hosts: ws.hosts.map((h) => (h.vaultId === vaultId && nameOf(h) === from ? { ...h, group: to } : h)),
+    groupPrefs: ws.groupPrefs.map((p) => (p.key === `${vaultId}/team:${from}` ? { ...p, key: `${vaultId}/team:${to}` } : p)),
   };
 }
 
@@ -135,16 +150,18 @@ export interface FromGroups {
 /**
  * This person's settings of the group of mine a host is in come first, then theirs of its shared
  * group (each setting on its own), then the host's own; the shared group's proxy is the last resort.
+ * What a group lacks comes from the nearest group above it that has it.
  */
 export function fromGroups(ws: Workspace, host: Host): FromGroups {
   const v = host.vaultId;
-  const mineG = ws.layouts[v]?.groups.find((g) => g.hosts.includes(host.id));
-  const minePrefs = mineG && ws.groupPrefs.find((p) => p.key === `${v}/mine:${mineG.id}`);
-  const teamPrefs = nameOf(host) ? ws.groupPrefs.find((p) => p.key === `${v}/team:${host.group}`) : undefined;
-  const levels = [
-    ...(minePrefs ? [{ prefs: minePrefs, group: mineG!.name }] : []),
-    ...(teamPrefs ? [{ prefs: teamPrefs, group: host.group }] : []),
+  const layout = ws.layouts[v]?.groups ?? [];
+  const mineG = layout.find((g) => g.hosts.includes(host.id));
+  const above = mineG ? groupsUp(mineG.name).slice(1).flatMap((n) => layout.find((g) => g.name === n) ?? []) : [];
+  const places = [
+    ...(mineG ? [mineG, ...above] : []).map((g) => ({ key: `${v}/mine:${g.id}`, group: g.name })),
+    ...groupsUp(nameOf(host)).map((n) => ({ key: `${v}/team:${n}`, group: n })),
   ];
+  const levels = places.flatMap(({ key, group }) => ws.groupPrefs.filter((p) => p.key === key).map((prefs) => ({ prefs, group })));
   const out: FromGroups = {};
   // A group's jump host is no way to itself, nor once it is gone.
   const jumpable = (id: string | null | undefined) => !!id && id !== host.id && ws.hosts.some((h) => h.id === id && h.vaultId === v);
@@ -152,9 +169,12 @@ export function fromGroups(ws: Workspace, host: Host): FromGroups {
   if (proxied?.prefs.proxy) out.proxy = { ...proxied.prefs.proxy, group: proxied.group };
   else if (proxied && jumpable(proxied.prefs.jump)) out.jump = { hostId: proxied.prefs.jump!, group: proxied.group };
   if (!out.proxy && !out.jump && !host.proxyId && !host.proxy) {
-    const shared = ws.groups.find((g) => g.vaultId === v && g.name === host.group);
-    if (shared?.proxyId) out.proxy = { vault: v, id: shared.proxyId, group: host.group };
-    else if (jumpable(shared?.jumpHostId)) out.jump = { hostId: shared!.jumpHostId!, group: host.group };
+    for (const name of groupsUp(nameOf(host))) {
+      const shared = ws.groups.find((g) => g.vaultId === v && g.name === name);
+      if (shared?.proxyId) out.proxy = { vault: v, id: shared.proxyId, group: name };
+      else if (jumpable(shared?.jumpHostId)) out.jump = { hostId: shared!.jumpHostId!, group: name };
+      if (out.proxy || out.jump) break;
+    }
   }
   const login = levels.find((l) => l.prefs.auth || l.prefs.user);
   if (login) out.login = login;

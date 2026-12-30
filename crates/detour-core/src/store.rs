@@ -333,6 +333,9 @@ impl Store {
             return Err(Error::KeyInUse);
         }
         check_update(v, &update)?;
+        self.follow_groups(PERSONAL)?;
+        let v = self.vault()?;
+        let before = (v.groups.clone(), hosts_groups(&v.hosts, |h| (&h.id, &h.group)));
         let mut trash_keys = std::mem::take(&mut self.trash_keys);
         let mut trash_passwords = std::mem::take(&mut self.trash_passwords);
         let mut trash_proxies = std::mem::take(&mut self.trash_proxies);
@@ -404,6 +407,10 @@ impl Store {
             // Kept so that undoing a delete brings the secrets back.
             trash_proxies = old.into_iter().filter(|(id, _)| !vault.proxies.iter().any(|n| &n.id == id)).collect();
         }
+
+        let after = hosts_groups(&vault.hosts, |h| (&h.id, &h.group));
+        crate::groups::follow_hosts(&mut vault.group_prefs, PERSONAL, &before.0, &before.1, &after);
+        crate::groups::follow(&mut vault.group_prefs, PERSONAL, &vault.groups, &after);
 
         self.trash_keys = trash_keys;
         self.trash_passwords = trash_passwords;
@@ -645,6 +652,24 @@ impl Store {
         Ok(view)
     }
 
+    /// Keeps this person's own settings of a vault's groups with groups that were renamed (see
+    /// `groups::follow`); true when that changed them, which is the caller's to save.
+    fn follow_groups(&mut self, vault: &str) -> Result<bool> {
+        let own = format!("{vault}/team:");
+        // Most people have none for a team's groups, and reading a team's data takes a while.
+        if !self.vault()?.group_prefs.keys().any(|k| k.starts_with(&own)) {
+            return Ok(false);
+        }
+        let (groups, hosts) = if vault == PERSONAL {
+            let v = self.vault()?;
+            (v.groups.clone(), hosts_groups(&v.hosts, |h| (&h.id, &h.group)))
+        } else {
+            let d = self.team(vault)?.data();
+            (d.groups, hosts_groups(&d.hosts, |h| (&h.id, &h.group)))
+        };
+        Ok(crate::groups::follow(&mut self.vault_mut()?.group_prefs, vault, &groups, &hosts))
+    }
+
     /// Remembers what was read from a team, then returns its view.
     fn after_team(&mut self, id: &str) -> Result<TeamView> {
         if let Some(t) = self.teams.remove(id) {
@@ -652,8 +677,9 @@ impl Store {
             self.teams.insert(id.to_string(), t);
         }
         let heads = self.team(id)?.known_heads().clone();
+        let followed = self.follow_groups(id)?;
         let v = self.vault_mut()?;
-        if v.team_heads.get(id) != Some(&heads) {
+        if v.team_heads.get(id) != Some(&heads) || followed {
             v.team_heads.insert(id.to_string(), heads);
             self.save()?;
         }
@@ -753,8 +779,12 @@ impl Store {
         crate::model::settle_snippet_marks(&self.team(id)?.view().data.snippets, &mut update.snippets);
         // Agent forwarding is this person's choice, kept here; the team never sees it.
         let forward: Vec<(String, bool)> = update.hosts.iter().map(|h| (format!("{id}/{}", h.id), h.forward_agent)).collect();
+        self.follow_groups(id)?;
+        let was = self.team(id)?.data();
         self.team_mut(id)?.put(update)?;
+        let now = hosts_groups(&self.team(id)?.data().hosts, |h| (&h.id, &h.group));
         let v = self.vault_mut()?;
+        let followed = crate::groups::follow_hosts(&mut v.group_prefs, id, &was.groups, &hosts_groups(&was.hosts, |h| (&h.id, &h.group)), &now);
         let before = v.team_forward_agent.clone();
         for (key, on) in forward {
             if on {
@@ -763,7 +793,7 @@ impl Store {
                 v.team_forward_agent.remove(&key);
             }
         }
-        if v.team_forward_agent != before {
+        if v.team_forward_agent != before || followed {
             self.save()?;
         }
         self.after_team(id)
@@ -920,24 +950,29 @@ impl Store {
             };
             let password = if prefs.auth == Some(Auth::Password) { password } else { None };
             let jump = prefs.jump.filter(|_| prefs.proxy.is_none());
-            let p = GroupPrefs { proxy: prefs.proxy, jump, user: prefs.user.filter(|u| !u.is_empty()), auth: prefs.auth, password };
+            let p = GroupPrefs { proxy: prefs.proxy, jump, user: prefs.user.filter(|u| !u.is_empty()), auth: prefs.auth, password, group: v.group_prefs.get(&prefs.key).and_then(|p| p.group.clone()) };
             if p.is_empty() {
                 v.group_prefs.remove(&prefs.key);
             } else {
                 v.group_prefs.insert(prefs.key, p);
             }
         }
+        self.follow_groups(&vault)?;
         self.save()?;
         self.group_prefs()
     }
 
     /// This person's own settings that hold for a host: those of the group it is in in their
-    /// own grouping, else those of its group (each setting on its own).
+    /// own grouping and of the groups that one is in, else those of its group and the groups
+    /// above it (the login and the way there each on its own, the nearest that has it).
     fn prefs_for(&self, vault: &str, host: &Host) -> Result<GroupPrefs> {
         let v = &self.unlocked()?.vault;
-        let mine = v.layouts.get(vault).and_then(|l| l.groups.iter().find(|g| g.hosts.contains(&host.id))).and_then(|g| v.group_prefs.get(&format!("{vault}/mine:{}", g.id)));
-        let team = v.group_prefs.get(&format!("{vault}/team:{}", host.group));
-        let pick = |f: &dyn Fn(&GroupPrefs) -> bool| mine.filter(|p| f(p)).or(team.filter(|p| f(p))).cloned();
+        let layout = v.layouts.get(vault).map(|l| l.groups.as_slice()).unwrap_or_default();
+        let mine = layout.iter().find(|g| g.hosts.contains(&host.id));
+        let above = mine.iter().flat_map(|g| crate::groups::up(&g.name).skip(1)).filter_map(|n| layout.iter().find(|g| g.name == n));
+        let keys = mine.into_iter().chain(above).map(|g| format!("{vault}/mine:{}", g.id)).chain(crate::groups::up(&host.group).map(|n| format!("{vault}/team:{n}")));
+        let levels: Vec<&GroupPrefs> = keys.filter_map(|k| v.group_prefs.get(&k)).collect();
+        let pick = |f: &dyn Fn(&GroupPrefs) -> bool| levels.iter().find(|p| f(p)).map(|p| (*p).clone());
         let login = pick(&|p| p.auth.is_some() || p.user.is_some());
         let way = pick(&|p| p.proxy.is_some() || p.jump.is_some());
         Ok(GroupPrefs {
@@ -946,6 +981,7 @@ impl Store {
             user: login.as_ref().and_then(|p| p.user.clone()),
             auth: login.as_ref().and_then(|p| p.auth.clone()),
             password: login.and_then(|p| p.password),
+            group: None,
         })
     }
 
@@ -1089,18 +1125,21 @@ impl Store {
         Ok((host, key, prefs))
     }
 
-    /// The way a host's group shares when the host has none of its own.
+    /// The way a host's group shares when the host has none of its own, or else the nearest
+    /// group above it that has one.
     fn shared_way(&self, vault: &str, host: &Host) -> Option<Way> {
-        let g = if vault != PERSONAL {
-            self.team(vault).ok()?.shared_group(&host.id, &host.group)?
-        } else {
-            self.unlocked().ok()?.vault.groups.iter().find(|g| g.name == host.group)?.clone()
-        };
-        match (g.proxy_id, g.jump_host_id) {
-            (Some(id), _) => Some(Way::Proxy { vault: vault.to_string(), id }),
-            (None, Some(j)) => self.group_jump(vault, host, j),
-            (None, None) => None,
-        }
+        crate::groups::up(&host.group).find_map(|name| {
+            let g = if vault != PERSONAL {
+                self.team(vault).ok()?.shared_group(&host.id, name)?
+            } else {
+                self.unlocked().ok()?.vault.groups.iter().find(|g| g.name == name)?.clone()
+            };
+            match (g.proxy_id, g.jump_host_id) {
+                (Some(id), _) => Some(Way::Proxy { vault: vault.to_string(), id }),
+                (None, Some(j)) => self.group_jump(vault, host, j),
+                (None, None) => None,
+            }
+        })
     }
 
     /// A group's jump host for one of its hosts: not the host itself (a group's bastion is often
@@ -1299,9 +1338,10 @@ impl Store {
         host.password.is_some() || prefs.password.is_some() || raw.is_some_and(|h| h.password.is_some() || h.proxy_password.is_some()) || self.group_has_saved_login(vault, &host.group)
     }
 
-    /// Whether this person's own login for a group of a vault holds a saved password.
+    /// Whether this person's own login for a group of a vault, or for one it is in, holds a saved
+    /// password.
     pub fn group_has_saved_login(&self, vault: &str, group: &str) -> bool {
-        !group.is_empty() && self.vault().is_ok_and(|v| v.group_prefs.get(&format!("{vault}/team:{group}")).is_some_and(|p| p.password.is_some()))
+        self.vault().is_ok_and(|v| crate::groups::up(group).any(|n| v.group_prefs.get(&format!("{vault}/team:{n}")).is_some_and(|p| p.password.is_some())))
     }
 
     /// Whether this person forwards ssh-agent to a host.
@@ -1434,6 +1474,9 @@ impl Store {
         // it, this device can't sync again. It goes back to the others with the next sync.
         let needed: Vec<KeyEntry> = repo_keys(&s.vault).iter().filter_map(|id| s.vault.keys.iter().find(|k| &k.id == id).cloned()).collect();
         let gone = personal::adopt(&mut s.vault, &synced);
+        // A group renamed by a device that doesn't take its settings along.
+        let in_groups = hosts_groups(&s.vault.hosts, |h| (&h.id, &h.group));
+        crate::groups::follow(&mut s.vault.group_prefs, PERSONAL, &s.vault.groups, &in_groups);
         // Not `synced != local`: a synced record may have fields only a newer version knows, or lack
         // those an older one didn't.
         let came_in = personal::records_of(&s.vault, &me) != local;
@@ -1947,6 +1990,11 @@ fn repo_keys(v: &VaultData) -> Vec<String> {
     remotes.filter_map(|r| if let Auth::Key { key_id } = &r.auth { Some(key_id.clone()) } else { None }).collect()
 }
 
+/// Hosts' groups by the hosts' ids.
+fn hosts_groups<T>(hosts: &[T], of: impl Fn(&T) -> (&String, &String)) -> HashMap<String, String> {
+    hosts.iter().map(|h| of(h)).map(|(id, g)| (id.clone(), g.clone())).collect()
+}
+
 /// What an edit adds or changes in hosts, proxies and groups must be valid (see `valid`).
 /// What it leaves as it was stays even if it isn't, so a vault saved before the rules still saves.
 fn check_update(v: &VaultData, update: &VaultUpdate) -> Result<()> {
@@ -2200,6 +2248,49 @@ mod tests {
         u.groups = None;
         s.put(u).unwrap();
         assert!(matches!(s.connect_request_in(PERSONAL, "web", None, None).unwrap().route, ssh::Route::Direct));
+    }
+
+    #[test]
+    fn a_group_inside_others_takes_what_it_lacks_from_the_nearest() {
+        let dir = temp_dir();
+        let mut s = Store::open(&dir);
+        s.create("m").unwrap();
+        let at = |id: &str, group: &str| HostView { group: group.into(), ..host(id, Auth::Agent) };
+        let g = |id: &str, name: &str, jump: Option<&str>| Group { id: id.into(), name: name.into(), order: 1.0, proxy_id: None, jump_host_id: jump.map(Into::into) };
+        let mut u = update(vec![at("office", ""), at("bastion", "Org / FW"), at("deep", "Org / FW / Ext"), at("db", "Org / DB"), at("alike", "Org2 / DB")], vec![]);
+        u.groups = Some(vec![g("g1", "Org", Some("office")), g("g2", "Org / FW", Some("bastion")), g("g3", "Org / FW / Ext", None)]);
+        s.put(u.clone()).unwrap();
+        let jump = |s: &Store, id: &str| match s.connect_request_in(PERSONAL, id, None, None).unwrap().route {
+            ssh::Route::Jump(j) => Some(j.host.id),
+            _ => None,
+        };
+        assert_eq!(jump(&s, "deep").as_deref(), Some("bastion"));
+        // No record of its own between it and the group that has a way.
+        assert_eq!(jump(&s, "db").as_deref(), Some("office"));
+        // A group's jump host is no way to itself: the next one up is.
+        assert_eq!(jump(&s, "bastion").as_deref(), Some("office"));
+        assert_eq!(jump(&s, "alike"), None);
+
+        // The login and the way there are looked for each on its own.
+        let prefs = |key: &str, user: &str| GroupPrefsView { key: format!("personal/team:{key}"), proxy: None, jump: None, user: Some(user.into()), auth: Some(Auth::Password), has_password: false, new_password: Some("pw".into()) };
+        s.group_prefs_set(prefs("Org", "top"), false).unwrap();
+        s.group_prefs_set(GroupPrefsView { auth: None, new_password: None, ..prefs("Org / FW", "fw") }, false).unwrap();
+        let user = |s: &Store, id: &str| s.connect_request_in(PERSONAL, id, None, None).unwrap().host.user;
+        assert_eq!((user(&s, "deep").as_str(), user(&s, "db").as_str(), user(&s, "alike").as_str()), ("fw", "top", "u"));
+        assert_eq!(jump(&s, "deep").as_deref(), Some("bastion"));
+        assert!(s.group_has_saved_login(PERSONAL, "Org / DB") && s.group_has_saved_login(PERSONAL, "Org / new") && !s.group_has_saved_login(PERSONAL, "Org2"));
+
+        // Renamed as a whole, the groups keep this person's settings.
+        for h in &mut u.hosts {
+            h.group = h.group.replacen("Org /", "Acme /", 1);
+        }
+        for g in u.groups.iter_mut().flatten() {
+            g.name = g.name.replacen("Org", "Acme", 1);
+        }
+        s.put(u).unwrap();
+        assert_eq!((user(&s, "deep").as_str(), user(&s, "db").as_str()), ("fw", "top"));
+        assert_eq!(s.group_prefs().unwrap().iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["personal/team:Acme", "personal/team:Acme / FW"]);
+        assert!(s.group_prefs().unwrap()[0].has_password);
     }
 
     #[test]

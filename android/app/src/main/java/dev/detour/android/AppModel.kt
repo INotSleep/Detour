@@ -253,7 +253,7 @@ object AppModel {
             signIns += ErrorDetail.from(view["remote"].obj()["error"])
         }
         // The user connecting goes with, as the core picks it: this person's settings of the host's
-        // group of theirs, then of its shared group.
+        // group of theirs, then of its shared group, or the nearest group above that has a login.
         val prefs = runCatching { Core.call("group_prefs").list().map { it.obj() } }.getOrDefault(emptyList())
             .associateBy { it.str("key") ?: "" }
         fun loginPrefs(key: String) = prefs[key]?.takeIf { it["user"] != null || it["auth"] != null }
@@ -261,8 +261,10 @@ object AppModel {
         if (saving == 0 && began == shownAt) {
             vaults = all.map { v ->
                 v.copy(hosts = v.hosts.map { h ->
-                    val mine = v.layout?.firstOrNull { h.id in it.hosts }?.let { loginPrefs("${v.id}/mine:${it.id}") }
-                    val login = mine ?: loginPrefs("${v.id}/team:${h.group}")
+                    val mine = v.layout?.firstOrNull { h.id in it.hosts }
+                    val above = mine?.let { m -> Groups.up(m.name).drop(1).mapNotNull { n -> v.layout.firstOrNull { it.name == n } } }.orEmpty()
+                    val keys = (listOfNotNull(mine) + above).map { "${v.id}/mine:${it.id}" } + Groups.up(h.group).map { "${v.id}/team:$it" }
+                    val login = keys.firstNotNullOfOrNull(::loginPrefs)
                     login?.str("user")?.takeIf { it.isNotEmpty() }?.let { h.copy(groupUser = it) } ?: h
                 })
             }

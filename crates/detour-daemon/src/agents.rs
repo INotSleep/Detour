@@ -429,7 +429,7 @@ fn same<T: Serialize>(a: &T, b: &T) -> bool {
 /// - every host it changes or removes it reaches now, and every host it changes it still
 ///   reaches after; new hosts only with the whole vault;
 /// - a host a saved password logs in to keeps its address, port, way there, user and login,
-///   and no host moves into a group whose own login holds a password;
+///   and no host moves into a group whose own login, or that of a group above it, holds a password;
 /// - ssh-agent forwarding stays as the person set it;
 /// - tunnels only through hosts it reaches, before and after, and no remote tunnel (a port on
 ///   the server that dials from this computer) is added or pointed elsewhere;
@@ -579,7 +579,7 @@ fn scoped_vault(s: &Store, t: &AgentToken) -> Result<Value, Value> {
     let edit = t.may(Scope::VaultEdit);
     let hosts: Vec<HostView> = v.hosts.into_iter().filter(|h| s.token_reaches(t, PERSONAL, &h.id)).collect();
     let ids: BTreeSet<&str> = hosts.iter().map(|h| h.id.as_str()).collect();
-    let groups: Vec<_> = v.groups.into_iter().filter(|g| edit || hosts.iter().any(|h| h.group == g.name)).collect();
+    let groups: Vec<_> = v.groups.into_iter().filter(|g| edit || hosts.iter().any(|h| detour_core::groups::up(&h.group).any(|n| n == g.name))).collect();
     let used_keys: BTreeSet<&str> = hosts.iter().filter_map(|h| if let Auth::Key { key_id } = &h.auth { Some(key_id.as_str()) } else { None }).collect();
     let used_proxies: BTreeSet<&str> = hosts.iter().filter_map(|h| h.proxy_id.as_deref()).chain(groups.iter().filter_map(|g| g.proxy_id.as_deref())).collect();
     let keys: Vec<_> = v.keys.into_iter().filter(|k| edit || used_keys.contains(k.id.as_str())).collect();

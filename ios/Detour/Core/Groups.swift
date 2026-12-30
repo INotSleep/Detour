@@ -24,6 +24,19 @@ enum Groups {
     /// The section of hosts in none of this person's groups.
     static let mineNone = mineKey("none")
 
+    /// A group and those it is in, from the nearest: a group's name is its path, `ORG 1 / Firewalls`
+    /// (`detour_core::groups`). Nothing for no group.
+    static func up(_ name: String) -> [String] {
+        var out: [String] = []
+        var n = name
+        while !n.isEmpty {
+            out.append(n)
+            guard let r = n.range(of: " / ", options: .backwards) else { break }
+            n = String(n[..<r.lowerBound])
+        }
+        return out
+    }
+
     static func isNoGroup(_ g: String) -> Bool { g.isEmpty || g == "Без группы" || g == "No group" }
     private static func nameOf(_ h: Host) -> String { isNoGroup(h.group) ? "" : h.group }
     private static func nameOf(_ h: JSON) -> String { let g = h["group"] as? String ?? ""; return isNoGroup(g) ? "" : g }

@@ -27,6 +27,12 @@ object Groups {
 
     private val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
 
+    /**
+     * A group and those it is in, from the nearest: a group's name is its path, `ORG 1 / Firewalls`
+     * (`detour_core::groups`). Nothing for no group.
+     */
+    fun up(name: String): List<String> = generateSequence(name.ifEmpty { null }) { n -> n.substringBeforeLast(" / ", "").ifEmpty { null } }.toList()
+
     fun isNoGroup(g: String) = g.isEmpty() || g == "Без группы" || g == "No group"
     private fun nameOf(h: Host) = if (isNoGroup(h.group)) "" else h.group
     private fun nameOf(h: Map<String, Any?>) = (h.str("group") ?: "").let { if (isNoGroup(it)) "" else it }

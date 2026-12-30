@@ -209,7 +209,7 @@ final class AppModel: ObservableObject {
             }
         }
         // The user connecting goes with, as the core picks it: this person's settings of the host's
-        // group of theirs, then of its shared group.
+        // group of theirs, then of its shared group, or the nearest group above that has a login.
         let prefs = (try? await Core.shared.call("group_prefs") as? [[String: Any]]) ?? []
         var byKey: [String: [String: Any]] = [:]
         for p in prefs { if let k = p["key"] as? String { byKey[k] = p } }
@@ -223,8 +223,10 @@ final class AppModel: ObservableObject {
                 var next = v
                 next.hosts = v.hosts.map { h in
                     var h = h
-                    let mine = v.layout?.first { $0.hosts.contains(h.id) }.flatMap { loginPrefs("\(v.id)/mine:\($0.id)") }
-                    if let user = (mine ?? loginPrefs("\(v.id)/team:\(h.group)"))?["user"] as? String, !user.isEmpty { h.groupUser = user }
+                    let mine = v.layout?.first { $0.hosts.contains(h.id) }
+                    let above = mine.map { Groups.up($0.name).dropFirst().compactMap { n in v.layout?.first { $0.name == n } } } ?? []
+                    let keys = ([mine].compactMap { $0 } + above).map { "\(v.id)/mine:\($0.id)" } + Groups.up(h.group).map { "\(v.id)/team:\($0)" }
+                    if let user = keys.lazy.compactMap(loginPrefs).first?["user"] as? String, !user.isEmpty { h.groupUser = user }
                     return h
                 }
                 return next

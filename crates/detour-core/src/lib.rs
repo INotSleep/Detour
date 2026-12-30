@@ -11,6 +11,7 @@ pub mod drive;
 pub mod export;
 pub mod foreign;
 pub mod github;
+pub mod groups;
 pub mod identity;
 pub mod import;
 pub mod keys;

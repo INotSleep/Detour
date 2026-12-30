@@ -46,6 +46,7 @@ pub enum Proxy {
 
 /// A group of hosts: its place among the others and the way its hosts are reached (a proxy or a jump host).
 /// Hosts name their group (`Host::group`); a group without a record is listed after those with one.
+/// A group inside another has the other's name before its own (see `groups`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Group {
@@ -106,6 +107,10 @@ pub struct GroupPrefs {
     pub auth: Option<Auth>,
     #[serde(default)]
     pub password: Option<String>,
+    /// The id of the group's record, by which these settings stay with it when it is renamed
+    /// (see `groups::follow`). None for a group of mine, whose key has its id.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
