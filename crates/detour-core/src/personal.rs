@@ -145,7 +145,12 @@ pub fn changes(base: &BTreeMap<String, SyncRecord>, local: &BTreeMap<String, Syn
             // Only the fields changed here: others may have changed the rest meanwhile. A field
             // the base lacks (written before this version had it) and empty here is no change:
             // writing it would undo what a device that knows the field set meanwhile.
-            Some(b) if b.coll == r.coll => r.fields.iter().filter(|(k, v)| b.fields.get(*k).unwrap_or(&Value::Null) != *v).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Some(b) if b.coll == r.coll => r.fields.iter().filter(|(k, v)| match b.fields.get(*k) {
+                Some(old) => old != *v,
+                // Older snippets have no tags field. Only a previously tagged snippet can be cleared.
+                None if r.coll == Coll::Snippet && k.as_str() == "tags" && v.as_array().is_some_and(Vec::is_empty) => false,
+                None => !v.is_null(),
+            }).map(|(k, v)| (k.clone(), v.clone())).collect(),
             _ => r.fields.clone(),
         };
         if !fields.is_empty() {
@@ -467,6 +472,21 @@ mod tests {
         let mut named = local.clone();
         named.get_mut(&k.id).unwrap().fields.insert("certificate".into(), Value::from("ssh-ed25519-cert-v01@openssh.com AAAA"));
         assert!(matches!(&changes(&base, &named)[..], [Change::Put { fields, .. }] if fields.len() == 1 && fields.contains_key("certificate")));
+    }
+
+    #[test]
+    fn snippet_tags_sync_only_when_added_or_cleared() {
+        let record = |tags: Option<Value>| {
+            let mut fields = BTreeMap::from([("name".into(), Value::from("disk")), ("command".into(), Value::from("df"))]);
+            if let Some(tags) = tags { fields.insert("tags".into(), tags); }
+            BTreeMap::from([("s".to_string(), SyncRecord { coll: Coll::Snippet, fields })])
+        };
+        let old = record(None);
+        let empty = record(Some(serde_json::json!([])));
+        let tagged = record(Some(serde_json::json!(["db"])));
+        assert!(changes(&old, &empty).is_empty());
+        assert!(matches!(&changes(&old, &tagged)[..], [Change::Put { fields, .. }] if fields.len() == 1 && fields["tags"] == serde_json::json!(["db"])));
+        assert!(matches!(&changes(&tagged, &empty)[..], [Change::Put { fields, .. }] if fields.len() == 1 && fields["tags"] == serde_json::json!([])));
     }
 
     #[test]
