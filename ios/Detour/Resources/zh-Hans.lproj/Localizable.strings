@@ -445,4 +445,6 @@
 "Share log" = "分享日志";
 "Detour log" = "Detour 日志";
 "%@ changed this snippet" = "%@ 修改了这个代码片段";
+"Snippet not found" = "找不到该代码片段";
+"It was deleted, or you no longer have access to it" = "它已被删除，或者你不再拥有访问权限";
 "Changed by %@" = "由 %@ 修改";

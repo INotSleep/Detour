@@ -445,4 +445,6 @@
 "Share log" = "Compartir registro";
 "Detour log" = "Registro de Detour";
 "%@ changed this snippet" = "%@ modificó este fragmento";
+"Snippet not found" = "Fragmento no encontrado";
+"It was deleted, or you no longer have access to it" = "Se eliminó o ya no tienes acceso a él";
 "Changed by %@" = "Modificado por %@";

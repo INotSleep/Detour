@@ -37,10 +37,12 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardHide
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,11 +74,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.detour.android.AppModel
 import dev.detour.android.OpenSession
+import dev.detour.android.core.SnippetGroup
 import dev.detour.android.core.t
 import dev.detour.android.keys.BarKey
 import dev.detour.android.keys.KeyBarStore
 import dev.detour.android.keys.KeyboardEditor
 import dev.detour.android.keys.KeysKeyboardView
+import dev.detour.android.keys.rememberSnippetRunner
 import dev.detour.android.ui.Field
 import dev.detour.android.ui.HostPicker
 import dev.detour.android.ui.NewKind
@@ -84,6 +89,7 @@ import dev.detour.android.files.FilesSession
 import dev.detour.android.files.FilesView
 import dev.detour.android.ui.ProminentButton
 import dev.detour.android.ui.colors
+import kotlinx.coroutines.launch
 
 /**
  * The open sessions: the current one, and under it, by the keyboard, the sessions' bar (back to
@@ -326,14 +332,31 @@ private fun TerminalBar(session: TerminalSession, shown: Boolean) {
 }
 
 @Composable
-private fun KeyButton(key: BarKey, session: TerminalSession) {
+internal fun KeyButton(key: BarKey, session: TerminalSession, modifier: Modifier = Modifier.width(40.dp).height(34.dp)) {
     val haptic = LocalHapticFeedback.current
     val on = (key.kind == BarKey.Kind.Ctrl && session.ctrl) || (key.kind == BarKey.Kind.Alt && session.alt)
-    KeyCap(key, on, Modifier.width(40.dp).height(34.dp)) {
+    val vault = key.snippetVault
+    val scope = rememberCoroutineScope()
+    val runSnippet = if (key.kind == BarKey.Kind.Snippet && vault != null) rememberSnippetRunner(session) else null
+    var gone by remember { mutableStateOf(false) }
+    if (gone) {
+        AlertDialog(
+            onDismissRequest = { gone = false },
+            containerColor = colors.cell,
+            title = { Text(t("Snippet not found"), color = colors.label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = { Text(t("It was deleted, or you no longer have access to it"), color = colors.secondary) },
+            confirmButton = { TextButton({ gone = false }) { Text(t("Close"), color = colors.accent) } },
+        )
+    }
+    KeyCap(key, on, modifier) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        when (key.kind) {
-            BarKey.Kind.Ctrl -> session.ctrl = !session.ctrl
-            BarKey.Kind.Alt -> session.alt = !session.alt
+        when {
+            runSnippet != null && vault != null -> scope.launch {
+                val snippet = key.snippet(runCatching { SnippetGroup.load() }.getOrDefault(emptyList()))
+                if (snippet != null) runSnippet(snippet, vault) else gone = true
+            }
+            key.kind == BarKey.Kind.Ctrl -> session.ctrl = !session.ctrl
+            key.kind == BarKey.Kind.Alt -> session.alt = !session.alt
             else -> key.bytes(session.appCursor)?.let { session.send(it) }
         }
     }

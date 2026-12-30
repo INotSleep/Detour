@@ -320,7 +320,7 @@ private struct SnippetChooser: View {
             ForEach(groups) { g in
                 Section(g.name ?? String(localized: "My snippets")) {
                     ForEach(g.snippets) { s in
-                        Button { pick(BarKey(kind: .snippet, label: s.name, value: s.command)) } label: {
+                        Button { pick(BarKey(kind: .snippet, label: s.name, snippetVault: g.id, snippetId: s.id)) } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(s.name).foregroundStyle(.primary)
                                 Text(s.command).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)

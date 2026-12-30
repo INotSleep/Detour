@@ -445,4 +445,6 @@
 "Share log" = "Protokoll teilen";
 "Detour log" = "Detour-Protokoll";
 "%@ changed this snippet" = "%@ hat dieses Snippet geändert";
+"Snippet not found" = "Snippet nicht gefunden";
+"It was deleted, or you no longer have access to it" = "Es wurde gelöscht oder du hast keinen Zugriff mehr darauf";
 "Changed by %@" = "Geändert von %@";

@@ -11,7 +11,7 @@ struct BarKey: Codable, Identifiable, Hashable {
         case combo
         /// A named key (`f5`, `insert`, `space`, see `KeyCodes.named`) or one character (`|`).
         case key
-        /// A snippet: `label` is its name, `value` its command, typed and run with Enter.
+        /// A snippet: `label` is its name when it was pinned; the command is looked up at each tap.
         case snippet
     }
 
@@ -19,6 +19,15 @@ struct BarKey: Codable, Identifiable, Hashable {
     var kind: Kind
     var label: String = ""
     var value: String = ""
+    /// The snippet's vault and id. A key pinned before these were kept has its command in `value`.
+    var snippetVault: String?
+    var snippetId: String?
+
+    /// The snippet as it is now; nil when it is gone.
+    func snippet(in groups: [SnippetGroup]) -> Snippet? {
+        guard let snippetVault, let snippetId else { return nil }
+        return groups.first { $0.id == snippetVault }?.snippets.first { $0.id == snippetId }
+    }
 
     /// Modifiers and the key of a combination.
     var comboParts: (ctrl: Bool, alt: Bool, shift: Bool, key: String)? {
@@ -65,6 +74,7 @@ struct BarKey: Codable, Identifiable, Hashable {
         case .ctrl, .alt: return nil
         case .text: return Array(value.replacingOccurrences(of: "\\n", with: "\r").replacingOccurrences(of: "\n", with: "\r").utf8)
         case .snippet:
+            guard snippetVault == nil, snippetId == nil else { return nil }
             let text = value.trimmingCharacters(in: .newlines).replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r") + "\r"
             return Array(text.utf8)
         case .key: return KeyCodes.bytes(value, appCursor: appCursor)
@@ -144,7 +154,7 @@ struct KeyBarView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
                 ForEach(store.keys) { key in
-                    KeyButton(key: key, on: on(key)) { press(key) }
+                    KeyButton(key: key, session: session, bar: true)
                 }
             }
             .padding(.horizontal, 6)
@@ -152,29 +162,49 @@ struct KeyBarView: View {
         .frame(height: 46)
         .background(.bar)
     }
+}
 
-    private func on(_ key: BarKey) -> Bool {
-        (key.kind == .ctrl && session.ctrl) || (key.kind == .alt && session.alt)
+/// Both keyboards resolve a pinned snippet when tapped, including edits made during the session.
+struct KeyButton: View {
+    let key: BarKey
+    @ObservedObject var session: TerminalSession
+    var bar = false
+    @State private var asking: AgentSnippetAsk?
+    @State private var gone = false
+
+    var body: some View {
+        let on = (key.kind == .ctrl && session.ctrl) || (key.kind == .alt && session.alt)
+        Button { press() } label: {
+            KeyCap(key: key, on: on, width: bar ? KeyCap.barWidth : nil, height: bar ? 34 : 40)
+        }
+        .buttonStyle(.plain)
+        .agentSnippetAlert($asking) { a in session.run(a.snippet.command) }
+        .alert("Snippet not found", isPresented: $gone) {
+            Button("Close", role: .cancel) {}
+        } message: {
+            Text("It was deleted, or you no longer have access to it")
+        }
     }
 
-    private func press(_ key: BarKey) {
+    private func press() {
         Haptics.tap()
         switch key.kind {
         case .ctrl: session.ctrl.toggle()
         case .alt: session.alt.toggle()
+        case .snippet where key.snippetVault != nil:
+            Task {
+                guard let vault = key.snippetVault, let s = key.snippet(in: await SnippetGroup.load()) else {
+                    gone = true
+                    return
+                }
+                if let agent = await SnippetMark.agent(s, vault: vault) {
+                    asking = AgentSnippetAsk(snippet: s, vault: vault, agent: agent)
+                } else {
+                    session.run(s.command)
+                }
+            }
         default: if let b = key.bytes(appCursor: session.appCursor) { session.send(b) }
         }
-    }
-}
-
-private struct KeyButton: View {
-    let key: BarKey
-    let on: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) { KeyCap(key: key, on: on, width: KeyCap.barWidth, height: 34) }
-            .buttonStyle(.plain)
     }
 }
 
