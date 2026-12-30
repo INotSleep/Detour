@@ -23,6 +23,9 @@
   SetOutPath "$INSTDIR"
   File "/oname=detour.exe" "${DETOUR_CLI}"
   !insertmacro DETOUR_PATH_ADD "Environment"
+  ; How to uninstall without a window (`winget uninstall --silent`): Tauri's installer writes
+  ; only the command that asks. The key is its own, which the uninstaller removes.
+  WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
