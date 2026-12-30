@@ -1,29 +1,155 @@
-# Asks the author of a pull request to sign CLA.md once; signatures are kept in the
-# `cla-signatures` branch. It never checks out or runs the pull request's code.
+# Asks the people behind a pull request to sign CLA.md once; signatures are kept in the
+# `cla-signatures` branch. It never checks out or runs the pull request's code: only the script
+# below, as it is on the default branch.
+#
+# GitHub blocks `pull_request_target` in public repositories unless an Actions policy allows it:
+# this repository's allows it to this file alone (Settings, Actions, Policies). Keep it that way:
+# a step that runs anything from the pull request would hand it this job's rights.
 name: CLA
 
 on:
   issue_comment:
     types: [created]
   pull_request_target:
-    types: [opened, closed, synchronize]
+    types: [opened, reopened, synchronize]
 
-permissions:
-  actions: write
-  contents: write
-  pull-requests: write
-  statuses: write
+permissions: {}
 
 jobs:
   cla:
+    name: Ask for signatures
     runs-on: ubuntu-latest
-    if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request_target'
+    timeout-minutes: 5
+    # Dependabot signs nothing, and its runs may not write.
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.pull_request.user.login != 'dependabot[bot]') ||
+      (github.event.issue.pull_request && github.event.comment.user.type != 'Bot' &&
+       (github.event.comment.body == 'recheck' || contains(github.event.comment.body, 'hereby sign the CLA')))
+    # The newest look at a pull request counts.
+    concurrency: cla-${{ github.event.issue.number || github.event.pull_request.number }}
+    permissions:
+      contents: write # the signatures file
+      pull-requests: write # the comment that asks
+      statuses: write # the mark on the pull request
     steps:
-      - uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          path-to-signatures: signatures/cla.json
-          path-to-document: https://github.com/INotSleep/Detour/blob/main/CLA.md
-          branch: cla-signatures
-          allowlist: INotSleep,dependabot[bot],github-actions[bot]
+          script: |
+            const { owner, repo } = context.repo;
+            const phrase = "I have read the CLA Document and I hereby sign the CLA";
+            const cla = `https://github.com/${owner}/${repo}/blob/main/CLA.md`;
+            const file = { owner, repo, path: "signatures/cla.json" };
+            const branch = "cla-signatures";
+            // The maintainer, dependabot[bot] and github-actions[bot].
+            const exempt = new Set([77581131, 49699333, 41898282]);
+            // AI assistants name themselves as co-authors; whoever opened the pull request answers for them.
+            const assistants = new Set(["noreply@anthropic.com", "noreply@openai.com", "cursoragent@cursor.com"]);
+
+            async function signatures() {
+              try {
+                const { data } = await github.rest.repos.getContent({ ...file, ref: branch });
+                return { sha: data.sha, list: JSON.parse(Buffer.from(data.content, "base64").toString()).signedContributors };
+              } catch (e) {
+                if (e.status !== 404) throw e;
+                return { sha: undefined, list: [] };
+              }
+            }
+
+            /** Adds signatures; read again if another run wrote the file meanwhile. */
+            async function save(signed, number) {
+              for (let attempt = 1; ; attempt++) {
+                const { sha, list } = await signatures();
+                const added = signed.filter((s) => !list.some((x) => x.id === s.id));
+                if (!added.length) return;
+                const content = Buffer.from(JSON.stringify({ signedContributors: [...list, ...added] }, null, 2) + "\n").toString("base64");
+                const message = `${added.map((s) => s.name).join(", ")} signed the CLA in ${owner}/${repo}#${number}`;
+                try {
+                  await github.rest.repos.createOrUpdateFileContents({ ...file, branch, sha, content, message });
+                  return;
+                } catch (e) {
+                  if (e.status !== 409 || attempt === 5) throw e;
+                  await new Promise((r) => setTimeout(r, attempt * 1000));
+                }
+              }
+            }
+
+            /**
+             * Who has to sign: the authors and co-authors of the commits, and always the one who
+             * opened the pull request, as a commit can carry anybody's name.
+             */
+            async function people(pr) {
+              const known = new Map([[pr.user.id, pr.user.login]]);
+              const unknown = new Set();
+              for (let after = null; ; ) {
+                const { repository } = await github.graphql(
+                  `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+                    repository(owner: $owner, name: $repo) { pullRequest(number: $number) { commits(first: 100, after: $after) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { commit { authors(first: 100) { nodes { name email user { login databaseId } } } } }
+                    } } }
+                  }`,
+                  { owner, repo, number: pr.number, after },
+                );
+                const { nodes, pageInfo } = repository.pullRequest.commits;
+                for (const a of nodes.flatMap((n) => n.commit.authors.nodes)) {
+                  if (assistants.has((a.email ?? "").toLowerCase())) continue;
+                  if (a.user) known.set(a.user.databaseId, a.user.login);
+                  else unknown.add((a.name ?? "").replace(/[`\s]+/g, " ").trim().slice(0, 60) || "?");
+                }
+                if (!pageInfo.hasNextPage) break;
+                after = pageInfo.endCursor;
+              }
+              for (const id of exempt) known.delete(id);
+              return { known, unknown: [...unknown] };
+            }
+
+            // On a line of its own: a quote of the bot's comment is no signature.
+            const signs = (body) => (body ?? "").split("\n").some((l) => l.trim().replace(/\.$/, "").replace(/\s+/g, " ").toLowerCase() === phrase.toLowerCase());
+
+            function ask(waiting, unknown) {
+              const text = ["Thank you for the pull request!"];
+              if (waiting.length) {
+                text.push(`Before it can be merged, please read the [CLA](${cla}) and sign it by posting this as a comment:`, "```\n" + phrase + "\n```", `Not signed yet: ${waiting.map((l) => `@${l}`).join(", ")}`);
+              }
+              if (unknown.length) {
+                text.push(`Some commits are by an author GitHub doesn't know: ${unknown.map((n) => `\`${n}\``).join(", ")}. Add the email of those commits to your GitHub account, or change their author, and then comment \`recheck\`.`);
+              }
+              return text.join("\n\n");
+            }
+
+            async function check(number) {
+              const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+              const { known, unknown } = await people(pr);
+              const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+              const before = (await signatures()).list;
+              const missing = [...known].filter(([id]) => !before.some((x) => x.id === id));
+              const signed = missing.flatMap(([id, name]) => {
+                const c = comments.find((c) => c.user?.id === id && signs(c.body));
+                return c ? [{ name, id, comment_id: c.id, created_at: c.created_at, repoId: context.payload.repository.id, pullRequestNo: number }] : [];
+              });
+              await save(signed, number);
+
+              const waiting = missing.filter(([id]) => !signed.some((s) => s.id === id)).map(([, login]) => login);
+              const done = !waiting.length && !unknown.length;
+              const body = done ? `Everyone has signed the [CLA](${cla}). Thank you!` : ask(waiting, unknown);
+              // Its own comment, or that of the check before this one.
+              const mine = comments.find((c) => c.user?.id === 41898282 && c.body.includes("CLA"));
+              if (mine && mine.body !== body) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+              else if (!mine && !done) await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+
+              await github.rest.repos.createCommitStatus({
+                owner, repo, sha: pr.head.sha, context: "CLA signed", target_url: cla,
+                state: done ? "success" : "failure",
+                description: done ? "Everyone has signed" : waiting.length ? `Not signed yet: ${waiting.join(", ")}`.slice(0, 140) : "A commit's author has no GitHub account",
+              });
+              core.info(`#${number}: ${done ? "signed" : `waiting for ${[...waiting, ...unknown].join(", ")}`}`);
+              return signed;
+            }
+
+            const number = context.issue.number;
+            const signed = await check(number);
+            // One signature is for all of a person's pull requests.
+            if (signed.length) {
+              const open = await github.paginate(github.rest.pulls.list, { owner, repo, state: "open", per_page: 100 });
+              for (const pr of open) if (pr.number !== number && signed.some((s) => s.id === pr.user.id)) await check(pr.number);
+            }
