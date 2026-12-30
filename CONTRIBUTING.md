@@ -5,13 +5,13 @@ Thank you for wanting to help. Detour keeps people's SSH keys and passwords and 
 ## Before you start
 
 - **A bug fix or a small change:** open a pull request.
-- **A new feature, a change to how something works or looks, anything about secrets or cryptography:** open an [issue](https://github.com/INotSleep/Detour/issues) or a [discussion](https://github.com/INotSleep/Detour/discussions) first and agree on what to build. A feature nobody discussed may be declined however well it is made.
+- **A new feature, a change to how something works or looks, anything about secrets or cryptography:** open an [issue](https://github.com/INotSleep/Detour/issues) or a [discussion](https://github.com/INotSleep/Detour/discussions) first and agree on what to build. A feature nobody discussed may be declined however well it is made. Before you start, check that nobody else has: an issue with an assignee is taken, and one labeled `in next` is done and waits for the release. Then say in it that you're on it.
 - **A vulnerability:** report it [privately](https://github.com/INotSleep/Detour/security/advisories/new), never in an issue or a pull request. See [SECURITY.md](SECURITY.md).
 - **A translation:** see [docs/translating.md](docs/translating.md).
 
 ## What a pull request needs
 
-1. **One change.** One feature or one fix, on top of the current `main`, without conflicts. Anything else you noticed goes in a pull request of its own.
+1. **One change.** One feature or one fix, on top of the current `next`, without conflicts, and opened against `next`: that's where the coming release is, `main` is the last one. Anything else you noticed goes in a pull request of its own.
 2. **It follows the rules below:** security, the interface, all languages, the code.
 3. **The checks pass** (see "Checking your work"). CI builds and tests on Linux, macOS and Windows once a maintainer approves the run for a first-time contributor; clippy and the phone apps are up to you.
 4. **You ran it.** Use the change as a person would, in the built app or on the command line, on the systems you have. List them, and the systems it touches that you couldn't run; a maintainer checks those. Keep the pull request a draft until everything you could check is checked.

@@ -1,5 +1,6 @@
 <!--
-Read CONTRIBUTING.md first: one change per pull request, on top of the current main,
+Read CONTRIBUTING.md first: one change per pull request, on top of the current next
+(and against it, not main),
 following its rules. Keep it a draft until everything you could check is checked.
 -->
 
