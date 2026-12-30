@@ -13,6 +13,8 @@ serde.workspace = true
 serde_json.workspace = true
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 base64 = "0.22"
+vte = "0.15"
+unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

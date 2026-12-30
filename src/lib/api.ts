@@ -618,6 +618,8 @@ export interface CoreSession {
   startedAt: number;
   /** Ends with the client that opened it (`detour ssh`): not a tab of the window. */
   transient: boolean;
+  /** The file its output is being written to. */
+  recording?: string;
 }
 
 /** What an AI agent may do with a token (detour_core::tokens::Scope). */
@@ -1123,6 +1125,11 @@ export const api = {
     return invoke("session_resize", { sessionId, cols, rows });
   },
 
+  /** Writes what a session shows from now on to a file (`path` from pickOutputPath); null ends it. The window hears `session.recording`. */
+  sessionRecord(sessionId: string, path: string | null): Promise<void> {
+    return invoke("session_record", { sessionId, path });
+  },
+
   sessionClose(sessionId: string) {
     return invoke("session_close", { sessionId });
   },
@@ -1525,6 +1532,9 @@ export const api = {
     if (real) return save({ defaultPath: await invoke<string>("plain_name", { name }) });
     return name;
   },
+
+  /** Asks where to save a terminal's output; null if cancelled. A team names its hosts, so the name is made plain. */
+  pickOutputPath: (name: string): Promise<string | null> => api.pickDownloadTarget(name),
 
   /** Asks for a folder to download several things into; null if cancelled. */
   async pickDownloadFolder(): Promise<string | null> {

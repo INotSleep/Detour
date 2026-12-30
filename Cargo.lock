@@ -1604,6 +1604,8 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tokio",
+ "unicode-width",
+ "vte",
  "windows-sys 0.61.2",
 ]
 

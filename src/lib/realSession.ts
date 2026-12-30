@@ -7,6 +7,7 @@ import { api, errorText, isCoreError, trustMore, type SecretKind } from "./api";
 import type { SessionStatus } from "./fakeShell";
 import type { Host } from "./types";
 import { highlightedOutput } from "./highlight";
+import { setRecording } from "./recording";
 import { tr } from "../i18n";
 
 const C = { reset: "\x1b[0m", dim: "\x1b[2m", red: "\x1b[31m" };
@@ -32,8 +33,10 @@ interface Options {
   askHostKey: (q: HostKeyQuestion) => Promise<HostKeyAnswer>;
   /** Highlight the output (read on every write, so it follows the setting). */
   highlight: () => boolean;
-  /** The core's session is up: its id, for showing it again elsewhere. */
-  onSession?: (id: string) => void;
+  /** The core's session is up: its id, for showing it again elsewhere; null once it ended. */
+  onSession?: (id: string | null) => void;
+  /** The session ended while its output was written to this file. */
+  onRecorded?: (path: string) => void;
 }
 
 const MAX_SECRET_ATTEMPTS = 3;
@@ -71,9 +74,14 @@ export function runRealSession(term: Terminal, host: Host, opts: Options): (keep
     // A pane moved elsewhere still hears its session until it closes: only the new one shows it.
     onData: (bytes: Uint8Array) => void (disposed || output.write(bytes)),
     onClosed: (exitStatus: number | null) => {
-      if (sessionId) shownSessions.delete(sessionId);
+      if (sessionId) {
+        shownSessions.delete(sessionId);
+        const file = setRecording(sessionId, null);
+        if (file) opts.onRecorded?.(file);
+      }
       sessionId = null;
       if (disposed) return;
+      opts.onSession?.(null);
       output.flush();
       if (exitStatus === 0) {
         opts.onStatus("closed");

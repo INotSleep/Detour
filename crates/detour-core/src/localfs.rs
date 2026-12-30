@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// Creates `dir` (and what is missing above it), readable only by this user (0700 on Unix;
 /// on Windows a user's own folders already are). One that is already there and belongs to
@@ -64,6 +64,17 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// Why nothing can be put in the folder `root` (a new vault's, a recording's): refused there (see `Error::CantWrite`), or something
+/// else, such as a drive that isn't connected or a full disk.
+pub fn cant_write(root: &Path, e: std::io::Error) -> Error {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    if !matches!(e.kind(), NotFound | PermissionDenied) || !root.ancestors().any(Path::is_dir) {
+        return e.into();
+    }
+    let program = if cfg!(windows) { std::env::current_exe().ok().map(|p| p.display().to_string()) } else { None };
+    Error::CantWrite { path: root.display().to_string(), program, message: e.to_string() }
 }
 
 /// Puts a file in place through `tmp` beside it, so a reader never sees half of it. The

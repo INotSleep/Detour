@@ -15,6 +15,9 @@ const en = {
   },
   menu: {
     find: "Find",
+    saveOutput: "Save output to file…",
+    record: "Record to file…",
+    stopRecording: "Stop recording",
     splitRight: "Split right",
     splitDown: "Split down",
     splitRightWith: "Split right with…",
@@ -23,6 +26,12 @@ const en = {
     sftpRight: "SFTP on the right",
     sftpDown: "SFTP below",
     closePane: "Close pane",
+  },
+  /** The output of a session written to a file. */
+  record: {
+    on: "Recording to a file",
+    saved: (file: string) => `Saved: ${file}`,
+    failed: (file: string, error: string) => `Recording to ${file} stopped: ${error}`,
   },
   hostKey: {
     label: "Host key",

@@ -3,12 +3,16 @@
 //! attaches later, and send what arrives to every attached stream.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::{Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use detour_core::ssh::{SessionEvent, SessionHandle};
 use detour_ipc::{Frame, Message};
 use serde::Serialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+use crate::plain::Plain;
 
 /// How much recent output a session keeps for a client attaching later.
 const SCROLLBACK: usize = 1024 * 1024;
@@ -41,6 +45,9 @@ pub struct SessionInfo {
     pub started_at: i64,
     /// Ends with the client that opened it (`detour ssh`): not something to show elsewhere.
     pub transient: bool,
+    /// The file its output is being written to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording: Option<String>,
 }
 
 /// How many of an agent's commands a session remembers, and how much of each one's output.
@@ -70,6 +77,18 @@ struct Watcher {
 struct State {
     scrollback: VecDeque<u8>,
     watchers: Vec<Watcher>,
+    recording: Option<(Arc<Recording>, Plain)>,
+}
+
+/// How often what a session shows reaches the file it is recorded to.
+const RECORD_EVERY: Duration = Duration::from_millis(500);
+
+/// A file a session's output is written to, as text. What is still on the terminal's screen may
+/// change (a line being typed, a progress bar): that part, the end of the file, is written over.
+struct Recording {
+    path: String,
+    /// The file, where the text that no longer changes ends in it, and what is there after it.
+    out: Mutex<(std::fs::File, u64, String)>,
 }
 
 pub struct Session {
@@ -89,6 +108,9 @@ impl Session {
     }
     pub fn resize(&self, cols: u32, rows: u32) {
         *self.size.lock().unwrap() = (cols, rows);
+        if let Some((_, plain)) = &mut self.state.lock().unwrap().recording {
+            plain.resize(cols, rows);
+        }
         self.handle.resize(cols, rows);
     }
     pub fn close(&self) {
@@ -101,6 +123,9 @@ impl Session {
     /// Output for whoever watches, kept for whoever attaches later.
     pub fn output(&self, bytes: Vec<u8>) {
         let mut st = self.state.lock().unwrap();
+        if let Some((_, plain)) = &mut st.recording {
+            plain.write(&bytes);
+        }
         st.scrollback.extend(&bytes);
         if st.scrollback.len() > SCROLLBACK {
             let cut = st.scrollback.len() - SCROLLBACK;
@@ -111,6 +136,84 @@ impl Session {
             }
         }
         st.watchers.retain(|w| w.out.send(Frame::Data { stream: w.stream, bytes: bytes.clone() }).is_ok());
+    }
+
+    /// Writes what the session shows from now on to a file, starting with the line the cursor is
+    /// on; one there already is replaced. `failed` hears when the file can't be written any more.
+    pub fn record(self: &Arc<Self>, path: &str, failed: impl FnOnce(std::io::Error) + Send + 'static) -> std::io::Result<()> {
+        self.record_stop()?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let rec = Arc::new(Recording { path: path.to_string(), out: Mutex::new((opts.open(path)?, 0, String::new())) });
+        {
+            let (cols, rows) = self.size();
+            let mut plain = Plain::new(cols, rows);
+            let mut st = self.state.lock().unwrap();
+            plain.write(st.scrollback.make_contiguous());
+            plain.start_here();
+            st.recording = Some((rec.clone(), plain));
+        }
+        self.record_flush(&rec, false)?;
+        let session = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(RECORD_EVERY).await;
+                let Some(s) = session.upgrade() else { return };
+                let r = rec.clone();
+                match tokio::task::spawn_blocking(move || s.record_flush(&r, false)).await {
+                    Ok(Ok(true)) => {}
+                    Ok(Err(e)) => return failed(e),
+                    _ => return,
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Ends the recording, if there is one, with everything shown so far in the file; its path.
+    pub fn record_stop(&self) -> std::io::Result<Option<String>> {
+        let Some(rec) = self.state.lock().unwrap().recording.as_ref().map(|(r, _)| r.clone()) else { return Ok(None) };
+        self.record_flush(&rec, true)?;
+        Ok(Some(rec.path.clone()))
+    }
+
+    pub fn recording(&self) -> Option<String> {
+        self.state.lock().unwrap().recording.as_ref().map(|(r, _)| r.path.clone())
+    }
+
+    /// Brings the file up to date; false when that recording has ended. One that can't be
+    /// written ends too.
+    fn record_flush(&self, rec: &Arc<Recording>, end: bool) -> std::io::Result<bool> {
+        // The file first, so two of these never write in the wrong order.
+        let mut out = rec.out.lock().unwrap();
+        let (done, screen) = {
+            let mut st = self.state.lock().unwrap();
+            let Some((_, plain)) = st.recording.as_mut().filter(|(r, _)| Arc::ptr_eq(r, rec)) else { return Ok(false) };
+            let text = (plain.take(), plain.screen());
+            if end {
+                st.recording = None;
+            }
+            text
+        };
+        let (file, at, last) = &mut *out;
+        if done.is_empty() && screen == *last {
+            return Ok(!end);
+        }
+        let written: std::io::Result<()> = (|| {
+            file.seek(SeekFrom::Start(*at))?;
+            file.write_all(done.as_bytes())?;
+            file.write_all(screen.as_bytes())?;
+            *at += done.len() as u64;
+            file.set_len(*at + screen.len() as u64)?;
+            *last = screen;
+            Ok(())
+        })();
+        if written.is_err() {
+            self.state.lock().unwrap().recording.take_if(|(r, _)| Arc::ptr_eq(r, rec));
+        }
+        written.map(|()| !end)
     }
 
     pub fn run_started(&self, command: &str, at: i64) -> u64 {
@@ -165,7 +268,7 @@ impl Sessions {
     /// Keeps a session that just connected and starts passing its output on.
     /// `on_closed` runs once it ends.
     pub fn add(&self, info: SessionInfo, size: (u32, u32), handle: SessionHandle, mut events: UnboundedReceiver<SessionEvent>, close_with: Option<u64>, on_closed: impl FnOnce() + Send + 'static) -> Arc<Session> {
-        let session = Arc::new(Session { info, handle, close_with, state: Mutex::new(State { scrollback: VecDeque::new(), watchers: Vec::new() }), runs: Mutex::default(), size: Mutex::new(size) });
+        let session = Arc::new(Session { info, handle, close_with, state: Mutex::new(State { scrollback: VecDeque::new(), watchers: Vec::new(), recording: None }), runs: Mutex::default(), size: Mutex::new(size) });
         self.0.lock().unwrap().insert(session.info.id.clone(), session.clone());
         let (all, s) = (self.0.clone(), session.clone());
         tokio::spawn(async move {
@@ -179,6 +282,9 @@ impl Sessions {
                     }
                 }
             }
+            // Before anyone hears it ended: the file is whole by then.
+            let r = s.clone();
+            let _ = tokio::task::spawn_blocking(move || r.record_stop()).await;
             all.lock().unwrap().remove(&s.info.id);
             let data = serde_json::json!({ "closed": true, "exitStatus": exit_status });
             for w in s.state.lock().unwrap().watchers.drain(..) {
@@ -194,7 +300,7 @@ impl Sessions {
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
-        let mut out: Vec<SessionInfo> = self.0.lock().unwrap().values().map(|s| s.info.clone()).collect();
+        let mut out: Vec<SessionInfo> = self.0.lock().unwrap().values().map(|s| SessionInfo { recording: s.recording(), ..s.info.clone() }).collect();
         out.sort_by_key(|i| i.started_at);
         out
     }

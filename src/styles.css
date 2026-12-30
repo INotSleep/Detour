@@ -936,6 +936,7 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 /* ============ files (SFTP) ============ */
 
 .tab-kind { flex: none; color: var(--muted); }
+.rec-mark { flex: none; display: inline-flex; color: var(--err); }
 .panel-connect { display: flex; gap: 8px; }
 .panel-connect .btn-primary { flex: 1; }
 

@@ -17,6 +17,9 @@ const es: typeof en = {
   },
   menu: {
     find: "Buscar",
+    saveOutput: "Guardar la salida en un archivo…",
+    record: "Grabar en un archivo…",
+    stopRecording: "Detener la grabación",
     splitRight: "Dividir a la derecha",
     splitDown: "Dividir hacia abajo",
     splitRightWith: "Dividir a la derecha con…",
@@ -25,6 +28,12 @@ const es: typeof en = {
     sftpRight: "SFTP a la derecha",
     sftpDown: "SFTP abajo",
     closePane: "Cerrar panel",
+  },
+  /** The output of a session written to a file. */
+  record: {
+    on: "Grabando en un archivo",
+    saved: (file: string) => `Guardado: ${file}`,
+    failed: (file: string, error: string) => `Se detuvo la grabación en ${file}: ${error}`,
   },
   hostKey: {
     label: "Clave del host",

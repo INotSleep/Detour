@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
-import { AppWindow, ChevronDown, ChevronUp, ClipboardPaste, Columns2, Copy, FolderOpen, Rows2, Search, ShieldAlert, ShieldQuestion, X } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronUp, CircleDot, CircleStop, ClipboardPaste, Columns2, Copy, FileDown, FolderOpen, Rows2, Search, ShieldAlert, ShieldQuestion, X } from "lucide-react";
 import type { Host } from "../lib/types";
 import { terminalColors } from "../lib/themes";
 import { runFakeSession, type SessionSecret, type SessionStatus } from "../lib/fakeShell";
@@ -14,6 +14,7 @@ import { shortcutKey, useStore } from "../lib/store";
 import { comboLabel, hit, keysOf } from "../lib/shortcuts";
 import { movingPanes, paneSession, type Side, type SplitDir } from "../lib/panes";
 import { loginUser } from "../lib/groups";
+import { fileName, joinLines, outputName, setRecording, shownText, terminalText, useRecordings } from "../lib/recording";
 import { tr, useT } from "../i18n";
 import { Button, IconButton, Modal, useSettled } from "./ui";
 
@@ -63,6 +64,11 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   // A link the server wrote (OSC 8) that was clicked: opened only once the person says so.
   const [link, setLink] = useState<string | null>(null);
+  // The core's session, while it is up (in the demo the pane): what can be recorded.
+  const [session, setSession] = useState<string | null>(null);
+  const recordings = useRecordings();
+  /** Where the demo's recording began. */
+  const demoFrom = useRef<IMarker | undefined>(undefined);
   const cb = useRef({ onStatus, onExit, onSplit, onMoveFocus, clipboard: settings.clipboard, highlight: settings.highlight });
   cb.current = { onStatus, onExit, onSplit, onMoveFocus, clipboard: settings.clipboard, highlight: settings.highlight };
 
@@ -79,6 +85,54 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
     const text = pasteable((await api.clipboardRead()) ?? "");
     if (text) termRef.current?.paste(text);
     termRef.current?.focus();
+  };
+
+  const saveOutput = async () => {
+    const term = termRef.current;
+    if (!term) return;
+    try {
+      const path = await api.pickOutputPath(outputName(host.label));
+      if (!path) return;
+      await api.writeTextFile(path, terminalText(term));
+      toast({ text: tr().terminal.record.saved(fileName(path)), tone: "success" });
+    } catch (e) {
+      toast({ text: errorText(e), tone: "error" });
+    } finally {
+      term.focus();
+    }
+  };
+
+  const record = async () => {
+    const term = termRef.current;
+    if (!term || !session) return;
+    try {
+      const path = await api.pickOutputPath(outputName(host.label));
+      if (!path) return;
+      if (api.usesCore(host.vaultId)) await api.sessionRecord(session, path);
+      else {
+        demoFrom.current = term.registerMarker(0);
+        setRecording(session, path);
+      }
+    } catch (e) {
+      toast({ text: errorText(e), tone: "error" });
+    } finally {
+      term.focus();
+    }
+  };
+
+  const stopRecording = async () => {
+    const path = session && recordings.get(session);
+    if (!path) return;
+    try {
+      if (api.usesCore(host.vaultId)) await api.sessionRecord(session, null);
+      else {
+        await api.writeTextFile(path, terminalText(termRef.current!, Math.max(demoFrom.current?.line ?? 0, 0)));
+        setRecording(session, null);
+      }
+      toast({ text: tr().terminal.record.saved(fileName(path)), tone: "success" });
+    } catch (e) {
+      toast({ text: errorText(e), tone: "error" });
+    }
   };
 
   useEffect(() => {
@@ -185,7 +239,11 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
         onExit: () => cb.current.onExit(),
         onSecret: offerSave,
         highlight: () => cb.current.highlight,
-        onSession: (id) => paneId && paneSession.set(paneId, id),
+        onSession: (id) => {
+          setSession(id);
+          if (paneId && id) paneSession.set(paneId, id);
+        },
+        onRecorded: (path) => toast({ text: tr().terminal.record.saved(fileName(path)), tone: "success" }),
         askHostKey: (q) => new Promise<HostKeyAnswer>((resolve) => setQuestion({ ...q, answer: (a) => { setQuestion(null); term.focus(); resolve(a); } })),
       });
     } else {
@@ -198,7 +256,11 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
       stop = runFakeSession(term, shown, {
         initialCommand,
         secret,
-        onStatus: (s) => cb.current.onStatus(s),
+        onStatus: (s) => {
+          cb.current.onStatus(s);
+          setSession(s === "connected" && paneId ? paneId : null);
+          if (s !== "connected" && paneId) setRecording(paneId, null);
+        },
         onExit: () => cb.current.onExit(),
         onSecret: (value) => secret && offerSave(secret.kind, value),
         highlight: () => cb.current.highlight,
@@ -286,6 +348,9 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
           onCopy={() => void copySelection()}
           onPaste={() => void paste()}
           onSearch={() => setSearching(true)}
+          onSave={() => void saveOutput()}
+          onRecord={session ? () => void (recordings.has(session) ? stopRecording() : record()) : undefined}
+          recording={!!session && recordings.has(session)}
           onSplit={(dir, how) => onSplit?.(dir, how)}
           onDetach={onDetach}
           onClosePane={onClosePane}
@@ -323,7 +388,6 @@ function visibleSelection(term: Terminal): string {
   const at = term.getSelectionPosition();
   if (!text || !at) return text;
   const buf = term.buffer.active;
-  const cell = buf.getNullCell();
   const lines: { text: string; wrapped: boolean }[] = [];
   let hidden = false;
   for (let y = at.start.y; y <= at.end.y; y++) {
@@ -331,17 +395,21 @@ function visibleSelection(term: Terminal): string {
     if (!line) continue;
     const from = y === at.start.y ? at.start.x : 0;
     const to = y === at.end.y ? at.end.x : term.cols;
-    let out = "";
-    for (let x = from; x < to; x++) {
-      if (!line.getCell(x, cell) || cell.getWidth() === 0) continue;
-      if (cell.isInvisible()) hidden = true;
-      out += cell.isInvisible() ? " ".repeat(cell.getWidth()) : cell.getChars() || " ";
-    }
-    lines.push({ text: out, wrapped: line.isWrapped });
+    const shown = shownText(term, line, from, to);
+    hidden ||= shown.hidden;
+    lines.push({ text: shown.text, wrapped: line.isWrapped });
   }
-  if (!hidden) return text;
-  // A wrapped line goes on the one before it; others end with a line break, without trailing spaces.
-  return lines.reduce((acc, l, i) => (i === 0 ? l.text : l.wrapped ? acc + l.text : `${acc.trimEnd()}\n${l.text}`), "").trimEnd();
+  return hidden ? joinLines(lines) : text;
+}
+
+/** On the tab and the pane of a session whose output is written to a file. */
+export function RecordingMark() {
+  const t = useT();
+  return (
+    <span className="rec-mark" role="img" aria-label={t.terminal.record.on} title={t.terminal.record.on}>
+      <CircleDot size={13} />
+    </span>
+  );
 }
 
 /**
@@ -412,6 +480,9 @@ function TerminalMenu({
   onCopy,
   onPaste,
   onSearch,
+  onSave,
+  onRecord,
+  recording,
   onSplit,
   onDetach,
   onClosePane,
@@ -425,6 +496,10 @@ function TerminalMenu({
   onCopy: () => void;
   onPaste: () => void;
   onSearch: () => void;
+  onSave: () => void;
+  /** Starts writing the output to a file, or ends it; absent without a session. */
+  onRecord?: () => void;
+  recording: boolean;
   onSplit: (dir: SplitDir, how: SplitWith) => void;
   onDetach?: () => void;
   onClosePane?: () => void;
@@ -433,8 +508,9 @@ function TerminalMenu({
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState(at);
   useEffect(() => {
-    const m = ref.current?.getBoundingClientRect();
-    if (m) setPos({ x: Math.min(at.x, window.innerWidth - m.width - 8), y: Math.min(at.y, window.innerHeight - m.height - 8) });
+    // Its full size: on screen it is still growing as it opens.
+    const m = ref.current;
+    if (m) setPos({ x: Math.min(at.x, window.innerWidth - m.offsetWidth - 8), y: Math.min(at.y, window.innerHeight - m.offsetHeight - 8) });
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose();
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("mousedown", close);
@@ -465,6 +541,9 @@ function TerminalMenu({
       {item(t.common.copy, Copy, shortcuts[0], onCopy, !canCopy)}
       {item(t.common.paste, ClipboardPaste, shortcuts[1], onPaste)}
       {item(t.terminal.menu.find, Search, keysOf("find"), onSearch)}
+      <div className="menu-sep" />
+      {item(t.terminal.menu.saveOutput, FileDown, "", onSave)}
+      {onRecord && item(recording ? t.terminal.menu.stopRecording : t.terminal.menu.record, recording ? CircleStop : CircleDot, "", onRecord)}
       {canSplit && (
         <>
           <div className="menu-sep" />

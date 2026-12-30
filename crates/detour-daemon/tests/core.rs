@@ -215,6 +215,62 @@ async fn a_session_outlives_its_window_and_comes_back_with_its_output() {
 }
 
 #[tokio::test]
+async fn a_session_is_recorded_to_a_file_as_text() {
+    let dir = temp_dir("record-files");
+    let file = dir.join("web.txt");
+    let socket = start("record").await;
+    let port = sshd().await;
+    let app = client(&socket).await;
+    ok(&app, "vault_create", json!({ "masterPassword": "master" })).await;
+    let host = json!({ "id": "h1", "group": "", "label": "test", "address": "127.0.0.1", "port": port, "user": "u",
+                       "auth": { "type": "password" }, "tags": [], "hasPassword": false, "newPassword": "pw" });
+    ok(&app, "vault_put", json!({ "update": { "hosts": [host], "keys": [], "snippets": [], "tunnels": [] } })).await;
+    let (stream, mut out) = app.stream();
+    let mut open = json!({ "args": { "vaultId": "personal", "hostId": "h1", "cols": 80, "rows": 24 }, "stream": stream });
+    open["args"]["trustFingerprint"] = app.call("session_open", open.clone()).await.unwrap_err()["fingerprint"].clone();
+    let id = ok(&app, "session_open", open).await["sessionId"].clone();
+    let input = async |text: &str| ok(&app, "session_input", json!({ "sessionId": id, "data": text })).await;
+    read_until(&mut out, "ready$ ").await;
+    input("before\r\n").await;
+    read_until(&mut out, "before\r\n").await;
+
+    // Where there is no folder, nothing is recorded and the error says where.
+    let nowhere = dir.join("no").join("web.txt");
+    let refused = app.call("session_record", json!({ "sessionId": id, "path": nowhere })).await.unwrap_err();
+    assert_eq!((&refused["kind"], &refused["path"]), (&json!("cantWrite"), &json!(dir.join("no"))));
+    assert!(ok(&app, "sessions_list", json!({})).await[0].get("recording").is_none());
+
+    std::fs::write(&file, "an older file, longer than what is recorded first").unwrap();
+    ok(&app, "session_record", json!({ "sessionId": id, "path": file })).await;
+    assert_eq!(ok(&app, "sessions_list", json!({})).await[0]["recording"], json!(file));
+    input("\x1b[31mred\x1b[0m\r\nhal").await;
+    read_until(&mut out, "hal").await;
+    // It reaches the file while the session goes on, the unfinished line too.
+    let read = || std::fs::read_to_string(&file).unwrap();
+    for _ in 0..100 {
+        if read().contains("hal") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(read(), "echo:red\nhal\n");
+
+    ok(&app, "session_record", json!({ "sessionId": id, "path": null })).await;
+    input("after\r\n").await;
+    read_until(&mut out, "after").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(read(), "echo:red\nhal\n");
+
+    // The session's end leaves the file whole.
+    ok(&app, "session_record", json!({ "sessionId": id, "path": file })).await;
+    input("last\r\n").await;
+    read_until(&mut out, "last").await;
+    input("exit\r").await;
+    tokio::time::timeout(Duration::from_secs(5), async { while !matches!(out.recv().await, Some(StreamItem::Json(_)) | None) {} }).await.unwrap();
+    assert_eq!(read(), "echo:last\n");
+}
+
+#[tokio::test]
 async fn only_one_core_serves_a_folder() {
     let dir = temp_dir("one");
     let d = dir.clone();

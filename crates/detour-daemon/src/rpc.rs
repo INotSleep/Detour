@@ -69,7 +69,7 @@ fn git_remote(url: String, auth: Auth, token: Option<String>, github: Option<boo
 pub(crate) const READ_ONLY: &[&str] = &[
     "hello", "core_info", "vault_status", "vault_get", "ssh_import_preview", "sync_status", "teams_pending", "sync_recovery_key", "sync_add_device",
     "host_password", "host_certificate", "key_export", "my_id", "id_inspect", "recovery_key_new", "teams_list", "team_inspect", "team_inspect_git", "team_log", "team_history", "team_deleted", "team_rollback_plan",
-    "github_user", "github_start", "github_repo_access", "drive_accounts", "drive_sign_in", "drive_sign_in_resume", "drive_browse", "drive_link", "team_inspect_drive", "session_input", "session_resize", "session_check", "session_attach", "session_detach", "sessions_list", "session_runs",
+    "github_user", "github_start", "github_repo_access", "drive_accounts", "drive_sign_in", "drive_sign_in_resume", "drive_browse", "drive_link", "team_inspect_drive", "session_input", "session_resize", "session_check", "session_attach", "session_detach", "sessions_list", "session_runs", "session_record",
     "files_open", "files_list", "files_resolve", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
     "settings_set", "activity", "log_write", "log_tail", "quit", "group_prefs", "trust_request", "trust_answer", "trust_with_password", "hosts_export",
     "hosts_file_counts", "hosts_file_export", "hosts_file_open",
@@ -780,7 +780,7 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
 
             let id = format!("s{:x}{:x}", now_ms(), ctx.id);
             let transient = a.close_with_client.unwrap_or(false);
-            let info = SessionInfo { id: id.clone(), vault_id: o.vault_id, host_id: o.host_id, owner: Owner::User, started_at: now_ms(), transient };
+            let info = SessionInfo { id: id.clone(), vault_id: o.vault_id, host_id: o.host_id, owner: Owner::User, started_at: now_ms(), transient, recording: None };
             let c = core.clone();
             let session = core.sessions.add(info, (o.cols, o.rows), connected.handle, connected.events, transient.then_some(ctx.id), move || c.emit("sessions.changed", json!({ "by": 0 })));
             if let Some(stream) = a.stream {
@@ -825,6 +825,35 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             let Some(s) = core.sessions.get(&a.session_id) else { return Ok(json!({ "alive": false })) };
             let wait = std::time::Duration::from_millis(a.timeout_ms.unwrap_or(5000).clamp(500, 30_000));
             Ok(json!({ "alive": s.check(wait).await }))
+        }
+        // Writes what a session shows from now on to a file on this computer (`path`, picked by
+        // the person), as text; no `path` ends it. Clients hear `session.recording`.
+        "session_record" => {
+            let a = args!(method, p, { session_id: String, path: Option<String> });
+            let session = core.sessions.get(&a.session_id).ok_or_else(|| err(Error::NotFound { what: "session".into() }))?;
+            let id = a.session_id;
+            let path = tokio::task::spawn_blocking({
+                let (c, id, path, handle) = (core.clone(), id.clone(), a.path, tokio::runtime::Handle::current());
+                move || {
+                    let _in = handle.enter();
+                    match &path {
+                        Some(path) => {
+                            let failed = move |e: std::io::Error| c.emit("session.recording", json!({ "sessionId": id, "path": null, "error": e.to_string() }));
+                            let dir = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new(""));
+                            session.record(path, failed).map_err(|e| detour_core::localfs::cant_write(dir, e))?;
+                        }
+                        None => {
+                            session.record_stop()?;
+                        }
+                    }
+                    Ok::<_, Error>(path)
+                }
+            })
+            .await
+            .map_err(|e| err(Error::Internal { message: e.to_string() }))?
+            .map_err(err)?;
+            core.emit("session.recording", json!({ "sessionId": id, "path": path }));
+            Ok(json!({ "path": path }))
         }
         "session_close" => {
             let a = args!(method, p, { session_id: String });

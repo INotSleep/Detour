@@ -3,12 +3,13 @@ import { FolderOpen, X } from "lucide-react";
 import type { SessionStatus } from "../lib/fakeShell";
 import { useStore } from "../lib/store";
 import { hit, keysOf } from "../lib/shortcuts";
-import { MAX_PANES, panes as panesOf, place, resize, sharesAt, type Layout, type Side, type SplitDir } from "../lib/panes";
+import { MAX_PANES, paneSession, panes as panesOf, place, resize, sharesAt, type Layout, type Side, type SplitDir } from "../lib/panes";
 import { useT } from "../i18n";
-import { TerminalView, type SplitWith } from "./TerminalView";
+import { RecordingMark, TerminalView, type SplitWith } from "./TerminalView";
 import { FilesView } from "./FilesView";
 import { AgentRuns } from "./Agents";
 import { IconButton } from "./ui";
+import { useRecordings } from "../lib/recording";
 
 interface Props {
   layout: Layout;
@@ -36,6 +37,7 @@ const FOCUS_KEYS = [["focusLeft", "left"], ["focusRight", "right"], ["focusUp", 
 export function TerminalTab({ layout, focused, active, agent, agentSession, onLayout, onFocus, onStatus, onSplit, onClosePane, onMoveFocus, onDetach, onPickHost }: Props) {
   const { ws } = useStore();
   const t = useT();
+  const recordings = useRecordings();
   const statuses = useRef(new Map<string, SessionStatus>());
   // Pane labels show each pane's status: drawn again when one changes.
   const [, redraw] = useReducer((n: number) => n + 1, 0);
@@ -117,6 +119,7 @@ export function TerminalTab({ layout, focused, active, agent, agentSession, onLa
                 <div className="term-pane-host" onMouseDown={() => focused !== p.id && onFocus(p.id)}>
                   <span className={`session-dot ${statuses.current.get(p.id) ?? "connecting"}`} />
                   {files && <FolderOpen size={12} />}
+                  {recordings.has(paneSession.get(p.id) ?? p.id) && <RecordingMark />}
                   <span className="ellipsis grow">{host?.label ?? t.app.sftp}</span>
                   <IconButton
                     icon={X}

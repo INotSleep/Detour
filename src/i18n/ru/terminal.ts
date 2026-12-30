@@ -17,6 +17,9 @@ const ru: typeof en = {
   },
   menu: {
     find: "Найти",
+    saveOutput: "Сохранить вывод в файл…",
+    record: "Записывать в файл…",
+    stopRecording: "Остановить запись",
     splitRight: "Разделить вправо",
     splitDown: "Разделить вниз",
     splitRightWith: "Разделить вправо с…",
@@ -25,6 +28,12 @@ const ru: typeof en = {
     sftpRight: "SFTP справа",
     sftpDown: "SFTP снизу",
     closePane: "Закрыть панель",
+  },
+  /** The output of a session written to a file. */
+  record: {
+    on: "Идёт запись в файл",
+    saved: (file: string) => `Сохранено: ${file}`,
+    failed: (file: string, error: string) => `Запись в ${file} остановлена: ${error}`,
   },
   hostKey: {
     label: "Ключ хоста",

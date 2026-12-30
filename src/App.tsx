@@ -7,7 +7,7 @@ import { applyTeamEntries, applyTeamView, dataOf, removeVault, writable } from "
 import { mockWorkspace } from "./lib/mockData";
 import { StoreContext, uid, type Section, type Store, type UpdateState } from "./lib/store";
 import { hit, keysOf, recording, setOverrides } from "./lib/shortcuts";
-import { MAX_PANES, carried, insert, isPane, mapPane, neighbour, panes as panesOf, remove as removePane, type Layout, type Side, type SplitDir } from "./lib/panes";
+import { MAX_PANES, carried, insert, isPane, mapPane, neighbour, paneSession, panes as panesOf, remove as removePane, type Layout, type Side, type SplitDir } from "./lib/panes";
 import { checkForUpdate, installUpdate as installFound, updateErrorText } from "./lib/updates";
 import type { Settings, Workspace } from "./lib/types";
 import { SAME_AS_APP, SYSTEM, appColors, builtinThemes, findTheme, isLight, terminalColors, type Theme } from "./lib/themes";
@@ -15,6 +15,8 @@ import type { SessionStatus } from "./lib/fakeShell";
 import { Sidebar } from "./components/Sidebar";
 import { HostsView } from "./components/HostsView";
 import { TerminalTab } from "./components/TerminalTab";
+import { RecordingMark } from "./components/TerminalView";
+import { fileName, setRecording, useRecordings } from "./lib/recording";
 import { TeamsView } from "./components/TeamsView";
 import { SettingsView, SnippetsView } from "./components/OtherViews";
 import { KeysView } from "./components/KeysView";
@@ -134,6 +136,7 @@ export default function App() {
   }, [vaultId]);
   const [section, setSection] = useState<Section>("hosts");
   const [sessions, setSessions] = useState<Session[]>([]);
+  const recordings = useRecordings();
   const [activeId, setActiveId] = useState("home");
   const [palette, setPalette] = useState(false);
   /** The core is another version than the window: asking before its sessions end, and restarting it. */
@@ -186,6 +189,7 @@ export default function App() {
   /** Tabs for the core's sessions this window doesn't show: those it had before it closed, an agent's. */
   const restoreSessions = useCallback(async () => {
     const list = await api.sessionsList().catch(() => []);
+    for (const c of list) setRecording(c.id, c.recording ?? null);
     const hosts = wsRef.current?.hosts ?? [];
     setSessions((tabs) => {
       const shown = (id: string) => tabs.some((t) => t.attach === id || (t.layout && panesOf(t.layout).some((p) => p.attach === id)));
@@ -459,6 +463,12 @@ export default function App() {
           case "sessions.changed":
             if (ready) void restoreSessions();
             break;
+          case "session.recording": {
+            const r = e.data as { sessionId: string; path: string | null; error?: string };
+            const file = setRecording(r.sessionId, r.path);
+            if (r.error && file) toaster.push({ text: tr().terminal.record.failed(fileName(file), r.error), tone: "error" });
+            break;
+          }
           case "locked":
             if (ready) setPhase("locked");
             break;
@@ -496,7 +506,7 @@ export default function App() {
             break;
         }
       }),
-    [refreshPersonal, refreshTeams, applyView, applyTunnels, restoreSessions],
+    [refreshPersonal, refreshTeams, applyView, applyTunnels, restoreSessions, toaster.push],
   );
   const unlockedRef = useRef(unlocked);
   unlockedRef.current = unlocked;
@@ -919,6 +929,7 @@ export default function App() {
                     <span className={`session-dot ${s.status}`} />
                     {(s.layout ? panesOf(s.layout).every((p) => p.kind === "files") : s.kind === "files") && <FolderOpen size={13} className="tab-kind" />}
                     {s.agent && <Bot size={13} className="tab-kind" />}
+                    {s.layout && panesOf(s.layout).some((p) => recordings.has(paneSession.get(p.id) ?? p.id)) && <RecordingMark />}
                     <span className="tab-label">{s.title}</span>
                     <button
                       className="tab-close"

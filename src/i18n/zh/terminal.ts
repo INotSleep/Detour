@@ -17,6 +17,9 @@ const zh: typeof en = {
   },
   menu: {
     find: "查找",
+    saveOutput: "将输出保存到文件…",
+    record: "录制到文件…",
+    stopRecording: "停止录制",
     splitRight: "向右拆分",
     splitDown: "向下拆分",
     splitRightWith: "向右拆分并打开…",
@@ -25,6 +28,12 @@ const zh: typeof en = {
     sftpRight: "在右侧打开 SFTP",
     sftpDown: "在下方打开 SFTP",
     closePane: "关闭窗格",
+  },
+  /** The output of a session written to a file. */
+  record: {
+    on: "正在录制到文件",
+    saved: (file: string) => `已保存：${file}`,
+    failed: (file: string, error: string) => `已停止录制到 ${file}：${error}`,
   },
   hostKey: {
     label: "主机密钥",

@@ -345,7 +345,7 @@ impl Folder {
         if path.exists() {
             return Err(corrupt(format!("{} already exists", path.display())));
         }
-        put_new(&path, &serde_json::to_vec_pretty(meta)?).map_err(|e| cant_write(&self.root, e))
+        put_new(&path, &serde_json::to_vec_pretty(meta)?).map_err(|e| crate::localfs::cant_write(&self.root, e))
     }
 
     /// Reads every file in the folder and sorts it into entries and everything else.
@@ -415,17 +415,6 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(put_new(path, bytes)?)
 }
 
-/// Why a new vault can't be put in `root`: refused there (see `Error::CantWrite`), or something
-/// else, such as a drive that isn't connected or a full disk.
-fn cant_write(root: &Path, e: std::io::Error) -> Error {
-    use std::io::ErrorKind::{NotFound, PermissionDenied};
-    if !matches!(e.kind(), NotFound | PermissionDenied) || !root.ancestors().any(Path::is_dir) {
-        return e.into();
-    }
-    let program = if cfg!(windows) { std::env::current_exe().ok().map(|p| p.display().to_string()) } else { None };
-    Error::CantWrite { path: root.display().to_string(), program, message: e.to_string() }
-}
-
 fn put_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -442,6 +431,7 @@ fn put_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod write_tests {
     use super::*;
+    use crate::localfs::cant_write;
     use std::io::ErrorKind;
 
     #[test]

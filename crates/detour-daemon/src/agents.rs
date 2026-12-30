@@ -788,7 +788,7 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
             let connected = unless_ended(core, &t.id, async { ssh::connect(request, size.0, size.1).await.map_err(err) }).await?;
             core.store.lock().map_err(poisoned)?.record_connection_in(&h.vault_id, &h.host_id, connected.new_keys).map_err(err)?;
             let id = format!("a{}", new_id());
-            let info = SessionInfo { id: id.clone(), vault_id: h.vault_id, host_id: h.host_id, owner: Owner::Agent { token_id: t.id.clone(), agent: t.agent.clone() }, started_at: now_ms(), transient: false };
+            let info = SessionInfo { id: id.clone(), vault_id: h.vault_id, host_id: h.host_id, owner: Owner::Agent { token_id: t.id.clone(), agent: t.agent.clone() }, started_at: now_ms(), transient: false, recording: None };
             let c = core.clone();
             core.sessions.add(info, size, connected.handle, connected.events, None, move || c.emit("sessions.changed", json!({ "by": 0 })));
             core.emit("sessions.changed", json!({ "by": ctx.id }));
@@ -797,7 +797,8 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
         "agent_sessions" => {
             let a = a!({ token: String });
             let t = token(core, &a.token)?;
-            let mine: Vec<SessionInfo> = core.sessions.list().into_iter().filter(|s| s.owner.token_id() == Some(t.id.as_str())).collect();
+            // Where the person records it on their computer is not the agent's to know.
+            let mine: Vec<SessionInfo> = core.sessions.list().into_iter().filter(|s| s.owner.token_id() == Some(t.id.as_str())).map(|s| SessionInfo { recording: None, ..s }).collect();
             Ok(serde_json::to_value(mine).unwrap_or_default())
         }
         "agent_session_close" => {

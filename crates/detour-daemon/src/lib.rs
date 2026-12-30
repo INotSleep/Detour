@@ -8,6 +8,7 @@
 mod agents;
 mod background;
 mod clock;
+mod plain;
 mod rpc;
 pub mod sessions;
 mod trust;
@@ -311,6 +312,7 @@ async fn serve(data_dir: &Path, trust: Trust, tray: bool) -> std::io::Result<()>
     core.files.close_all();
     for s in core.sessions.list() {
         if let Some(s) = core.sessions.get(&s.id) {
+            let _ = s.record_stop();
             s.close();
         }
     }
