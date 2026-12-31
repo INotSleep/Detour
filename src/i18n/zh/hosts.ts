@@ -13,6 +13,7 @@ const zh: typeof en = {
     added: (name: string) => `已添加分组“${name}”`,
     renamed: (name: string) => `已重命名为“${name}”`,
     removed: (name: string) => `已删除分组“${name}”，其中的主机已移到“未分组”`,
+    removedInto: (name: string, parent: string) => `已删除分组“${name}”，其中的主机已移到“${parent}”`,
     dropHere: "将主机拖到这里",
     shared: "共享",
     mine: "我的",

@@ -13,6 +13,7 @@ const pt: typeof en = {
     added: (name: string) => `Grupo "${name}" adicionado`,
     renamed: (name: string) => `Renomeado para "${name}"`,
     removed: (name: string) => `Grupo "${name}" excluído; seus hosts estão em Sem grupo`,
+    removedInto: (name: string, parent: string) => `Grupo "${name}" excluído; seus hosts estão em "${parent}"`,
     dropHere: "Arraste hosts para cá",
     shared: "Compartilhados",
     mine: "Meus",

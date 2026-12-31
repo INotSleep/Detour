@@ -14,6 +14,76 @@ pub fn up(name: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(name).filter(|n| !n.is_empty()), |n| n.rsplit_once(SEPARATOR).map(|(above, _)| above).filter(|n| !n.is_empty()))
 }
 
+/// The group a group is in; nothing at the top.
+pub fn parent(name: &str) -> &str {
+    up(name).nth(1).unwrap_or_default()
+}
+
+/// A group's own name, without those it is in.
+pub fn leaf(name: &str) -> &str {
+    let above = parent(name);
+    if above.is_empty() { name } else { &name[above.len() + SEPARATOR.len()..] }
+}
+
+/// The name of the group `leaf` in `parent`.
+pub fn joined(parent: &str, leaf: &str) -> String {
+    if parent.is_empty() { leaf.to_string() } else { format!("{parent}{SEPARATOR}{leaf}") }
+}
+
+/// Whether `name` is `group` or a group inside it.
+pub fn within(name: &str, group: &str) -> bool {
+    name.strip_prefix(group).is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATOR))
+}
+
+/// `name` after the group `from` became `to`.
+pub fn rebased(name: &str, from: &str, to: &str) -> String {
+    if within(name, from) { format!("{to}{}", &name[from.len()..]) } else { name.to_string() }
+}
+
+/// A path as typed, tidied: no empty names in it, one space around each slash that parts them.
+pub fn clean(typed: &str) -> String {
+    let mut names = vec![String::new()];
+    let chars: Vec<char> = typed.trim().chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        let apart = |at: Option<&char>| at.is_none_or(|c| c.is_whitespace());
+        // At an end a slash parts nothing from something: it is dropped the same way.
+        if *c == '/' && chars.len() > 1 && apart(i.checked_sub(1).and_then(|p| chars.get(p))) && apart(chars.get(i + 1)) {
+            names.push(String::new());
+        } else {
+            names.last_mut().expect("never empty").push(*c);
+        }
+    }
+    names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(SEPARATOR)
+}
+
+/// Whether there is such a group: named, or only groups inside it are. Case aside, as people read names.
+pub fn exists<'a>(names: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
+    let name = name.to_lowercase();
+    names.into_iter().any(|n| within(&n.to_lowercase(), &name))
+}
+
+/// The new names of the groups inside `name` when it is removed: they move one level up. One that
+/// has a namesake there gets a number: joined with it, its hosts would log in the way of the other.
+pub fn lifted(names: &[String], name: &str) -> HashMap<String, String> {
+    let above = parent(name);
+    let rest: Vec<&str> = names.iter().map(String::as_str).filter(|n| !within(n, name)).collect();
+    // The groups right inside it, and where they go.
+    let mut moved: Vec<(&str, String)> = Vec::new();
+    let mut out = HashMap::new();
+    for n in names.iter().filter(|n| within(n, name) && *n != name) {
+        let child = up(n).find(|g| parent(g) == name).unwrap_or(n);
+        if !moved.iter().any(|(c, _)| *c == child) {
+            let to = joined(above, leaf(child));
+            let taken = |free: &str| exists(rest.iter().copied().chain(moved.iter().map(|(_, t)| t.as_str())), free);
+            let free = std::iter::once(to.clone()).chain((2..).map(|i| format!("{to} {i}"))).find(|f| !taken(f)).expect("there is always a number");
+            moved.push((child, free));
+        }
+        let (child, to) = moved.iter().find(|(c, _)| *c == child).expect("just added");
+        out.insert(n.clone(), rebased(n, child, to));
+    }
+    out
+}
+
 /// Keeps this person's own settings of groups (`<vault>/team:<name>`) with their groups when
 /// those are renamed, here or by someone else: settings remember their group's record and go to
 /// its new name. They stay where they are while the old name is still used, or when the new one
@@ -103,6 +173,26 @@ mod tests {
         assert_eq!(up("TCP/IP").collect::<Vec<_>>(), ["TCP/IP"]);
         assert_eq!(up("").count(), 0);
         assert_eq!(up(" / b").collect::<Vec<_>>(), [" / b"]);
+    }
+
+    #[test]
+    fn names_of_a_path() {
+        assert_eq!((parent("a / b / c"), leaf("a / b / c"), parent("a"), leaf("a")), ("a / b", "c", "", "a"));
+        assert!(within("a / b", "a") && within("a", "a") && !within("ab", "a") && !within("a", "a / b"));
+        assert_eq!((rebased("a / b", "a", "x / y"), rebased("ab", "a", "x")), ("x / y / b".into(), "ab".into()));
+        for (typed, tidy) in [("A / B", "A / B"), (" A  /  B ", "A / B"), ("TCP/IP", "TCP/IP"), ("A /", "A"), ("/ A", "A"), ("A / / B", "A / B"), ("  ", ""), ("A\t/ B", "A / B"), ("/", "/")] {
+            assert_eq!(clean(typed), tidy, "{typed:?}");
+        }
+        assert!(exists(["Work / Prod"], "work") && !exists(["Works"], "work"));
+    }
+
+    #[test]
+    fn groups_inside_a_removed_one_go_up_and_never_into_a_namesake() {
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let up = lifted(&names(&["a", "a / b", "a / b / c", "ab", "a / d"]), "a");
+        assert_eq!(up, [("a / b", "b"), ("a / b / c", "b / c"), ("a / d", "d")].map(|(f, t)| (f.to_string(), t.to_string())).into());
+        let up = lifted(&names(&["x / a", "x / a / b", "x / a / b / e", "x / B", "x / b 2 / z"]), "x / a");
+        assert_eq!((up["x / a / b"].as_str(), up["x / a / b / e"].as_str()), ("x / b 3", "x / b 3 / e"));
     }
 
     #[test]

@@ -191,6 +191,8 @@ enum Groups {
     },
     Move {
         group: String,
+        #[arg(long, value_name = "GROUP")]
+        into: Option<String>,
         #[arg(long, value_name = "GROUP", conflicts_with = "last")]
         before: Option<String>,
         #[arg(long)]
@@ -530,8 +532,8 @@ async fn run(command: Command, dir: &std::path::Path, team: Option<String>, json
         Command::Groups(Groups::Rename { group, name, mine: false }) => cmds::group_rename(&ctx, &group, &name).await?,
         Command::Groups(Groups::Rm { group, mine: true }) => cmds::mine_group_rm(&ctx, &group).await?,
         Command::Groups(Groups::Rm { group, mine: false }) => cmds::group_rm(&ctx, &group).await?,
-        Command::Groups(Groups::Move { group, before, last: _, mine: true }) => cmds::mine_group_move(&ctx, &group, before.as_deref()).await?,
-        Command::Groups(Groups::Move { group, before, last: _, mine: false }) => cmds::group_move(&ctx, &group, before.as_deref()).await?,
+        Command::Groups(Groups::Move { group, into, before, last: _, mine: true }) => cmds::mine_group_move(&ctx, &group, into.as_deref(), before.as_deref()).await?,
+        Command::Groups(Groups::Move { group, into, before, last: _, mine: false }) => cmds::group_move(&ctx, &group, into.as_deref(), before.as_deref()).await?,
         Command::Groups(Groups::Set { group, opts }) => cmds::group_set(&ctx, &group, opts).await?,
         Command::Hosts(Hosts::Import { aliases, file, from: Some(from), .. }) => cmds::host_import_foreign(&ctx, &from, file, aliases).await?,
         Command::Hosts(Hosts::Import { aliases, known_hosts, file: Some(file), .. }) => cmds::host_import_file(&ctx, &file, aliases, known_hosts).await?,

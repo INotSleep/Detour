@@ -2,6 +2,7 @@
 
 use std::io::{IsTerminal, Read, Write};
 
+use detour_core::groups;
 use detour_ipc::{Client, StreamItem};
 use serde_json::{Value, json};
 
@@ -454,10 +455,18 @@ pub async fn mine_group_add(ctx: &Ctx, name: &str) -> Res<()> {
     Ok(())
 }
 
+/// The names of my groups (never my "No group").
+fn mine_names(layout: &Value) -> Vec<String> {
+    layout["groups"].as_array().into_iter().flatten().map(|g| s(&g["name"])).filter(|n| !n.is_empty()).collect()
+}
+
 pub async fn mine_group_rename(ctx: &Ctx, name: &str, to: &str) -> Res<()> {
     let (_, mut layout) = mine_of(ctx).await?;
     let i = find_mine(&layout, name).ok_or_else(|| Fail(format!("{}: {name}", t().unknown_group)))?;
-    layout["groups"][i]["name"] = json!(to);
+    let from = s(&layout["groups"][i]["name"]);
+    let to = groups::clean(to);
+    may_be_named(&mine_names(&layout), &from, &to)?;
+    rename_groups(&mut layout, |n| groups::within(n, &from).then(|| groups::rebased(n, &from, &to)));
     layout_put(ctx, &layout).await?;
     eprintln!("{}: {to}", t().group_saved);
     Ok(())
@@ -466,25 +475,62 @@ pub async fn mine_group_rename(ctx: &Ctx, name: &str, to: &str) -> Res<()> {
 pub async fn mine_group_rm(ctx: &Ctx, name: &str) -> Res<()> {
     let (_, mut layout) = mine_of(ctx).await?;
     let i = find_mine(&layout, name).ok_or_else(|| Fail(format!("{}: {name}", t().unknown_group)))?;
-    let removed = layout["groups"].as_array_mut().unwrap().remove(i);
+    let removed = mine_removed(&mut layout, i);
     layout_put(ctx, &layout).await?;
-    eprintln!("{}: {}", t().mine_group_removed, s(&removed["name"]));
+    eprintln!("{}: {removed}", t().mine_group_removed);
     Ok(())
 }
 
-pub async fn mine_group_move(ctx: &Ctx, name: &str, before: Option<&str>) -> Res<()> {
+/// Takes a group of mine out: its hosts and the groups inside it move one level up (from the top,
+/// the hosts to my "No group"). Returns its name.
+fn mine_removed(layout: &mut Value, i: usize) -> String {
+    let lift = groups::lifted(&mine_names(layout), &s(&layout["groups"][i]["name"]));
+    let removed = layout["groups"].as_array_mut().unwrap().remove(i);
+    let name = s(&removed["name"]);
+    rename_groups(layout, |n| lift.get(n).cloned());
+    let parent = groups::parent(&name).to_string();
+    let hosts = removed["hosts"].as_array().cloned().unwrap_or_default();
+    if !parent.is_empty() && !hosts.is_empty() {
+        match find_mine(layout, &parent).and_then(|i| layout["groups"][i]["hosts"].as_array_mut()) {
+            Some(list) => list.extend(hosts),
+            None => layout["groups"].as_array_mut().unwrap().push(json!({ "id": detour_core::new_id(), "name": parent, "hosts": hosts })),
+        }
+        none_last(layout);
+    }
+    name
+}
+
+pub async fn mine_group_move(ctx: &Ctx, name: &str, into: Option<&str>, before: Option<&str>) -> Res<()> {
     let (_, mut layout) = mine_of(ctx).await?;
-    let i = find_mine(&layout, name).ok_or_else(|| Fail(format!("{}: {name}", t().unknown_group)))?;
-    let moving = layout["groups"].as_array_mut().unwrap().remove(i);
-    let at = match before {
-        Some(b) => find_mine(&layout, b).ok_or_else(|| Fail(format!("{}: {b}", t().unknown_group)))?,
-        None => layout["groups"].as_array().unwrap().len(),
-    };
-    layout["groups"].as_array_mut().unwrap().insert(at, moving.clone());
-    none_last(&mut layout);
+    let named = |g: &str| find_mine(&layout, g).map(|i| s(&layout["groups"][i]["name"])).ok_or_else(|| Fail(format!("{}: {g}", t().unknown_group)));
+    let from = named(name)?;
+    let before = before.map(named).transpose()?;
+    let into = into.map(|g| if is_none(g) { Ok(String::new()) } else { named(g) }).transpose()?;
+    let to = mine_moved(&mut layout, &from, into.as_deref(), before.as_deref())?;
     layout_put(ctx, &layout).await?;
-    eprintln!("{}: {}", t().group_saved, crate::conn::visible(&s(&moving["name"])));
+    eprintln!("{}: {}", t().group_saved, crate::conn::visible(&to));
     Ok(())
+}
+
+/// The same as `moved_group` in my own grouping, where a group's place is its place in the list.
+fn mine_moved(layout: &mut Value, from: &str, into: Option<&str>, before: Option<&str>) -> Res<String> {
+    let parent = into.or(before.map(groups::parent)).unwrap_or(groups::parent(from)).to_string();
+    let to = groups::joined(&parent, groups::leaf(from));
+    if to != from {
+        if groups::within(&parent, from) {
+            return fail(t().group_into_itself);
+        }
+        may_be_named(&mine_names(layout), from, &to)?;
+    }
+    rename_groups(layout, |n| groups::within(n, from).then(|| groups::rebased(n, from, &to)));
+    let list = layout["groups"].as_array_mut().unwrap();
+    let (branch, mut rest): (Vec<Value>, Vec<Value>) = std::mem::take(list).into_iter().partition(|g| groups::within(&s(&g["name"]), &to));
+    let last = || rest.iter().rposition(|g| !parent.is_empty() && groups::within(&s(&g["name"]), &parent)).map_or(rest.len(), |i| i + 1);
+    let at = before.and_then(|b| rest.iter().position(|g| groups::within(&s(&g["name"]), b))).unwrap_or_else(last);
+    rest.splice(at..at, branch);
+    *list = rest;
+    none_last(layout);
+    Ok(to)
 }
 
 /// Moves a host into a group of mine (a new one if there is none of that name; `none`: into my
@@ -639,6 +685,7 @@ pub async fn group_set(ctx: &Ctx, name: &str, o: GroupOpts) -> Res<()> {
 
 pub async fn group_add(ctx: &Ctx, name: &str) -> Res<()> {
     let base = data(ctx).await?;
+    let name = &groups::clean(name);
     if find_group(&base, name).is_ok() {
         return fail(format!("{}: {name}", t().group_exists));
     }
@@ -651,61 +698,107 @@ pub async fn group_add(ctx: &Ctx, name: &str) -> Res<()> {
     Ok(())
 }
 
+/// Gives groups other names: their records and their hosts.
+fn rename_groups(d: &mut Value, to: impl Fn(&str) -> Option<String>) {
+    for g in d["groups"].as_array_mut().into_iter().flatten() {
+        if let Some(n) = to(&s(&g["name"])) {
+            g["name"] = json!(n);
+        }
+    }
+    for h in d["hosts"].as_array_mut().into_iter().flatten() {
+        if let Some(n) = Some(group_of(h)).filter(|g| !g.is_empty()).and_then(|g| to(&g)) {
+            h["group"] = json!(n);
+        }
+    }
+}
+
+fn group_names(d: &Value) -> Vec<String> {
+    ordered_groups(d, true).into_iter().map(|(g, _)| g).filter(|g| !g.is_empty()).collect()
+}
+
+/// Whether the group `from` may be called `to`: not when there is another one, or one inside it.
+fn may_be_named(names: &[String], from: &str, to: &str) -> Res<()> {
+    if to.is_empty() || groups::exists(names.iter().map(String::as_str).filter(|n| !groups::within(n, from)), to) {
+        return fail(format!("{}: {to}", t().group_exists));
+    }
+    Ok(())
+}
+
+/// Renames a group (its whole path) with the groups inside it.
 pub async fn group_rename(ctx: &Ctx, name: &str, to: &str) -> Res<()> {
     let base = data(ctx).await?;
     let from = find_group(&base, name)?;
+    let to = groups::clean(to);
+    may_be_named(&group_names(&base), &from, &to)?;
     let mut next = base.clone();
-    for g in next["groups"].as_array_mut().into_iter().flatten() {
-        if s(&g["name"]) == from {
-            g["name"] = json!(to);
-        }
-    }
-    for h in next["hosts"].as_array_mut().unwrap() {
-        if group_of(h) == from {
-            h["group"] = json!(to);
-        }
-    }
+    rename_groups(&mut next, |n| groups::within(n, &from).then(|| groups::rebased(n, &from, &to)));
     put(ctx, &base, &next).await?;
     eprintln!("{}: {to}", t().group_saved);
     Ok(())
 }
 
+/// Removes a group: its hosts and the groups inside it move one level up.
 pub async fn group_rm(ctx: &Ctx, name: &str) -> Res<()> {
     let base = data(ctx).await?;
     let from = find_group(&base, name)?;
+    let lift = groups::lifted(&group_names(&base), &from);
     let mut next = base.clone();
     if let Some(list) = next["groups"].as_array_mut() {
         list.retain(|g| s(&g["name"]) != from);
     }
-    for h in next["hosts"].as_array_mut().unwrap() {
-        if group_of(h) == from {
-            h["group"] = json!("");
-        }
-    }
+    rename_groups(&mut next, |n| if n == from { Some(groups::parent(&from).to_string()) } else { lift.get(n).cloned() });
     put(ctx, &base, &next).await?;
     eprintln!("{}: {from}", t().group_removed);
     Ok(())
 }
 
-/// Moves a group before another, or last.
-pub async fn group_move(ctx: &Ctx, name: &str, before: Option<&str>) -> Res<()> {
+/// Moves a group with those inside it: into another (`into`; `none`: to the top), before one
+/// there or last.
+pub async fn group_move(ctx: &Ctx, name: &str, into: Option<&str>, before: Option<&str>) -> Res<()> {
     let base = data(ctx).await?;
     let from = find_group(&base, name)?;
     let before = before.map(|b| find_group(&base, b)).transpose()?;
+    let into = into.map(|g| if is_none(g) { Ok(String::new()) } else { find_group(&base, g) }).transpose()?;
     let mut next = base.clone();
-    with_records(&mut next);
-    let mut others: Vec<(String, f64)> = next["groups"].as_array().unwrap().iter().filter(|g| s(&g["name"]) != from).map(|g| (s(&g["name"]), g["order"].as_f64().unwrap_or(0.0))).collect();
-    others.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let i = before.as_ref().and_then(|b| others.iter().position(|(g, _)| g == b)).unwrap_or(others.len());
-    let order = between(i.checked_sub(1).map(|k| others[k].1), others.get(i).map(|x| x.1));
-    for g in next["groups"].as_array_mut().unwrap() {
-        if s(&g["name"]) == from {
-            g["order"] = json!(order);
+    let to = moved_group(&mut next, &from, into.as_deref(), before.as_deref())?;
+    put(ctx, &base, &next).await?;
+    eprintln!("{}: {to}", t().group_saved);
+    Ok(())
+}
+
+fn is_none(group: &str) -> bool {
+    group.is_empty() || group.eq_ignore_ascii_case("none")
+}
+
+/// Puts the group `from` in its new place; returns its new name. With only `before` given it goes
+/// where that one is.
+fn moved_group(d: &mut Value, from: &str, into: Option<&str>, before: Option<&str>) -> Res<String> {
+    let parent = into.or(before.map(groups::parent)).unwrap_or(groups::parent(from)).to_string();
+    let to = groups::joined(&parent, groups::leaf(from));
+    if to != from {
+        if groups::within(&parent, from) {
+            return fail(t().group_into_itself);
+        }
+        may_be_named(&group_names(d), from, &to)?;
+    }
+    with_records(d);
+    rename_groups(d, |n| groups::within(n, from).then(|| groups::rebased(n, from, &to)));
+    let mut all: Vec<(String, f64)> = d["groups"].as_array().unwrap().iter().map(|g| (s(&g["name"]), g["order"].as_f64().unwrap_or(0.0))).collect();
+    all.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (branch, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(g, _)| groups::within(g, &to));
+    let last = || rest.iter().rposition(|(g, _)| !parent.is_empty() && groups::within(g, &parent)).map_or(rest.len(), |i| i + 1);
+    let at = before.and_then(|b| rest.iter().position(|(g, _)| groups::within(g, b))).unwrap_or_else(last);
+    // Next to each other between the two: an older version lists them all in one row.
+    let n = branch.len() as f64;
+    let next = rest.get(at).map(|x| x.1);
+    let first = at.checked_sub(1).map(|i| rest[i].1).unwrap_or_else(|| next.unwrap_or(n + 1.0) - n - 1.0);
+    let step = next.map_or(1.0, |x| (x - first) / (n + 1.0));
+    for g in d["groups"].as_array_mut().unwrap() {
+        if let Some(i) = branch.iter().position(|(b, _)| *b == s(&g["name"])) {
+            g["order"] = json!(first + step * (i as f64 + 1.0));
         }
     }
-    put(ctx, &base, &next).await?;
-    eprintln!("{}: {from}", t().group_saved);
-    Ok(())
+    Ok(to)
 }
 
 /// Moves a host into a group (its own if none is given), before another host or last.
@@ -715,7 +808,7 @@ pub async fn host_move(ctx: &Ctx, name: &str, group: Option<&str>, before: Optio
     let id = s(&host["id"]);
     let target = match group {
         Some(g) if g.is_empty() || g.eq_ignore_ascii_case("none") => String::new(),
-        Some(g) => find_group(&base, g).unwrap_or_else(|_| g.to_string()),
+        Some(g) => find_group(&base, g).unwrap_or_else(|_| groups::clean(g)),
         None => group_of(&host),
     };
     let before_id = before.map(|b| find(&base["hosts"], b, "label", t().unknown_host).map(|h| s(&h["id"]))).transpose()?;
@@ -1939,5 +2032,40 @@ mod tests {
         let mut l = layout.clone();
         none_last(&mut l);
         assert_eq!(s(&l["groups"][1]["name"]), "");
+    }
+
+    #[test]
+    fn a_group_moves_with_those_inside_it() {
+        let h = |id: &str, group: &str| json!({ "id": id, "label": id, "group": group });
+        let g = |name: &str, order: f64| json!({ "id": name, "name": name, "order": order });
+        let d = json!({ "hosts": [h("1", "A"), h("2", "A / B"), h("3", "A / B / D"), h("4", "C"), h("5", "")], "groups": [g("A", 1.0), g("A / B", 2.0), g("AB", 3.0), g("C", 4.0)] });
+        let go = |from: &str, into: Option<&str>, before: Option<&str>| {
+            let mut d = d.clone();
+            moved_group(&mut d, from, into, before).map(|to| (to, group_names(&d), d["hosts"].as_array().unwrap().iter().map(|h| s(&h["group"])).collect::<Vec<_>>().join(";")))
+        };
+        let (to, names, hosts) = go("A", Some("C"), None).ok().unwrap();
+        assert_eq!((to.as_str(), names.join(";").as_str(), hosts.as_str()), ("C / A", "AB;C;C / A;C / A / B;C / A / B / D", "C / A;C / A / B;C / A / B / D;C;"));
+        assert_eq!(go("A", None, Some("C")).ok().unwrap().1.join(";"), "AB;A;A / B;A / B / D;C");
+        assert_eq!(go("A", None, None).ok().unwrap().1.join(";"), "AB;C;A;A / B;A / B / D");
+        // Before one at the top it goes to the top.
+        assert_eq!(go("A / B", None, Some("C")).ok().unwrap().1.join(";"), "A;AB;B;B / D;C");
+        assert!(go("A", Some("A / B"), None).is_err(), "not into itself");
+    }
+
+    #[test]
+    fn groups_of_mine_move_and_go_up_the_same_way() {
+        let g = |id: &str, name: &str, hosts: &[&str]| json!({ "id": id, "name": name, "hosts": hosts });
+        let layout = json!({ "groups": [g("a", "A", &["1"]), g("b", "A / B", &["2"]), g("c", "C", &["3"]), g("d", "A / B / D", &["4"]), g("n", "", &["5"])] });
+        let shown = |l: &Value| l["groups"].as_array().unwrap().iter().map(|g| format!("{}:{}", s(&g["name"]), g["hosts"].as_array().unwrap().iter().map(s).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(";");
+        let mut l = layout.clone();
+        mine_removed(&mut l, 1);
+        assert_eq!(shown(&l), "A:1,2;C:3;A / D:4;:5");
+        let mut l = layout.clone();
+        mine_removed(&mut l, 0);
+        assert_eq!(shown(&l), "B:2;C:3;B / D:4;:5");
+        let mut l = layout.clone();
+        assert_eq!(mine_moved(&mut l, "A", Some("C"), None).ok().unwrap(), "C / A");
+        assert_eq!(shown(&l), "C:3;C / A:1;C / A / B:2;C / A / B / D:4;:5");
+        assert!(mine_moved(&mut l, "C", Some("C / A"), None).is_err());
     }
 }

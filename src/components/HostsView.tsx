@@ -8,7 +8,7 @@ import type { Host } from "../lib/types";
 import { osMark } from "../lib/os";
 import { HostIcon, authLabel, groupLabel, isNoGroup } from "./common";
 import { atLeast, canManage, writable } from "../lib/teams";
-import { addGroup, asLoggedIn, fromGroups, layoutFrom, listGroups, listMine, mineAdd, mineMoveGroup, mineMoveHost, mineRemove, mineRename, moveGroup, moveHost, removeGroup, renameGroup, type ListedGroup } from "../lib/groups";
+import { addGroup, asLoggedIn, fromGroups, layoutFrom, listGroups, listMine, mineAdd, mineMoveGroup, mineMoveHost, mineRemove, mineRename, moveGroup, moveHost, parentOf, cleanPath, groupExists, removeGroup, renameGroup, undoGroups, within, type ListedGroup } from "../lib/groups";
 import { GroupSettingsDialog, groupPrefsKey } from "./GroupSettings";
 import type { Layout } from "../lib/types";
 import { OwnLoginSection, SavedPassword } from "./HostLogin";
@@ -116,20 +116,12 @@ export function HostsView() {
 
   const deleteGroup = (name: string) => {
     const before = ws;
-    const record = ws.groups.find((g) => g.vaultId === vault.id && g.name === name);
-    const members = ws.hosts.filter((h) => h.vaultId === vault.id && h.group === name).map((h) => h.id);
+    const after = removeGroup(ws, vault.id, name);
+    const parent = parentOf(name);
     update((w) => removeGroup(w, vault.id, name));
     toast({
-      text: t.hosts.groups.removed(name),
-      action: {
-        label: t.hosts.restore,
-        run: () =>
-          update((w) => ({
-            ...w,
-            groups: record && !w.groups.some((g) => g.id === record.id) ? [...w.groups, record] : w.groups,
-            hosts: w.hosts.map((h) => (members.includes(h.id) ? { ...h, group: before.hosts.find((x) => x.id === h.id)!.group } : h)),
-          })),
-      },
+      text: parent ? t.hosts.groups.removedInto(name, parent) : t.hosts.groups.removed(name),
+      action: { label: t.hosts.restore, run: () => update((w) => undoGroups(w, before, after)) },
     });
   };
 
@@ -379,7 +371,7 @@ export function HostsView() {
       {naming && (
         <GroupNameDialog
           initial={naming.from ?? ""}
-          taken={(mine && layout ? layout.groups.map((g) => g.name) : groupNames).filter((g) => g !== naming.from)}
+          names={mine && layout ? layout.groups.map((g) => g.name).filter(Boolean) : groupNames}
           onClose={() => setNaming(null)}
           onSave={(name) => {
             if (mine && layout) saveLayout(naming.mine ? mineRename(layout, naming.mine, name) : mineAdd(layout, name));
@@ -499,12 +491,14 @@ function useDrag(groups: ListedGroup[], onDrop: (d: Dragged, drop: Drop) => void
   };
 }
 
-function GroupNameDialog({ initial, taken, onClose, onSave }: { initial: string; taken: string[]; onClose: () => void; onSave: (name: string) => void }) {
+function GroupNameDialog({ initial, names, onClose, onSave }: { initial: string; names: string[]; onClose: () => void; onSave: (name: string) => void }) {
   const t = useT();
   const [name, setName] = useState(initial);
   const [touched, setTouched] = useState(false);
-  const clean = name.trim();
-  const error = !clean ? t.hosts.groups.nameRequired : taken.some((g) => g.toLowerCase() === clean.toLowerCase()) ? t.hosts.groups.exists : null;
+  const clean = cleanPath(name);
+  // Renamed, it takes the groups inside it along: they must not end up among those of another.
+  const taken = initial ? groupExists(names.filter((g) => !within(g, initial)), clean) : names.some((g) => g.toLowerCase() === clean.toLowerCase());
+  const error = !clean ? t.hosts.groups.nameRequired : taken ? t.hosts.groups.exists : null;
   return (
     <Modal
       title={initial ? t.hosts.groups.rename : t.hosts.groups.add}

@@ -13,6 +13,7 @@ const uk: typeof en = {
     added: (name: string) => `Групу «${name}» додано`,
     renamed: (name: string) => `Перейменовано на «${name}»`,
     removed: (name: string) => `Групу «${name}» видалено, її хости в «Без групи»`,
+    removedInto: (name: string, parent: string) => `Групу «${name}» видалено, її хости в «${parent}»`,
     dropHere: "Перетягніть сюди хости",
     shared: "Спільні",
     mine: "Мої",

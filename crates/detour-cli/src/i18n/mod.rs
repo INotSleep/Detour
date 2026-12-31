@@ -36,6 +36,7 @@ pub struct T {
     pub group_added: &'static str,
     pub group_saved: &'static str,
     pub group_removed: &'static str,
+    pub group_into_itself: &'static str,
     pub no_group: &'static str,
     pub proxy_added: &'static str,
     pub proxy_removed: &'static str,

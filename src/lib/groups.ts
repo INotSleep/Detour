@@ -33,6 +33,54 @@ export function groupsUp(name: string): string[] {
   return out;
 }
 
+/** The group a group is in; "" at the top. */
+export const parentOf = (name: string) => groupsUp(name)[1] ?? "";
+/** A group's own name, without those it is in. */
+export const leafOf = (name: string) => (parentOf(name) ? name.slice(parentOf(name).length + SEPARATOR.length) : name);
+const joined = (parent: string, leaf: string) => (parent ? parent + SEPARATOR + leaf : leaf);
+/** Whether `name` is `group` or a group inside it. */
+export const within = (name: string, group: string) => name === group || name.startsWith(group + SEPARATOR);
+/** `name` after the group `from` became `to`. */
+const rebase = (name: string, from: string, to: string) => (within(name, from) ? to + name.slice(from.length) : name);
+
+/** A path as typed, tidied: no empty names in it, one space around each slash that parts them. */
+export const cleanPath = (typed: string) => typed.split(/\s+\/(?=\s)|\s+\/$|^\/\s+/).map((n) => n.trim()).filter(Boolean).join(SEPARATOR);
+
+/** Whether there is such a group: listed, or only groups inside it are. Case aside, as people read names. */
+export const groupExists = (names: string[], name: string) => names.some((n) => within(n.toLowerCase(), name.toLowerCase()));
+
+/** The names of a vault's groups, from their records and hosts. */
+const namesOf = (ws: Workspace, vaultId: string) => [
+  ...new Set([...ws.groups.filter((g) => g.vaultId === vaultId).map((g) => g.name), ...ws.hosts.filter((h) => h.vaultId === vaultId).map(nameOf)]),
+].filter(Boolean);
+
+/** Whether a group can go into `parent`: not into itself, nor where there is one of its name. */
+export function canMoveGroup(names: string[], name: string, parent: string): boolean {
+  if (parent === parentOf(name)) return true;
+  return !within(parent, name) && !groupExists(names, joined(parent, leafOf(name)));
+}
+
+/** Where the groups inside `name` go when it is removed: one level up, numbered next to a namesake. */
+function lifted(names: string[], name: string): (n: string) => string {
+  const parent = parentOf(name);
+  const rest = names.filter((n) => !within(n, name));
+  const moved = new Map<string, string>();
+  for (const n of names) {
+    if (n === name || !within(n, name)) continue;
+    // The group right inside `name` that this one is, or is in.
+    const child = groupsUp(n).find((g) => parentOf(g) === name)!;
+    if (moved.has(child)) continue;
+    const to = joined(parent, leafOf(child));
+    let free = to;
+    for (let i = 2; groupExists([...rest, ...moved.values()], free); i++) free = `${to} ${i}`;
+    moved.set(child, free);
+  }
+  return (n) => {
+    const child = groupsUp(n).find((g) => moved.has(g));
+    return child ? rebase(n, child, moved.get(child)!) : n;
+  };
+}
+
 const nameOf = (h: Host) => (isNoGroup(h.group) ? "" : h.group);
 
 /** Hosts by their order; those without one keep the order they come in, after the rest. */
@@ -97,14 +145,30 @@ function withRecords(ws: Workspace, vaultId: string): Workspace {
   return { ...ws, groups: [...ws.groups, ...added] };
 }
 
-/** Moves a group before `before` (or last). */
-export function moveGroup(ws: Workspace, vaultId: string, name: string, before: string | null): Workspace {
-  const w = withRecords(ws, vaultId);
-  const list = w.groups.filter((g) => g.vaultId === vaultId && g.name !== name).sort((a, b) => a.order - b.order);
-  const at = before ? list.findIndex((g) => g.name === before) : list.length;
-  const i = at < 0 ? list.length : at;
-  const order = between(list[i - 1]?.order, list[i]?.order);
-  return { ...w, groups: w.groups.map((g) => (g.vaultId === vaultId && g.name === name ? { ...g, order } : g)) };
+/**
+ * Moves a group, with the groups inside it, before `before` (or last) in `parent` (where it is,
+ * if not given; "" for the top). It stays where it is when `canMoveGroup` says no.
+ */
+export function moveGroup(ws: Workspace, vaultId: string, name: string, before: string | null, parent = parentOf(name)): Workspace {
+  if (!canMoveGroup(namesOf(ws, vaultId), name, parent)) return ws;
+  const to = joined(parent, leafOf(name));
+  const w = withRecords(to === name ? ws : renameGroup(withRecords(ws, vaultId), vaultId, name, to), vaultId);
+  const all = w.groups.filter((g) => g.vaultId === vaultId).sort((a, b) => a.order - b.order);
+  const branch = all.filter((g) => within(g.name, to));
+  const rest = all.filter((g) => !within(g.name, to));
+  const orders = ordersAt(rest, before, parent, branch.length);
+  const placed = new Map(branch.map((g, i) => [g.id, orders[i]!]));
+  return { ...w, groups: w.groups.map((g) => (placed.has(g.id) ? { ...g, order: placed.get(g.id)! } : g)) };
+}
+
+/** Places for `n` groups next to each other: before the branch of `before`, else after all in `parent`. */
+function ordersAt(rest: Group[], before: string | null, parent: string, n: number): number[] {
+  let at = before === null ? -1 : rest.findIndex((g) => within(g.name, before));
+  if (at < 0) at = parent ? rest.findLastIndex((g) => within(g.name, parent)) + 1 || rest.length : rest.length;
+  const [lo, hi] = [rest[at - 1]?.order, rest[at]?.order];
+  const first = lo ?? (hi ?? n + 1) - n - 1;
+  const step = hi === undefined ? 1 : (hi - first) / (n + 1);
+  return Array.from({ length: n }, (_, i) => first + step * (i + 1));
 }
 
 /** A new empty group, last. */
@@ -121,24 +185,64 @@ export function setGroupWay(ws: Workspace, vaultId: string, name: string, way: {
   return { ...w, groups: w.groups.map((g) => (g.vaultId === vaultId && g.name === name ? { ...g, ...set } : g)) };
 }
 
-/** Renames a group and the group of its hosts; this person's settings of it go along, as in the core. */
+/**
+ * Renames a group (its whole path): the groups inside it, the hosts of all of them and this
+ * person's settings go along, as in the core.
+ */
 export function renameGroup(ws: Workspace, vaultId: string, from: string, to: string): Workspace {
+  return renamed(ws, vaultId, (name) => rebase(name, from, to));
+}
+
+/**
+ * Removes a group: its hosts and the groups inside it move one level up. One that has a
+ * namesake there gets a number: joined with it, its hosts would log in the way of the other.
+ */
+export function removeGroup(ws: Workspace, vaultId: string, name: string): Workspace {
+  const lift = lifted(namesOf(ws, vaultId), name);
+  const w = { ...ws, groups: ws.groups.filter((g) => !(g.vaultId === vaultId && g.name === name)) };
+  return renamed(w, vaultId, (n) => (n === name ? parentOf(name) : lift(n)));
+}
+
+/** Gives the vault's groups other names: their records, hosts and this person's settings. */
+function renamed(ws: Workspace, vaultId: string, to: (name: string) => string): Workspace {
+  const prefix = `${vaultId}/team:`;
   return {
     ...ws,
-    groups: ws.groups.map((g) => (g.vaultId === vaultId && g.name === from ? { ...g, name: to } : g)),
-    hosts: ws.hosts.map((h) => (h.vaultId === vaultId && nameOf(h) === from ? { ...h, group: to } : h)),
-    groupPrefs: ws.groupPrefs.map((p) => (p.key === `${vaultId}/team:${from}` ? { ...p, key: `${vaultId}/team:${to}` } : p)),
+    groups: ws.groups.map((g) => (g.vaultId === vaultId && to(g.name) !== g.name ? { ...g, name: to(g.name) } : g)),
+    hosts: ws.hosts.map((h) => (h.vaultId === vaultId && nameOf(h) && to(nameOf(h)) !== nameOf(h) ? { ...h, group: to(nameOf(h)) } : h)),
+    groupPrefs: ws.groupPrefs.map((p) => {
+      const name = p.key.startsWith(prefix) ? p.key.slice(prefix.length) : "";
+      // Settings of a removed group stay with its name, for when it is brought back.
+      return name && to(name) && to(name) !== name && !ws.groupPrefs.some((x) => x.key === prefix + to(name)) ? { ...p, key: prefix + to(name) } : p;
+    }),
   };
 }
 
-/** Removes a group; its hosts go to no group. */
-export function removeGroup(ws: Workspace, vaultId: string, name: string): Workspace {
+/**
+ * Takes back a change of the groups (`before` → `after`): what still is as the change left it
+ * goes to what it was; what changed since stays.
+ */
+export function undoGroups(now: Workspace, before: Workspace, after: Workspace): Workspace {
+  const was = { groups: byId(before.groups), hosts: byId(before.hosts) };
+  const left = { groups: byId(after.groups), hosts: byId(after.hosts) };
+  const back = <T extends { id: string }>(x: T, was: Map<string, T>, left: Map<string, T>, fields: (keyof T)[]): T => {
+    const [b, a] = [was.get(x.id), left.get(x.id)];
+    if (!b || !a) return x;
+    const changed = fields.filter((f) => a[f] !== b[f] && x[f] === a[f]);
+    return changed.length ? { ...x, ...Object.fromEntries(changed.map((f) => [f, b[f]])) } : x;
+  };
+  const here = byId(now.groups);
+  const removed = before.groups.filter((g) => !left.groups.has(g.id) && !here.has(g.id));
+  const keys = new Map(before.groupPrefs.flatMap((p, i) => (after.groupPrefs[i] && after.groupPrefs[i].key !== p.key ? [[after.groupPrefs[i].key, p.key] as const] : [])));
   return {
-    ...ws,
-    groups: ws.groups.filter((g) => !(g.vaultId === vaultId && g.name === name)),
-    hosts: ws.hosts.map((h) => (h.vaultId === vaultId && nameOf(h) === name ? { ...h, group: "" } : h)),
+    ...now,
+    groups: [...now.groups.map((g) => back(g, was.groups, left.groups, ["name", "order"])), ...removed],
+    hosts: now.hosts.map((h) => back(h, was.hosts, left.hosts, ["group", "order"])),
+    groupPrefs: now.groupPrefs.map((p) => (keys.has(p.key) ? { ...p, key: keys.get(p.key)! } : p)),
   };
 }
+
+const byId = <T extends { id: string }>(list: T[]) => new Map(list.map((x) => [x.id, x]));
 
 /** What a host takes from its groups, as connecting does: the proxy or jump host and the login, and from which group. */
 export interface FromGroups {
@@ -243,17 +347,40 @@ export function mineMoveHost(layout: Layout, listed: ListedGroup[], hostId: stri
   return { groups };
 }
 
-/** Moves a group of mine before another, or last of mine; my "No group" stays at the end. */
-export function mineMoveGroup(layout: Layout, key: string, before: string | null): Layout {
+/** Moves a group of mine, with those inside it, before another (or last) in `parent`; my "No group" stays at the end. */
+export function mineMoveGroup(layout: Layout, key: string, before: string | null, parent?: string): Layout {
   const named = layout.groups.filter((g) => g.name);
   const moving = named.find((g) => mineKey(g.id) === key);
   if (!moving) return layout;
-  const rest = named.filter((g) => g !== moving);
-  const target = before ? rest.find((g) => mineKey(g.id) === before) : undefined;
-  rest.splice(target ? rest.indexOf(target) : rest.length, 0, moving);
+  const into = parent ?? parentOf(moving.name);
+  if (!canMoveGroup(named.map((g) => g.name), moving.name, into)) return layout;
+  const to = joined(into, leafOf(moving.name));
+  const branch = named.filter((g) => within(g.name, moving.name)).map((g) => ({ ...g, name: rebase(g.name, moving.name, to) }));
+  const rest = named.filter((g) => !within(g.name, moving.name));
+  const target = before ? rest.find((g) => mineKey(g.id) === before)?.name : undefined;
+  let at = target ? rest.findIndex((g) => within(g.name, target)) : -1;
+  if (at < 0) at = into ? rest.findLastIndex((g) => within(g.name, into)) + 1 || rest.length : rest.length;
+  rest.splice(at, 0, ...branch);
   return { groups: [...rest, ...layout.groups.filter((g) => !g.name)] };
 }
 
 export const mineAdd = (layout: Layout, name: string): Layout => ({ groups: [...layout.groups, { id: uid("m"), name, hosts: [] }] });
-export const mineRename = (layout: Layout, id: string, name: string): Layout => ({ groups: layout.groups.map((g) => (g.id === id ? { ...g, name } : g)) });
-export const mineRemove = (layout: Layout, id: string): Layout => ({ groups: layout.groups.filter((g) => g.id !== id) });
+
+/** Renames a group of mine (its whole path), with those inside it. */
+export function mineRename(layout: Layout, id: string, name: string): Layout {
+  const from = layout.groups.find((g) => g.id === id)?.name;
+  return from ? { groups: layout.groups.map((g) => (g.id === id ? { ...g, name } : { ...g, name: g.name ? rebase(g.name, from, name) : g.name })) } : layout;
+}
+
+/** Removes a group of mine: its hosts and the groups inside it move one level up, from the top to "No group". */
+export function mineRemove(layout: Layout, id: string): Layout {
+  const gone = layout.groups.find((g) => g.id === id);
+  if (!gone) return layout;
+  const lift = lifted(layout.groups.map((g) => g.name).filter(Boolean), gone.name);
+  const parent = parentOf(gone.name);
+  const groups = layout.groups.filter((g) => g !== gone).map((g) => ({ ...g, name: g.name === gone.name ? g.name : lift(g.name) }));
+  if (!parent || !gone.hosts.length) return { groups };
+  const into = groups.find((g) => g.name === parent);
+  // The one above has no record of its own yet: only its path was named.
+  return into ? { groups: groups.map((g) => (g === into ? { ...g, hosts: [...g.hosts, ...gone.hosts] } : g)) } : { groups: [...groups, { id: uid("m"), name: parent, hosts: gone.hosts }].sort((a, b) => Number(!a.name) - Number(!b.name)) };
+}

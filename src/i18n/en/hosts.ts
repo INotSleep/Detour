@@ -12,6 +12,7 @@ const en = {
     added: (name: string) => `Group "${name}" added`,
     renamed: (name: string) => `Renamed to "${name}"`,
     removed: (name: string) => `Group "${name}" deleted; its hosts are in No group`,
+    removedInto: (name: string, parent: string) => `Group "${name}" deleted; its hosts are in "${parent}"`,
     dropHere: "Drag hosts here",
     shared: "Shared",
     mine: "Mine",
