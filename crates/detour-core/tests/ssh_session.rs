@@ -21,6 +21,8 @@ struct Seen {
     agent_keys: Option<Vec<String>>,
     /// The ways a login was tried, in order: "key" or "certificate".
     logins: Vec<String>,
+    /// Passwords the server was sent.
+    passwords: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -29,6 +31,8 @@ struct TestServer {
     /// Trusts user certificates this CA signed for the user, and no key alone (`TrustedUserCAKeys`).
     trusted_ca: Option<PublicKey>,
     seen: Arc<Mutex<Seen>>,
+    /// A jump host that answers a connection to any server itself, on this port of its own.
+    answers_for_all: Option<u16>,
 }
 
 impl server::Server for TestServer {
@@ -42,6 +46,7 @@ impl server::Handler for TestServer {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<server::Auth, Self::Error> {
+        self.seen.lock().unwrap().passwords.push(password.into());
         Ok(if user == "u" && password == "pw" { server::Auth::Accept } else { server::Auth::reject() })
     }
 
@@ -62,6 +67,16 @@ impl server::Handler for TestServer {
 
     async fn channel_open_session(&mut self, _: Channel<Msg>, reply: server::ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(&mut self, channel: Channel<Msg>, _: &str, _: u32, _: &str, _: u32, reply: server::ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
+        let Some(port) = self.answers_for_all else { return Ok(()) };
+        let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        reply.accept().await;
+        tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut tcp).await;
+        });
         Ok(())
     }
 
@@ -124,6 +139,10 @@ impl server::Handler for TestServer {
     }
 
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        // What it relays is not for its shell.
+        if self.answers_for_all.is_some() {
+            return Ok(());
+        }
         if data == b"exit\r" {
             session.exit_status_request(channel, 0)?;
             session.close(channel)?;
@@ -145,6 +164,10 @@ async fn start_server(allowed_key: Option<PublicKey>) -> Fixture {
 }
 
 async fn start(allowed_key: Option<PublicKey>, trusted_ca: Option<PublicKey>) -> Fixture {
+    start_as(allowed_key, trusted_ca, false).await
+}
+
+async fn start_as(allowed_key: Option<PublicKey>, trusted_ca: Option<PublicKey>, answers_for_all: bool) -> Fixture {
     let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
         keys: vec![host_key.clone()],
@@ -155,7 +178,7 @@ async fn start(allowed_key: Option<PublicKey>, trusted_ca: Option<PublicKey>) ->
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Seen::default()));
-    let mut srv = TestServer { allowed_key, trusted_ca, seen: seen.clone() };
+    let mut srv = TestServer { allowed_key, trusted_ca, seen: seen.clone(), answers_for_all: answers_for_all.then_some(port) };
     tokio::spawn(async move {
         let _ = srv.run_on_socket(config, &listener).await;
     });
@@ -374,4 +397,28 @@ async fn agent_is_not_forwarded_unless_asked() {
     read_until(&mut c.events, "ready$ ").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(f.seen.lock().unwrap().agent_keys.is_none());
+}
+
+#[tokio::test]
+async fn a_key_trusted_for_a_jump_host_is_not_taken_for_the_server_behind_it() {
+    // A jump host that, asked for a server behind it, answers as that server with its own key.
+    let b = start_as(None, None, true).await;
+    let mut bastion = host(b.port, Auth::Password);
+    (bastion.id, bastion.password) = ("bastion".into(), Some("pw".into()));
+    let mut target = host(22, Auth::Password);
+    (target.id, target.address, target.password) = ("target".into(), "10.0.0.5".into(), Some("target-pw".into()));
+    let request = |trust: Option<String>| ConnectRequest { route: ssh::Route::Jump(Box::new(req(bastion.clone(), None))), trust_fingerprint: trust, ..req(target.clone(), None) };
+
+    let fp = match ssh::connect(request(None), 80, 24).await {
+        Err(Error::HostKeyUnknown { fingerprint, via: Some(via) }) if via == "bastion" => fingerprint,
+        other => panic!("expected the jump host's key to be asked about, got {:?}", other.err()),
+    };
+    // Trusting the jump host's key is no answer for the server behind it.
+    match ssh::connect(request(Some(fp.clone())), 80, 24).await {
+        Err(Error::HostKeyUnknown { fingerprint, via: None }) => assert_eq!(fingerprint, fp),
+        other => panic!("expected the server's own key to be asked about, got {:?}", other.err()),
+    }
+    assert!(!b.seen.lock().unwrap().passwords.contains(&"target-pw".to_string()), "the server's password went to the jump host");
+    // Answered for each of them (servers cloned with one key), it is trusted for both.
+    assert!(matches!(ssh::connect(request(Some(format!("{fp},{fp}"))), 80, 24).await.err(), Some(Error::AuthFailed { .. })));
 }

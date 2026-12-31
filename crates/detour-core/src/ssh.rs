@@ -44,6 +44,17 @@ pub fn without_accept_new(trust: Option<String>) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join(","))
 }
 
+/// A trust list without one answer for each key `used` (each answer lets in one server).
+fn without_used(trust: Option<String>, used: &[KnownHost]) -> Option<String> {
+    let mut left: Vec<&str> = trust.as_deref().unwrap_or_default().split(',').filter(|f| !f.is_empty()).collect();
+    for k in used {
+        if let Some(i) = left.iter().position(|f| *f == k.fingerprint) {
+            left.remove(i);
+        }
+    }
+    (!left.is_empty()).then(|| left.join(","))
+}
+
 fn accepts_new(trust: &Option<String>) -> bool {
     trust.as_deref().is_some_and(|t| t.split(',').any(|f| f == ACCEPT_NEW))
 }
@@ -240,7 +251,7 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
     let server = Arc::new(Mutex::new(String::new()));
     let forwards = Forwards::default();
     let forwarded = host.forward_agent.then(|| Arc::new(Mutex::new(agent::Forwarded::default())));
-    let handler = Client { pinned: pinned.clone(), server: server.clone(), trust_fingerprint: req.trust_fingerprint.clone(), seen: seen.clone(), forwards: forwards.clone(), agent: forwarded.clone() };
+    let mut handler = Client { pinned: pinned.clone(), server: server.clone(), trust_fingerprint: req.trust_fingerprint.clone(), seen: seen.clone(), forwards: forwards.clone(), agent: forwarded.clone() };
     let config = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
@@ -267,6 +278,9 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
             }
             jump.trust_fingerprint = trust;
             let (via_session, keys) = Box::pin(session(&jump)).await.map_err(|e| via(e, &jump.host.id))?;
+            // Each answer holds for one server: a key the hosts on the way were let in with is no
+            // answer for the server behind them, which the last of them could answer for itself.
+            handler.trust_fingerprint = without_used(handler.trust_fingerprint.take(), &keys);
             // Its new key is pinned only if this login succeeds: until then, don't keep the
             // connection for others, or the next attempt would reuse it and never report the key.
             if !keys.is_empty() {
