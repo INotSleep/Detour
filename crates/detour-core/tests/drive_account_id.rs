@@ -24,9 +24,19 @@ fn dropbox_api() -> String {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { continue };
-            let mut buf = [0u8; 4096];
-            let n = s.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
+            // The whole request, its body too: closed with some of it unread, Windows resets the
+            // connection and the answer is lost.
+            let (mut req, mut buf) = (String::new(), [0u8; 4096]);
+            let whole = |r: &str| r.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok());
+                body.len() >= length.unwrap_or(0)
+            });
+            while !whole(&req) {
+                match s.read(&mut buf) {
+                    Ok(n) if n > 0 => req.push_str(&String::from_utf8_lossy(&buf[..n])),
+                    _ => break,
+                }
+            }
             if req.starts_with("POST /2/users/get_current_account") && req.contains("Bearer tok") {
                 ASKED.fetch_add(1, Ordering::SeqCst);
                 let body = r#"{"account_id":"dbid:personal","email":"me@example.com","name":{"display_name":"Me"}}"#;
