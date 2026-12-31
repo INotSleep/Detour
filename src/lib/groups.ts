@@ -37,7 +37,7 @@ export function groupsUp(name: string): string[] {
 export const parentOf = (name: string) => groupsUp(name)[1] ?? "";
 /** A group's own name, without those it is in. */
 export const leafOf = (name: string) => (parentOf(name) ? name.slice(parentOf(name).length + SEPARATOR.length) : name);
-const joined = (parent: string, leaf: string) => (parent ? parent + SEPARATOR + leaf : leaf);
+export const joined = (parent: string, leaf: string) => (parent ? parent + SEPARATOR + leaf : leaf);
 /** Whether `name` is `group` or a group inside it. */
 export const within = (name: string, group: string) => name === group || name.startsWith(group + SEPARATOR);
 /** `name` after the group `from` became `to`. */
@@ -107,6 +107,42 @@ export function listGroups(hosts: Host[], groups: Group[], withEmpty = true): Li
   return out;
 }
 
+/** A group in the tree of groups: under the one it is in. */
+export interface TreeGroup extends ListedGroup {
+  /** Its own name, without those it is in. */
+  label: string;
+  /** How many groups it is inside. */
+  depth: number;
+  /** Its hosts and those of the groups inside it. */
+  total: number;
+  /** Whether there are groups inside it. */
+  inner: boolean;
+  /** Only groups inside it name it: it has no hosts or record of its own. */
+  implied: boolean;
+}
+
+/** Groups as a tree, each followed by those inside it; of one level, in the order they are listed. */
+export function asTree(listed: ListedGroup[]): TreeGroup[] {
+  const named = new Map(listed.filter((g) => g.name).map((g) => [g.name, g]));
+  // A group stands where it is listed; one that isn't, where the first group inside it is.
+  const place = new Map<string, number>();
+  listed.forEach((g, i) => groupsUp(g.name).forEach((n) => (n === g.name || (!named.has(n) && !place.has(n))) && place.set(n, i)));
+  const inside = new Map<string, string[]>();
+  for (const n of place.keys()) inside.set(parentOf(n), [...(inside.get(parentOf(n)) ?? []), n]);
+  const out: TreeGroup[] = [];
+  const add = (name: string, depth: number): number => {
+    const g = named.get(name) ?? { key: `i:${name}`, name, hosts: [] };
+    const children = (inside.get(name) ?? []).sort((a, b) => place.get(a)! - place.get(b)!);
+    const row: TreeGroup = { ...g, label: leafOf(name), depth, total: g.hosts.length, inner: children.length > 0, implied: !named.has(name) };
+    out.push(row);
+    for (const c of children) row.total += add(c, depth + 1);
+    return row.total;
+  };
+  for (const n of (inside.get("") ?? []).sort((a, b) => place.get(a)! - place.get(b)!)) add(n, 0);
+  const none = listed.filter((g) => !g.name).map((g) => ({ ...g, label: "", depth: 0, total: g.hosts.length, inner: false, implied: false }));
+  return [...out, ...none];
+}
+
 /** A number between two places (either may be missing). */
 function between(a: number | undefined, b: number | undefined): number {
   if (a === undefined && b === undefined) return 1;
@@ -171,11 +207,15 @@ function ordersAt(rest: Group[], before: string | null, parent: string, n: numbe
   return Array.from({ length: n }, (_, i) => first + step * (i + 1));
 }
 
-/** A new empty group, last. */
+/** A new group, last; one that only groups inside it named gets a record where it stands. */
 export function addGroup(ws: Workspace, vaultId: string, name: string): Workspace {
   const w = withRecords(ws, vaultId);
-  const last = Math.max(0, ...w.groups.filter((g) => g.vaultId === vaultId).map((g) => g.order));
-  return { ...w, groups: [...w.groups, { id: uid("g"), vaultId, name, order: last + 1 }] };
+  const all = w.groups.filter((g) => g.vaultId === vaultId).sort((a, b) => a.order - b.order);
+  // One that only its hosts named has just got its record.
+  if (all.some((g) => g.name === name)) return w;
+  const at = all.findIndex((g) => within(g.name, name));
+  const order = at < 0 ? between(all.at(-1)?.order, undefined) : between(all[at - 1]?.order, all[at]!.order);
+  return { ...w, groups: [...w.groups, { id: uid("g"), vaultId, name, order }] };
 }
 
 /** Sets the way to a group's hosts for everyone in its vault: a proxy or a jump host (or neither). */

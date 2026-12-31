@@ -4,11 +4,11 @@ import { ChevronRight, CopyPlus, Download, Ellipsis, FolderOpen, FolderPlus, His
 import { api, errorText } from "../lib/api";
 import { copyText, formatAgo, uid, useStore } from "../lib/store";
 import { sshCommand } from "../lib/sshConfig";
-import type { Host } from "../lib/types";
+import type { Host, Workspace } from "../lib/types";
 import { osMark } from "../lib/os";
 import { HostIcon, authLabel, groupLabel, isNoGroup } from "./common";
 import { atLeast, canManage, writable } from "../lib/teams";
-import { addGroup, asLoggedIn, fromGroups, layoutFrom, listGroups, listMine, mineAdd, mineMoveGroup, mineMoveHost, mineRemove, mineRename, moveGroup, moveHost, parentOf, cleanPath, groupExists, removeGroup, renameGroup, undoGroups, within, type ListedGroup } from "../lib/groups";
+import { addGroup, asLoggedIn, asTree, canMoveGroup, fromGroups, groupsUp, joined, leafOf, layoutFrom, listGroups, listMine, mineAdd, mineKey, mineMoveGroup, mineMoveHost, mineRemove, mineRename, moveGroup, moveHost, parentOf, cleanPath, groupExists, removeGroup, renameGroup, undoGroups, within, type ListedGroup, type TreeGroup } from "../lib/groups";
 import { GroupSettingsDialog, groupPrefsKey } from "./GroupSettings";
 import type { Layout } from "../lib/types";
 import { OwnLoginSection, SavedPassword } from "./HostLogin";
@@ -48,12 +48,13 @@ export function HostsView() {
 
   const hosts = ws.hosts.filter((h) => h.vaultId === vault.id);
   const vaultGroups = ws.groups.filter((g) => g.vaultId === vault.id);
-  const groupNames = [...new Set([...vaultGroups.map((g) => g.name), ...hosts.map((h) => h.group).filter((g) => !isNoGroup(g))])];
+  // Those only groups inside them name too: a host can go there as well.
+  const groupNames = [...new Set([...vaultGroups.map((g) => g.name), ...hosts.map((h) => h.group).filter((g) => !isNoGroup(g))].flatMap((g) => groupsUp(g).reverse()))];
   // In a team, the shared order and groups are for those who manage it; hosts for their editors.
   const canEditGroups = vault.kind === "personal" || canManage(vault.myRole);
   const canMoveHost = (h: Host) => vault.kind === "personal" || atLeast(h.access, "edit");
-  /** A group being named: a new one (`from` null), or one renamed; `mine` for a group of mine. */
-  const [naming, setNaming] = useState<{ from: string | null; mine?: string } | null>(null);
+  /** A group being named: a new one (`from` null) in `parent`, or one renamed. */
+  const [naming, setNaming] = useState<{ from: TreeGroup | null; parent: string } | null>(null);
   const [settingsOf, setSettingsOf] = useState<ListedGroup | null>(null);
 
   // A team's hosts in its shared groups or in this person's own ones, as this device last showed.
@@ -101,15 +102,38 @@ export function HostsView() {
     () => (mine && layout ? listMine(filtered, layout, vaultGroups, !query.trim()) : listGroups(filtered, vaultGroups, !query.trim())),
     [filtered, vaultGroups, query, mine, layout],
   );
-  const nameOfKey = (key: string | null) => (key === null ? null : groups.find((g) => g.key === key)?.name ?? key.slice(2));
-  const drag = useDrag(groups, (d, drop) => {
+  const tree = useMemo(() => asTree(groups), [groups]);
+  const nameOfKey = (key: string | null) => (key === null ? null : tree.find((g) => g.key === key)?.name ?? key.slice(2));
+  /** My grouping with a group of its own where only a path named it, and that group. */
+  const mineReal = (from: Layout, name: string) => {
+    const l = from.groups.some((g) => g.name === name) ? from : mineAdd(from, name);
+    return { layout: l, mine: l.groups.find((g) => g.name === name)! };
+  };
+  const movedToast = (name: string, parent: string, undo: () => void) =>
+    toast({ text: parent ? t.hosts.groups.movedInto(leafOf(name), parent) : t.hosts.groups.movedTop(leafOf(name)), action: { label: t.hosts.restore, run: undo } });
+  const drag = useDrag(tree, (d, drop) => {
     if (mine && layout) {
-      if (d.kind === "host" && drop.kind === "host") saveLayout(mineMoveHost(layout, groups, d.id, drop.group, drop.before));
-      if (d.kind === "group" && drop.kind === "group") saveLayout(mineMoveGroup(layout, d.key, drop.before));
+      if (d.kind === "host" && drop.kind === "host") {
+        const target = tree.find((g) => g.key === drop.group);
+        const real = target?.implied ? mineReal(layout, target.name) : null;
+        saveLayout(mineMoveHost(real?.layout ?? layout, groups, d.id, real ? mineKey(real.mine.id) : drop.group, drop.before));
+      }
+      if (d.kind === "group" && drop.kind === "group") {
+        // A place is a group of mine: one that only a path names gets to be one first.
+        const from = mineReal(layout, d.name);
+        const to = drop.before === null ? null : mineReal(from.layout, nameOfKey(drop.before)!);
+        saveLayout(mineMoveGroup(to?.layout ?? from.layout, mineKey(from.mine.id), to && mineKey(to.mine.id), drop.parent));
+        if (drop.parent !== parentOf(d.name)) movedToast(d.name, drop.parent, () => saveLayout(layout));
+      }
       return;
     }
     if (d.kind === "host" && drop.kind === "host") update((w) => moveHost(w, vault.id, d.id, nameOfKey(drop.group)!, drop.before));
-    if (d.kind === "group" && drop.kind === "group") update((w) => moveGroup(w, vault.id, d.name, nameOfKey(drop.before)));
+    if (d.kind === "group" && drop.kind === "group") {
+      const move = (w: Workspace) => moveGroup(w, vault.id, d.name, nameOfKey(drop.before), drop.parent);
+      const [before, after] = [ws, move(ws)];
+      update(move);
+      if (drop.parent !== parentOf(d.name)) movedToast(d.name, drop.parent, () => update((w) => undoGroups(w, before, after)));
+    }
   });
   // Everyone arranges their own grouping; the shared one is for those who manage it.
   const canArrange = mine || canEditGroups;
@@ -124,6 +148,12 @@ export function HostsView() {
       action: { label: t.hosts.restore, run: () => update((w) => undoGroups(w, before, after)) },
     });
   };
+
+  // Those inside a folded one are folded with it.
+  const shown = tree.filter((g) => query || !groupsUp(g.name).slice(1).some((n) => collapsed.has(tree.find((x) => x.name === n)?.key ?? "")));
+  // Dropped last in its place, a group goes after everything there: the line shows under it.
+  const last = drag.drop?.kind === "group" && !drag.drop.into && drag.drop.before === null ? drag.drop.parent : null;
+  const dropAfter = last === null ? null : shown.findLast((g) => g.name && (!last || within(g.name, last)))?.key;
 
   const selected = hosts.find((h) => h.id === selectedId) ?? null;
 
@@ -180,7 +210,7 @@ export function HostsView() {
                 ]}
               />
             )}
-            {mine && <Button icon={FolderPlus} onClick={() => setNaming({ from: null })}>{t.hosts.groups.add}</Button>}
+            {mine && <Button icon={FolderPlus} onClick={() => setNaming({ from: null, parent: "" })}>{t.hosts.groups.add}</Button>}
             {hosts.length > 0 && (
               <label className="search">
                 <Search size={14} />
@@ -194,7 +224,7 @@ export function HostsView() {
                 items={[
                   ...(canCreate ? [{ label: t.hosts.importSsh, icon: Download, onSelect: () => setImporting(true) }] : []),
                   ...(hosts.length > 0 ? [{ label: t.hosts.exportSsh, icon: Upload, onSelect: () => setExporting(hosts.map((h) => h.id)) }] : []),
-                  ...(canCreate && canEditGroups && !mine ? [{ label: t.hosts.groups.add, icon: FolderPlus, onSelect: () => setNaming({ from: null }) }] : []),
+                  ...(canCreate && canEditGroups && !mine ? [{ label: t.hosts.groups.add, icon: FolderPlus, onSelect: () => setNaming({ from: null, parent: "" }) }] : []),
                 ]}
               />
             )}
@@ -217,9 +247,10 @@ export function HostsView() {
           )}
           {hosts.length > 0 && filtered.length === 0 && <Empty icon={Search} title={t.hosts.noMatch(query)} />}
 
-          {groups.map((listed) => {
-            const { key, name: group, hosts: list } = listed;
+          {shown.map((listed) => {
+            const { key, name: group, hosts: list, inner } = listed;
             const isCollapsed = collapsed.has(key) && !query;
+            const into = drag.drop?.kind === "group" && drag.drop.into === key;
             const dropHere = drag.drop?.kind === "host" && drag.drop.group === key;
             const prefs = group ? ws.groupPrefs.find((p) => p.key === groupPrefsKey(vault, listed)) : undefined;
             const sharedProxy = !listed.mine && listed.record?.proxyId ? ws.proxies.find((p) => p.id === listed.record!.proxyId) : undefined;
@@ -228,23 +259,24 @@ export function HostsView() {
             const proxyName = prefs?.proxy ? ws.proxies.find((p) => p.id === prefs.proxy!.id && p.vaultId === prefs.proxy!.vault)?.name : prefs?.jump ? undefined : sharedProxy?.name;
             const jumpName = proxyName || prefs?.proxy ? undefined : (ownJump ?? (prefs?.jump ? undefined : sharedJump))?.label;
             // Groups of mine are this person's to change; shared ones, a manager's.
-            const editable = !!group && (listed.mine ? true : !mine && canEditGroups);
+            const editable = !!group && (mine || canEditGroups);
             return (
               <section
-                className={`group ${drag.drop?.kind === "group" && drag.drop.before === key ? "drop-before" : ""} ${dropHere && (isCollapsed || !list.length) ? "drop-into" : ""}`}
+                className={`group ${drag.drop?.kind === "group" && !drag.drop.into && drag.drop.before === key ? "drop-before" : ""} ${dropAfter === key ? "drop-after" : ""} ${into || (dropHere && (isCollapsed || !list.length)) ? "drop-into" : ""} ${drag.dragging === key ? "dragged" : ""} ${inner && !isCollapsed ? "with-inner" : ""}`}
                 key={key}
                 data-group={key}
+                style={listed.depth ? { marginLeft: listed.depth * 20 } : undefined}
               >
                 <div className="group-bar">
                   <button
                     className={`group-head ${group && canArrange ? "draggable" : ""}`}
                     onClick={() => !drag.justDragged() && toggleGroup(key)}
-                    onPointerDown={(e) => group && canArrange && drag.start(e, { kind: "group", name: group, key, label: group })}
+                    onPointerDown={(e) => group && canArrange && !query && drag.start(e, { kind: "group", name: group, key, label: listed.label })}
                     aria-expanded={!isCollapsed}
                   >
                     <ChevronRight size={14} className={`chev ${isCollapsed ? "" : "open"}`} />
-                    {groupLabel(group)}
-                    <span className="count">{list.length}</span>
+                    {group ? listed.label : groupLabel(group)}
+                    <span className="count">{listed.total}</span>
                     {proxyName && (
                       <span className="group-badge" title={proxyName}>
                         <Shield size={11} /> {proxyName}
@@ -265,18 +297,29 @@ export function HostsView() {
                     <Menu
                       trigger={(open, isOpen) => <IconButton icon={Ellipsis} label={t.hosts.groups.menu} size={13} className={`group-menu ${isOpen ? "pressed" : ""}`} onClick={open} />}
                       items={[
-                        { label: t.hosts.groups.settings, icon: Settings2, onSelect: () => setSettingsOf(listed) },
+                        {
+                          label: t.hosts.groups.settings,
+                          icon: Settings2,
+                          onSelect: () => {
+                            if (!mine || !layout || !listed.implied) return setSettingsOf(listed);
+                            const real = mineReal(layout, group);
+                            saveLayout(real.layout);
+                            setSettingsOf({ ...listed, key: mineKey(real.mine.id), mine: real.mine });
+                          },
+                        },
                         ...(editable
                           ? [
-                              { label: t.hosts.groups.rename, icon: Pencil, onSelect: () => setNaming({ from: group, mine: listed.mine?.id }) },
+                              { label: t.hosts.groups.addInside, icon: FolderPlus, onSelect: () => setNaming({ from: null, parent: group }) },
+                              { label: t.hosts.groups.rename, icon: Pencil, onSelect: () => setNaming({ from: listed, parent: parentOf(group) }) },
                               {
                                 label: t.common.delete,
                                 icon: Trash2,
                                 danger: true,
                                 onSelect: () => {
-                                  if (!listed.mine || !layout) return deleteGroup(group);
+                                  if (!mine || !layout) return deleteGroup(group);
                                   const before = layout;
-                                  saveLayout(mineRemove(layout, listed.mine.id));
+                                  const real = mineReal(layout, group);
+                                  saveLayout(mineRemove(real.layout, real.mine.id));
                                   toast({ text: t.hosts.groups.removedMine(group), action: { label: t.hosts.restore, run: () => saveLayout(before) } });
                                 },
                               },
@@ -286,7 +329,7 @@ export function HostsView() {
                     />
                   )}
                 </div>
-                {!isCollapsed && !list.length && <div className={`group-empty ${dropHere ? "over" : ""}`}>{t.hosts.groups.dropHere}</div>}
+                {!isCollapsed && !list.length && !inner && <div className={`group-empty ${dropHere ? "over" : ""}`}>{t.hosts.groups.dropHere}</div>}
                 {!isCollapsed && list.length > 0 && (
                   <div className={`rows ${dropHere && drag.drop?.kind === "host" && drag.drop.before === null ? "drop-end" : ""}`}>
                     {list.map((h) => (
@@ -370,13 +413,17 @@ export function HostsView() {
       {settingsOf && <GroupSettingsDialog group={settingsOf} mine={mine} onClose={() => setSettingsOf(null)} />}
       {naming && (
         <GroupNameDialog
-          initial={naming.from ?? ""}
-          names={mine && layout ? layout.groups.map((g) => g.name).filter(Boolean) : groupNames}
+          initial={naming.from?.name ?? ""}
+          parent={naming.parent}
+          names={mine && layout ? asTree(listMine(hosts, layout, vaultGroups)).map((g) => g.name).filter(Boolean) : asTree(listGroups(hosts, vaultGroups)).map((g) => g.name).filter(Boolean)}
           onClose={() => setNaming(null)}
           onSave={(name) => {
-            if (mine && layout) saveLayout(naming.mine ? mineRename(layout, naming.mine, name) : mineAdd(layout, name));
-            else if (naming.from === null) update((w) => addGroup(w, vault.id, name));
-            else if (name !== naming.from) update((w) => renameGroup(w, vault.id, naming.from!, name));
+            const from = naming.from?.name;
+            if (mine && layout) {
+              const real = from ? mineReal(layout, from) : null;
+              saveLayout(real ? mineRename(real.layout, real.mine.id, name) : mineAdd(layout, name));
+            } else if (!from) update((w) => addGroup(w, vault.id, name));
+            else if (name !== from) update((w) => renameGroup(w, vault.id, from, name));
             toast({ text: naming.from === null ? t.hosts.groups.added(name) : t.hosts.groups.renamed(name), tone: "success" });
             setNaming(null);
           }}
@@ -393,14 +440,17 @@ export function HostsView() {
 /* ---------- dragging hosts and groups ---------- */
 
 type Dragged = { kind: "host"; id: string; label: string } | { kind: "group"; name: string; key: string; label: string };
-/** Where a drag lands: before a host of a group (by key; null: last), or before a group (by key; null: last). */
-type Drop = { kind: "host"; group: string; before: string | null } | { kind: "group"; before: string | null };
+/**
+ * Where a drag lands: before a host of a group (by key; null: last), or in the group `parent`
+ * (by name; "": at the top) before a group there (by key; null: last). `into`: over a group, to go inside it.
+ */
+type Drop = { kind: "host"; group: string; before: string | null } | { kind: "group"; parent: string; before: string | null; into?: string };
 
 /**
  * Dragging with the pointer (the webview's own drag and drop is taken by the window for files).
  * A press becomes a drag after a few pixels; a drag doesn't count as a click.
  */
-function useDrag(groups: ListedGroup[], onDrop: (d: Dragged, drop: Drop) => void) {
+function useDrag(groups: TreeGroup[], onDrop: (d: Dragged, drop: Drop) => void) {
   const [state, setState] = useState<{ what: Dragged; x: number; y: number; drop: Drop | null } | null>(null);
   const press = useRef<{ what: Dragged; x: number; y: number } | null>(null);
   const dragged = useRef(0);
@@ -417,12 +467,21 @@ function useDrag(groups: ListedGroup[], onDrop: (d: Dragged, drop: Drop) => void
     const group = section.dataset.group ?? "";
     const list = latest.current.groups;
     if (what.kind === "group") {
-      const rect = section.getBoundingClientRect();
-      const i = list.findIndex((g) => g.key === group);
-      const next = (k: number) => list.slice(k).find((g) => g.name && g.key !== what.key)?.key ?? null;
+      const over = list.find((g) => g.key === group);
+      const names = list.map((g) => g.name).filter(Boolean);
+      // Where it can't go (into itself, next to a namesake) nothing lights up.
+      const allowed = (d: Extract<Drop, { kind: "group" }>) => (canMoveGroup(names, what.name, d.parent) ? d : null);
       // Hosts without a group stay last.
-      if (!list[i]?.name) return { kind: "group", before: null };
-      return { kind: "group", before: y < rect.top + rect.height / 2 ? next(i) : next(i + 1) };
+      if (!over?.name) return allowed({ kind: "group", parent: "", before: null });
+      if (within(over.name, what.name)) return null;
+      const parent = parentOf(over.name);
+      const beside = list.filter((g) => g.name && g.name !== what.name && parentOf(g.name) === parent);
+      // The upper edge of its name: before it; the name: into it; its hosts, or the lower edge when there are none: after it.
+      const head = section.querySelector(".group-bar")!.getBoundingClientRect();
+      const edge = head.height / 4;
+      if (y < head.top + edge) return allowed({ kind: "group", parent, before: over.key });
+      if (y < head.bottom - (section.getBoundingClientRect().bottom - head.bottom < edge * 2 ? edge : 0)) return allowed({ kind: "group", parent: over.name, before: null, into: over.key });
+      return allowed({ kind: "group", parent, before: beside[beside.findIndex((g) => g.key === over.key) + 1]?.key ?? null });
     }
     const row = el?.closest<HTMLElement>("[data-host]");
     if (row) {
@@ -491,13 +550,17 @@ function useDrag(groups: ListedGroup[], onDrop: (d: Dragged, drop: Drop) => void
   };
 }
 
-function GroupNameDialog({ initial, names, onClose, onSave }: { initial: string; names: string[]; onClose: () => void; onSave: (name: string) => void }) {
+function GroupNameDialog({ initial, parent, names, onClose, onSave }: { initial: string; parent: string; names: string[]; onClose: () => void; onSave: (name: string) => void }) {
   const t = useT();
-  const [name, setName] = useState(initial);
+  const [name, setName] = useState(leafOf(initial));
+  const [inside, setInside] = useState(parent);
+  // Not into itself, nor into a group inside it.
+  const outer = names.filter((g) => !initial || !within(g, initial));
   const [touched, setTouched] = useState(false);
-  const clean = cleanPath(name);
+  const own = cleanPath(name);
+  const clean = own && joined(inside, own);
   // Renamed, it takes the groups inside it along: they must not end up among those of another.
-  const taken = initial ? groupExists(names.filter((g) => !within(g, initial)), clean) : names.some((g) => g.toLowerCase() === clean.toLowerCase());
+  const taken = initial ? groupExists(outer, clean) : names.some((g) => g.toLowerCase() === clean.toLowerCase());
   const error = !clean ? t.hosts.groups.nameRequired : taken ? t.hosts.groups.exists : null;
   return (
     <Modal
@@ -517,6 +580,14 @@ function GroupNameDialog({ initial, names, onClose, onSave }: { initial: string;
       <Field label={t.hosts.groups.name} error={touched ? error : null}>
         <input className={`input ${touched && error ? "invalid" : ""}`} value={name} onChange={(e) => setName(e.target.value)} placeholder="Production" />
       </Field>
+      {outer.length > 0 && (
+        <Field label={t.hosts.groups.inside}>
+          <select className="input" value={inside} onChange={(e) => setInside(e.target.value)}>
+            <option value="">{t.hosts.groups.insideNone}</option>
+            {outer.map((g) => <option key={g} value={g}>{"\u00a0".repeat(4 * (groupsUp(g).length - 1)) + leafOf(g)}</option>)}
+          </select>
+        </Field>
+      )}
     </Modal>
   );
 }

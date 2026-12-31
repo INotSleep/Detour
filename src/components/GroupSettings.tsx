@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { api, errorText } from "../lib/api";
-import { setGroupWay, type ListedGroup } from "../lib/groups";
+import { addGroup, setGroupWay, type ListedGroup } from "../lib/groups";
 import { useStore } from "../lib/store";
 import { canManage } from "../lib/teams";
 import { useT } from "../i18n";
@@ -58,7 +58,10 @@ export function GroupSettingsDialog({ group, mine, onClose }: { group: ListedGro
       const empty = !next.proxy && !next.jump && !next.user && !next.auth;
       const all = api.real ? await api.groupPrefsSet(next, empty) : [...ws.groupPrefs.filter((p) => p.key !== key), ...(empty ? [] : [{ ...next, newPassword: undefined }])];
       update((w) => {
-        const base = { ...w, groupPrefs: all };
+        // Settings go along with their group's record when it is renamed: a group that only its
+        // hosts or the groups inside it name gets one, from those who may give it.
+        const keep = !empty && !group.mine && (vault.kind === "personal" || canManage(vault.myRole));
+        const base = keep ? addGroup({ ...w, groupPrefs: all }, vault.id, group.name) : { ...w, groupPrefs: all };
         if (!teamProxyShown || teamProxy === teamWas) return base;
         const [tv, tid] = teamProxy.split("|");
         return setGroupWay(base, vault.id, group.name, tv === "jump" ? { jumpHostId: tid } : { proxyId: tid ?? null });

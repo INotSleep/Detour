@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { Auth, Host, Proxy, SshKey } from "../lib/types";
 import { Button, Checkbox, Field, PasswordInput, Segmented } from "./ui";
+import { cleanPath } from "../lib/groups";
 import { isNoGroup } from "./common";
 import { useStore } from "../lib/store";
 import { parseTags } from "../lib/tags";
@@ -101,7 +102,7 @@ export function applyDraft(d: HostDraft): Pick<Host, "label" | "address" | "port
     address: d.address.trim(),
     port: Number(d.port),
     user: d.user.trim() || "root",
-    group: d.group.trim(),
+    group: cleanPath(d.group),
     auth: d.authType === "key" ? { type: "key", keyId: d.keyId } : { type: d.authType },
     tags: parseTags(d.tags),
     forwardAgent: d.forwardAgent,
