@@ -159,7 +159,10 @@ final class LoginSteps {
                 field.autocorrectionType = .no
                 field.spellCheckingType = .no
                 // A code from a message is offered over the keyboard.
-                field.textContentType = p.label.localizedCaseInsensitiveContains("password") ? .password : .oneTimeCode
+                let code = !p.label.localizedCaseInsensitiveContains("password")
+                field.textContentType = code ? .oneTimeCode : .password
+                // Codes are digits, as a rule: those first, letters a tap away.
+                field.keyboardType = code ? .numbersAndPunctuation : .asciiCapable
                 field.addAction(UIAction { _ in connect.isEnabled = (a?.textFields ?? []).contains { !($0.text ?? "").isEmpty } }, for: .editingChanged)
             }
         }
