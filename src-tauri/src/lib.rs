@@ -127,21 +127,21 @@ impl Core {
         let start = || detour_ipc::connect_or_start_with(&self.data_dir, || start_core(&self.data_dir));
         let io = |e: std::io::Error| json!({ "kind": "io", "message": e.to_string() });
         let mut client = start().await.map_err(io)?;
-        let mut hello = client.call("hello", json!({ "client": "desktop" })).await?;
+        let mut hello = client.call("hello", json!({ "client": "desktop", "asks": true })).await?;
         // A core of another version (the app was just updated, or rebuilt, or the core was started
         // by another `detour`) is replaced when nothing runs in it; otherwise the window says so
         // and offers to restart it (`core_restart`).
         let other = hello["coreVersion"] != json!(detour_core::VERSION) || hello["protocol"] != json!(detour_ipc::PROTOCOL);
         if other && runs_nothing(&client).await && stop_core(&client, &format!("replaced by the window of {}", detour_core::VERSION)).await {
             client = start().await.map_err(io)?;
-            hello = client.call("hello", json!({ "client": "desktop" })).await?;
+            hello = client.call("hello", json!({ "client": "desktop", "asks": true })).await?;
         }
         // A core that doesn't know this window (another program started it, with no window or
         // another one) makes way for this window's own when it holds nothing.
         let mut trusted = trusts_me(&client).await;
         if !trusted && runs_nothing(&client).await && stop_core(&client, "replaced by the window it didn't know").await {
             client = start().await.map_err(io)?;
-            hello = client.call("hello", json!({ "client": "desktop" })).await?;
+            hello = client.call("hello", json!({ "client": "desktop", "asks": true })).await?;
             trusted = trusts_me(&client).await;
         }
         let me = hello["connId"].as_u64().unwrap_or(0);

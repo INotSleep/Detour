@@ -34,6 +34,9 @@ export type CoreError =
   | { kind: "invalidKey"; reason: string }
   | { kind: "needSecret"; secret: SecretKind; prompt: string }
   | { kind: "authFailed"; secret: SecretKind | null }
+  /** The server asks for more than the saved login, and no one could be asked. */
+  | { kind: "loginStep"; prompt: string }
+  | { kind: "loginRefused" | "loginClosed" }
   | { kind: "hostKeyUnknown"; fingerprint: string; via?: string }
   | { kind: "hostKeyChanged"; expected: string; actual: string; via?: string }
   | { kind: "jumpNeedsLogin"; via: string }
@@ -87,6 +90,9 @@ export function errorText(e: unknown): string {
     case "certificateMismatch": return t.certificateMismatch;
     case "needSecret": return e.prompt;
     case "authFailed": return e.secret === "password" ? t.wrongPassword : e.secret === "passphrase" ? t.wrongPassphrase : t.keyRejected;
+    case "loginStep": return t.loginStep(e.prompt.split("\n").pop()?.replace(/[:：]\s*$/, "") ?? "");
+    case "loginRefused": return t.loginRefused;
+    case "loginClosed": return t.loginClosed;
     case "hostKeyUnknown": return t.hostKeyUnknown;
     case "hostKeyChanged": return t.hostKeyChanged;
     case "unreachable": return t.unreachable(e.endpoint);
@@ -963,6 +969,11 @@ export const api = {
     return invoke("session_open", { args, onEvent: sessionChannel(cb) });
   },
 
+  /** What the person typed for a login's step (`login.step`), one answer for each prompt; null gives the login up. */
+  loginAnswer(id: number, answers: string[] | null): Promise<void> {
+    return real ? invoke("login_answer", { id, answers }) : Promise.resolve();
+  },
+
   /** Shows a session the core already holds: its recent output, then what follows. */
   sessionAttach(sessionId: string, cb: SessionCallbacks): Promise<void> {
     return invoke("session_attach", { sessionId, onEvent: sessionChannel(cb) });
@@ -975,6 +986,13 @@ export const api = {
   /** Events of the core; returns a way to stop listening. */
   onCoreEvent(cb: (e: CoreEvent) => void): () => void {
     if (!real) {
+      // A login's second step in the demo: `?loginStep` asks for a code, `?loginStep=wait` waits for an approval.
+      const step = new URLSearchParams(location.search).get("loginStep");
+      if (step !== null) {
+        const prompts = step === "wait" ? [] : [{ text: "Verification code:", echo: true }];
+        const timer = setTimeout(() => cb({ name: "login.step", data: { id: 1, label: "web-01", user: "deploy", address: "10.0.4.11", text: "", prompts, again: step === "again" } }), 400);
+        return () => clearTimeout(timer);
+      }
       // The demo's terminal asking to use Detour (`?terminalAsk`), as `detour` in a new terminal does.
       if (!/[?&]terminalAsk\b/.test(location.search)) return () => {};
       const timer = setTimeout(() => cb({ name: "trust.requested", data: { id: 1, terminal: { name: "pwsh.exe", pid: 4812, host: "WindowsTerminal.exe" } } }), 400);

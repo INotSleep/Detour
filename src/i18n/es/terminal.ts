@@ -46,6 +46,11 @@ const es: typeof en = {
     stop: "Cancelar",
     trust: "Confiar y conectar",
   },
+  step: {
+    again: "No aceptado, inténtalo de nuevo",
+    waiting: "Aprueba el inicio de sesión en tu otro dispositivo",
+    checking: "Comprobando…",
+  },
   link: {
     title: "¿Abrir este enlace?",
     open: "Abrir en el navegador",

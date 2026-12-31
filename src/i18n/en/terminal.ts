@@ -45,6 +45,12 @@ const en = {
     stop: "Cancel",
     trust: "Trust and connect",
   },
+  /** A step of a login after the first one: a code, an approval on a phone. */
+  step: {
+    again: "Not accepted, try again",
+    waiting: "Approve the login on your other device",
+    checking: "Checking…",
+  },
   /** A link the server wrote, clicked in the terminal. */
   link: {
     title: "Open this link?",

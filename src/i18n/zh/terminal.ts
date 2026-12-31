@@ -46,6 +46,11 @@ const zh: typeof en = {
     stop: "取消",
     trust: "信任并连接",
   },
+  step: {
+    again: "未被接受，请重试",
+    waiting: "请在另一台设备上确认登录",
+    checking: "正在验证…",
+  },
   link: {
     title: "打开此链接？",
     open: "在浏览器中打开",

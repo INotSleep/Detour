@@ -46,6 +46,11 @@ const pt: typeof en = {
     stop: "Cancelar",
     trust: "Confiar e conectar",
   },
+  step: {
+    again: "Não aceito, tente novamente",
+    waiting: "Aprove o login no seu outro dispositivo",
+    checking: "Verificando…",
+  },
   link: {
     title: "Abrir este link?",
     open: "Abrir no navegador",

@@ -46,6 +46,11 @@ const de: typeof en = {
     stop: "Abbrechen",
     trust: "Vertrauen und verbinden",
   },
+  step: {
+    again: "Nicht akzeptiert, versuche es erneut",
+    waiting: "Bestätige die Anmeldung auf deinem anderen Gerät",
+    checking: "Wird geprüft…",
+  },
   link: {
     title: "Diesen Link öffnen?",
     open: "Im Browser öffnen",

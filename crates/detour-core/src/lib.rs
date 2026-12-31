@@ -17,6 +17,7 @@ pub mod import;
 pub mod keys;
 pub mod localfs;
 pub mod logfile;
+pub mod login;
 pub mod mcp_clients;
 pub mod merge;
 pub mod model;
@@ -91,6 +92,15 @@ pub enum Error {
     NeedSecret { secret: SecretKind, prompt: String },
     #[error("authentication failed")]
     AuthFailed { secret: Option<SecretKind> },
+    /// The server asks for something more (a code, see `login`) and there is no one to answer it here.
+    #[error("the server asks for more: {prompt}")]
+    LoginStep { prompt: String },
+    /// A step after the first one (a code, an approval) was not accepted.
+    #[error("the server didn't accept the login")]
+    LoginRefused,
+    /// The server hung up before the login was finished (its time for it ran out).
+    #[error("the server closed the connection before the login was finished")]
+    LoginClosed,
     /// `via`: the id of the host a connection goes through, when it is that host's key.
     #[error("unknown host key {fingerprint}")]
     HostKeyUnknown {

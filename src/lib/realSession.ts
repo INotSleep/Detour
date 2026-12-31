@@ -174,6 +174,8 @@ export function runRealSession(term: Terminal, host: Host, opts: Options): (keep
           return fail(`${opts.user}@${host.address}: Permission denied`);
         }
         return fail(tr().common.errors.keyRejected);
+      case "cancelled":
+        return fail(tr().terminal.session.cancelled);
       default:
         return fail(errorText(e));
     }

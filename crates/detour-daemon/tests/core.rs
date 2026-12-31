@@ -105,7 +105,20 @@ impl server::Handler for Sshd {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<server::Auth, Self::Error> {
+        if user == "two-steps" && password == "pw" {
+            let mut methods = russh::MethodSet::empty();
+            methods.push(russh::MethodKind::KeyboardInteractive);
+            return Ok(server::Auth::Reject { proceed_with_methods: Some(methods), partial_success: true });
+        }
         Ok(if user == "u" && password == "pw" { server::Auth::Accept } else { server::Auth::reject() })
+    }
+
+    async fn auth_keyboard_interactive<'a>(&'a mut self, _: &str, _: &str, response: Option<server::Response<'a>>) -> Result<server::Auth, Self::Error> {
+        Ok(match response.and_then(|mut r| r.next()) {
+            None => server::Auth::Partial { name: "".into(), instructions: "".into(), prompts: vec![("Code: ".into(), true)].into() },
+            Some(code) if &code[..] == b"123456" => server::Auth::Accept,
+            Some(_) => server::Auth::reject(),
+        })
     }
 
     async fn channel_open_session(&mut self, _: Channel<Msg>, reply: server::ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
@@ -278,4 +291,65 @@ async fn only_one_core_serves_a_folder() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let second = detour_daemon::serve_with(&dir, detour_daemon::Trust::Everyone).await;
     assert_eq!(second.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+}
+
+/// The next event with this name.
+async fn event(rx: &mut tokio::sync::broadcast::Receiver<detour_ipc::Event>, name: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let e = rx.recv().await.unwrap();
+            if e.name == name {
+                return e.data;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {name}"))
+}
+
+#[tokio::test]
+async fn a_code_the_server_wants_is_asked_of_the_client_that_logs_in() {
+    let socket = start("steps").await;
+    let port = sshd().await;
+    let app = Client::connect(&socket).await.unwrap();
+    app.call("hello", json!({ "client": "desktop", "asks": true })).await.unwrap();
+    ok(&app, "vault_create", json!({ "masterPassword": "master" })).await;
+    let host = json!({ "id": "h1", "group": "", "label": "web", "address": "127.0.0.1", "port": port, "user": "two-steps",
+                       "auth": { "type": "password" }, "tags": [], "hasPassword": false, "newPassword": "pw" });
+    ok(&app, "vault_put", json!({ "update": { "hosts": [host], "keys": [], "snippets": [], "tunnels": [] } })).await;
+    let mut open = json!({ "args": { "vaultId": "personal", "hostId": "h1", "cols": 80, "rows": 24 } });
+    open["args"]["trustFingerprint"] = app.call("session_open", open.clone()).await.unwrap_err()["fingerprint"].clone();
+
+    // Another client neither hears the question nor can answer it.
+    let other = client(&socket).await;
+    let (mut mine, mut theirs) = (app.events(), other.events());
+    let answered = async {
+        let step = event(&mut mine, "login.step").await;
+        assert_eq!((&step["label"], &step["hostId"], &step["again"]), (&json!("web"), &json!("h1"), &json!(false)));
+        assert_eq!(step["prompts"], json!([{ "text": "Code:", "echo": true }]));
+        ok(&other, "login_answer", json!({ "id": step["id"], "answers": null })).await;
+        ok(&app, "login_answer", json!({ "id": step["id"], "answers": ["000000"] })).await;
+        let step = event(&mut mine, "login.step").await;
+        assert_eq!(step["again"], true);
+        ok(&app, "login_answer", json!({ "id": step["id"], "answers": ["123456"] })).await;
+        assert_eq!(event(&mut mine, "login.over").await["id"], step["id"]);
+    };
+    let (opened, ()) = tokio::join!(app.call("session_open", open.clone()), answered);
+    assert!(opened.unwrap()["sessionId"].is_string());
+    while let Ok(e) = theirs.try_recv() {
+        assert!(!e.name.starts_with("login."), "{}", e.name);
+    }
+
+    // Giving up ends the login.
+    let gives_up = async {
+        let step = event(&mut mine, "login.step").await;
+        ok(&app, "login_answer", json!({ "id": step["id"], "answers": null })).await;
+        event(&mut mine, "login.over").await;
+    };
+    let (opened, ()) = tokio::join!(app.call("files_open", json!({ "vaultId": "personal", "hostId": "h1" })), gives_up);
+    assert_eq!(opened.unwrap_err()["kind"], "cancelled");
+
+    // A client that can't ask hears what the server wanted.
+    let e = other.call("session_open", open).await.unwrap_err();
+    assert_eq!((&e["kind"], &e["prompt"]), (&json!("loginStep"), &json!("Code:")));
 }

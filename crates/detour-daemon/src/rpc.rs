@@ -69,7 +69,7 @@ fn git_remote(url: String, auth: Auth, token: Option<String>, github: Option<boo
 pub(crate) const READ_ONLY: &[&str] = &[
     "hello", "core_info", "vault_status", "vault_get", "ssh_import_preview", "sync_status", "teams_pending", "sync_recovery_key", "sync_add_device",
     "host_password", "host_certificate", "key_export", "my_id", "id_inspect", "recovery_key_new", "teams_list", "team_inspect", "team_inspect_git", "team_log", "team_history", "team_deleted", "team_rollback_plan",
-    "github_user", "github_start", "github_repo_access", "drive_accounts", "drive_sign_in", "drive_sign_in_resume", "drive_browse", "drive_link", "team_inspect_drive", "session_input", "session_resize", "session_check", "session_attach", "session_detach", "sessions_list", "session_runs", "session_record",
+    "github_user", "github_start", "github_repo_access", "drive_accounts", "drive_sign_in", "drive_sign_in_resume", "drive_browse", "drive_link", "team_inspect_drive", "session_input", "session_resize", "session_check", "session_attach", "session_detach", "sessions_list", "session_runs", "session_record", "login_answer",
     "files_open", "files_list", "files_resolve", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
     "settings_set", "activity", "log_write", "log_tail", "quit", "group_prefs", "trust_request", "trust_answer", "trust_with_password", "hosts_export",
     "hosts_file_counts", "hosts_file_export", "hosts_file_open",
@@ -114,7 +114,11 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
     if !OPEN.contains(&method) && !core.is_trusted(ctx.id) {
         return Err(json!({ "kind": "notTrusted", "window": core.has_window() }));
     }
-    let result = dispatch(core, ctx, method, p).await;
+    let result = if crate::steps::logs_in(method) && core.asks(ctx.id) {
+        core.steps.run(ctx.id, &ctx.out, dispatch(core, ctx, method, p)).await
+    } else {
+        dispatch(core, ctx, method, p).await
+    };
     // Only what the person does counts as use for auto-lock: a change they make, or the window
     // saying they are at it. Reading (a window refreshing what it shows after a change) doesn't.
     if result.is_ok() && core.is_trusted(ctx.id) && (IN_USE.contains(&method) || !READ_ONLY.contains(&method)) {
@@ -767,6 +771,12 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
         }
 
         /* ---------- terminal sessions ---------- */
+        // What the person typed for a `login.step`, one answer for each prompt; none: they give up.
+        "login_answer" => {
+            let a = args!(method, p, { id: u64, answers: Option<Vec<String>> });
+            core.steps.answer(ctx.id, a.id, a.answers);
+            Ok(Value::Null)
+        }
         "session_open" => {
             let a = args!(method, p, { args: OpenArgs, stream: Option<u64>, close_with_client: Option<bool> });
             let o = a.args;

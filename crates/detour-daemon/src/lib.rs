@@ -11,6 +11,7 @@ mod clock;
 mod plain;
 mod rpc;
 pub mod sessions;
+mod steps;
 mod trust;
 
 use std::collections::HashMap;
@@ -67,6 +68,8 @@ struct Conn {
     trusted: bool,
     peer: trust::Peer,
     out: mpsc::UnboundedSender<Frame>,
+    /// Shows the person what a server asks during a login (see `steps`).
+    asks: bool,
 }
 
 /// Who the core trusts without asking.
@@ -89,6 +92,7 @@ pub struct Core {
     trust: Trust,
     pub(crate) grants: trust::Grants,
     pub(crate) agents: agents::Agents,
+    pub(crate) steps: steps::Steps,
     /// Terminals waiting for "Allow" in the window.
     pub(crate) asking: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<bool>>>,
     /// When terminals asked lately, to keep how often they may within bounds.
@@ -118,6 +122,7 @@ impl Core {
             trust,
             grants: trust::Grants::default(),
             agents: agents::Agents::default(),
+            steps: steps::Steps::default(),
             asking: Mutex::new(HashMap::new()),
             asked: Mutex::new(Vec::new()),
             conns: Mutex::new(HashMap::new()),
@@ -141,6 +146,10 @@ impl Core {
     pub(crate) fn emit(&self, name: &str, data: Value) {
         let frame = Frame::Msg(Message::Event { name: name.into(), data });
         self.conns.lock().unwrap().retain(|_, c| !c.trusted || c.out.send(frame.clone()).is_ok());
+    }
+
+    pub(crate) fn asks(&self, conn: u64) -> bool {
+        self.conns.lock().unwrap().get(&conn).is_some_and(|c| c.asks)
     }
 
     pub(crate) fn is_trusted(&self, conn: u64) -> bool {
@@ -337,7 +346,7 @@ impl Embedded {
         background::spawn(core.clone());
         let id = core.next_conn.fetch_add(1, Ordering::Relaxed);
         let (out, mut rx) = mpsc::unbounded_channel::<Frame>();
-        core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Desktop, trusted: true, peer: trust::Peer::default(), out: out.clone() });
+        core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Desktop, trusted: true, peer: trust::Peer::default(), out: out.clone(), asks: false });
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
                 deliver(frame);
@@ -380,7 +389,7 @@ fn logged(method: &str, err: &Value) {
 }
 
 fn worth_logging(method: &str, err: &Value) -> bool {
-    const NORMAL: &[&str] = &["needSecret", "hostKeyUnknown", "locked", "notTrusted", "denied", "tokenInvalid", "agentScope", "notYourFiles"];
+    const NORMAL: &[&str] = &["needSecret", "loginStep", "cancelled", "hostKeyUnknown", "locked", "notTrusted", "denied", "tokenInvalid", "agentScope", "notYourFiles"];
     let kind = err["kind"].as_str().unwrap_or("");
     let normal = NORMAL.contains(&kind)
         || method == "log_write"
@@ -396,7 +405,7 @@ async fn serve_conn(core: Arc<Core>, stream: detour_ipc::Stream) {
     let stream = Arc::new(stream);
     let id = core.next_conn.fetch_add(1, Ordering::Relaxed);
     let (out, mut out_rx) = mpsc::unbounded_channel::<Frame>();
-    core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Desktop, trusted: false, peer, out: out.clone() });
+    core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Desktop, trusted: false, peer, out: out.clone(), asks: false });
 
     let writer = stream.clone();
     let write_task = tokio::spawn(async move {
@@ -427,6 +436,7 @@ async fn serve_conn(core: Arc<Core>, stream: detour_ipc::Stream) {
             }
             if let Some(c) = core.conns.lock().unwrap().get_mut(&id) {
                 c.kind = kind;
+                c.asks = params["asks"] == true;
                 c.trusted = match kind {
                     ClientKind::Desktop => c.peer.exe.as_deref().is_some_and(|exe| trust::is_app(exe, app.as_deref())),
                     ClientKind::Cli => c.peer.terminal.as_ref().is_some_and(|t| core.grants.holds(t)),
@@ -450,6 +460,7 @@ async fn serve_conn(core: Arc<Core>, stream: detour_ipc::Stream) {
 
     core.conns.lock().unwrap().remove(&id);
     core.sessions.drop_conn(id);
+    core.steps.drop_conn(id);
     write_task.abort();
 }
 
@@ -465,7 +476,7 @@ mod tests {
         let core = Core::new(dir, Trust::App(None));
         let (out, _rx) = mpsc::unbounded_channel();
         let id = core.next_conn.fetch_add(1, Ordering::Relaxed);
-        core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Cli, trusted, peer: trust::Peer::default(), out: out.clone() });
+        core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Cli, trusted, peer: trust::Peer::default(), out: out.clone(), asks: false });
         (core, Ctx { id, out })
     }
 

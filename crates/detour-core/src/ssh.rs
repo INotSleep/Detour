@@ -14,10 +14,11 @@ use russh::client;
 use russh::keys::agent::AgentIdentity;
 use russh::keys::ssh_key::HashAlg;
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect};
+use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet};
 use tokio::sync::mpsc;
 
 use crate::model::{Auth, Host, KeyEntry, KnownHost, now_ms};
+use crate::login::{First, Rest};
 use crate::store::endpoint;
 use crate::{Error, Result, SecretKind, agent, keys};
 
@@ -150,6 +151,8 @@ pub(crate) struct Client {
     forwards: Forwards,
     /// Set when the host forwards ssh-agent; the login key is added once known.
     agent: Option<Arc<Mutex<agent::Forwarded>>>,
+    /// What the server says during the login.
+    banners: mpsc::UnboundedSender<String>,
 }
 
 /// Where connections to a port the server listens on for us (`ssh -R`) go.
@@ -181,6 +184,11 @@ impl client::Handler for Client {
             Some(pinned) => pinned.key_data() == key.key_data(),
             None => self.trust_fingerprint.as_deref().is_some_and(|t| t.split(',').any(|f| f == ACCEPT_NEW || f == fingerprint(&key))),
         })
+    }
+
+    async fn auth_banner(&mut self, banner: &str, _session: &mut client::Session) -> std::result::Result<(), Self::Error> {
+        let _ = self.banners.send(banner.to_string());
+        Ok(())
     }
 
     async fn kex_done(&mut self, _shared_secret: Option<&[u8]>, _names: &russh::Names, session: &mut client::Session) -> std::result::Result<(), Self::Error> {
@@ -251,7 +259,8 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
     let server = Arc::new(Mutex::new(String::new()));
     let forwards = Forwards::default();
     let forwarded = host.forward_agent.then(|| Arc::new(Mutex::new(agent::Forwarded::default())));
-    let mut handler = Client { pinned: pinned.clone(), server: server.clone(), trust_fingerprint: req.trust_fingerprint.clone(), seen: seen.clone(), forwards: forwards.clone(), agent: forwarded.clone() };
+    let (banners, mut said) = mpsc::unbounded_channel();
+    let mut handler = Client { pinned: pinned.clone(), server: server.clone(), trust_fingerprint: req.trust_fingerprint.clone(), seen: seen.clone(), forwards: forwards.clone(), agent: forwarded.clone(), banners };
     let config = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
@@ -317,7 +326,7 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
         new_keys.push(KnownHost { endpoint: endpoint(host), key: key.to_openssh().map_err(connect_error)?, fingerprint: fingerprint(&key), added_at: now_ms() });
     }
 
-    match authenticate(&mut session, req).await {
+    match authenticate(&mut session, req, &mut said).await {
         Ok(key) => {
             if let (Some(fwd), Some(key)) = (&forwarded, key) {
                 let name = req.key.as_ref().map(|k| k.name.clone()).unwrap_or_default();
@@ -553,16 +562,21 @@ pub async fn connect(req: ConnectRequest, cols: u32, rows: u32) -> Result<Connec
 }
 
 /// Logs in; returns the private key it used, if any (for a forwarded agent).
-async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest) -> Result<Option<Arc<PrivateKey>>> {
+async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest, banners: &mut mpsc::UnboundedReceiver<String>) -> Result<Option<Arc<PrivateKey>>> {
     let host = &req.host;
     match &host.auth {
         Auth::Password => {
             let Some(password) = req.secret.clone().or_else(|| host.password.clone()) else {
                 return Err(Error::NeedSecret { secret: SecretKind::Password, prompt: format!("{}@{}'s password: ", host.user, host.address) });
             };
-            let res = session.authenticate_password(&host.user, password).await.map_err(connect_error)?;
-            if !res.success() {
-                return Err(Error::AuthFailed { secret: Some(SecretKind::Password) });
+            let res = session.authenticate_password(&host.user, password.clone()).await.map_err(connect_error)?;
+            let mut rest = Rest { session, host, banners };
+            match First::from(res) {
+                First::In => {}
+                First::More(methods) => rest.finish(methods).await?,
+                // Through PAM (with a code after it, or not) the password is an answer to a question.
+                First::Refused(methods) if methods.contains(&MethodKind::KeyboardInteractive) => rest.with_password(&password).await?,
+                First::Refused(_) => return Err(Error::AuthFailed { secret: Some(SecretKind::Password) }),
             }
         }
         Auth::Key { .. } => {
@@ -581,27 +595,39 @@ async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest
             // take the key alone. Then the key, as without one.
             if let Some(cert) = keys::certificate(entry).filter(|c| keys::cert_usable(c, now_ms())) {
                 let res = session.authenticate_certificate_with(&host.user, cert, hash, &mut KeySigner(key.clone())).await.map_err(connect_error)?;
-                if res.success() {
-                    return Ok(Some(key));
+                match First::from(res) {
+                    First::In => return Ok(Some(key)),
+                    First::More(methods) => {
+                        Rest { session, host, banners }.finish(methods).await?;
+                        return Ok(Some(key));
+                    }
+                    First::Refused(_) => {}
                 }
             }
             let res = session.authenticate_publickey(&host.user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await.map_err(connect_error)?;
-            if !res.success() {
-                return Err(Error::AuthFailed { secret: None });
+            match First::from(res) {
+                First::In => {}
+                First::More(methods) => Rest { session, host, banners }.finish(methods).await?,
+                First::Refused(_) => return Err(Error::AuthFailed { secret: None }),
             }
             return Ok(Some(key));
         }
-        Auth::Agent => authenticate_with_agent(session, &host.user).await?,
+        Auth::Agent => {
+            if let Some(methods) = authenticate_with_agent(session, &host.user).await? {
+                Rest { session, host, banners }.finish(methods).await?;
+            }
+        }
     }
     Ok(None)
 }
 
-async fn authenticate_with_agent(session: &mut client::Handle<Client>, user: &str) -> Result<()> {
+/// Logs in with a key of the agent; what the server wants after it, if anything.
+async fn authenticate_with_agent(session: &mut client::Handle<Client>, user: &str) -> Result<Option<MethodSet>> {
     let mut agent = agent::system().await?;
     authenticate_with(session, user, &mut agent).await
 }
 
-async fn authenticate_with(session: &mut client::Handle<Client>, user: &str, agent: &mut agent::SystemAgent) -> Result<()> {
+async fn authenticate_with(session: &mut client::Handle<Client>, user: &str, agent: &mut agent::SystemAgent) -> Result<Option<MethodSet>> {
     // With no ssh-agent service on Windows, Pageant is asked; when it isn't running either,
     // the answer is an empty stream.
     let identities = agent.request_identities().await.map_err(|e| match e {
@@ -619,15 +645,19 @@ async fn authenticate_with(session: &mut client::Handle<Client>, user: &str, age
             continue;
         }
         let res = session.authenticate_certificate_with(user, certificate, hash, agent).await.map_err(connect_error)?;
-        if res.success() {
-            return Ok(());
+        match First::from(res) {
+            First::In => return Ok(None),
+            First::More(methods) => return Ok(Some(methods)),
+            First::Refused(_) => {}
         }
     }
     for id in plain {
         let AgentIdentity::PublicKey { key, .. } = id else { continue };
         let res = session.authenticate_publickey_with(user, key, hash, agent).await.map_err(connect_error)?;
-        if res.success() {
-            return Ok(());
+        match First::from(res) {
+            First::In => return Ok(None),
+            First::More(methods) => return Ok(Some(methods)),
+            First::Refused(_) => {}
         }
     }
     Err(Error::AuthFailed { secret: None })
@@ -701,7 +731,7 @@ mod tests {
                 let _ = running.await;
             }
         });
-        let handler = Client { pinned: None, server: Default::default(), trust_fingerprint: Some(ACCEPT_NEW.into()), seen: Default::default(), forwards: Default::default(), agent: None };
+        let handler = Client { pinned: None, server: Default::default(), trust_fingerprint: Some(ACCEPT_NEW.into()), seen: Default::default(), forwards: Default::default(), agent: None, banners: mpsc::unbounded_channel().0 };
         let session = client::connect_stream(Arc::new(client::Config::default()), ours, handler).await.unwrap();
         (session, tried)
     }
@@ -766,14 +796,14 @@ mod tests {
         };
         let req = ConnectRequest { host, key: Some(entry), secret: None, known: None, trust_fingerprint: None, route: Route::Direct };
         let (mut session, tried) = session_to(&ca).await;
-        assert!(authenticate(&mut session, &req).await.unwrap().is_some());
+        assert!(authenticate(&mut session, &req, &mut mpsc::unbounded_channel().1).await.unwrap().is_some());
         assert_eq!(*tried.lock().unwrap(), ["cert alice@ci"]);
 
         // For a user it doesn't name the server refuses it, and the key alone is tried next.
         let mut other = req.clone();
         other.host.user = "root".into();
         let (mut session, tried) = session_to(&ca).await;
-        assert!(matches!(authenticate(&mut session, &other).await, Err(Error::AuthFailed { secret: None })));
+        assert!(matches!(authenticate(&mut session, &other, &mut mpsc::unbounded_channel().1).await, Err(Error::AuthFailed { secret: None })));
         assert_eq!(*tried.lock().unwrap(), ["cert alice@ci", "key"]);
     }
 }

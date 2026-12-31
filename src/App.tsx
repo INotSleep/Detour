@@ -26,6 +26,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ConflictDialog } from "./components/ConflictDialog";
 import { Button, ConfirmDialog, ContextMenu, IconButton, Modal, TipLayer, modalOpen, useSettled, useToaster, type MenuItem } from "./components/ui";
 import { LockScreen } from "./components/LockScreen";
+import { LoginStepDialog, type LoginStep } from "./components/LoginStep";
 import { AgentRequestDialog } from "./components/Agents";
 
 interface Session {
@@ -147,6 +148,8 @@ export default function App() {
   // Terminals asking to use Detour, answered one at a time.
   const [trustAsks, setTrustAsks] = useState<TrustAsk[]>([]);
   const trustAsk = trustAsks[0] ?? null;
+  /** What servers ask during logins that go on, oldest first. */
+  const [loginSteps, setLoginSteps] = useState<LoginStep[]>([]);
   /** What AI agents wait on, oldest first. */
   const [agentAsks, setAgentAsks] = useState<AgentRequest[]>([]);
   const [settings, setSettingsState] = useState<Settings>(loadSettings);
@@ -481,6 +484,14 @@ export default function App() {
             setTrustAsks((list) => (list.some((a) => a.id === ask.id) ? list : [...list, ask]));
             break;
           }
+          case "login.step": {
+            const step = e.data as LoginStep;
+            setLoginSteps((list) => (list.some((s) => s.id === step.id) ? list.map((s) => (s.id === step.id ? step : s)) : [...list, step]));
+            break;
+          }
+          case "login.over":
+            setLoginSteps((list) => list.filter((s) => s.id !== (e.data as { id: number }).id));
+            break;
           case "agents.requested": {
             const req = e.data as AgentRequest;
             // The answer is given in the window: out of the tray with it.
@@ -495,6 +506,7 @@ export default function App() {
             setTrustAsks((list) => list.filter((a) => a.id !== (e.data as { id: number }).id));
             break;
           case "disconnected":
+            setLoginSteps([]);
             // The core went away; the next call starts a new one, locked.
             void api
               .vaultStatus()
@@ -1008,6 +1020,7 @@ export default function App() {
             }}
           />
         )}
+        {phase === "ready" && loginSteps[0] && <LoginStepDialog key={loginSteps[0].id} step={loginSteps[0]} />}
         {!trustAsk && phase === "ready" && agentAsks[0] && (
           <AgentRequestDialog key={agentAsks[0].id} request={agentAsks[0]} onDone={() => setAgentAsks((list) => list.slice(1))} />
         )}

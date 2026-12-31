@@ -149,6 +149,8 @@ export function TunnelsView() {
         const keyHost = e.via ? latest.current.hosts.find((h) => h.id === e.via) : via;
         return setAsk({ kind: "changed", tunnel: t, expected: e.expected, actual: e.actual, host: keyHost ? `${keyHost.address}:${keyHost.port}` : "", keyHostId: e.via ?? t.viaHostId, trusted: answer.trust });
       }
+      // The person gave up on a code the server asked for.
+      if (isCoreError(e) && e.kind === "cancelled") return patch(t.id, { state: "off" });
       patch(t.id, { state: "error", error: errorText(e) });
     }
   };
