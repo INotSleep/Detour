@@ -45,7 +45,10 @@ enum MainTab: String, CaseIterable, Identifiable {
 final class AppModel: ObservableObject {
     enum Phase { case loading, setup, locked, ready }
 
-    @Published var phase: Phase = .loading
+    @Published var phase: Phase = .loading {
+        // What a server asks shows only while unlocked, and comes back after.
+        didSet { LoginSteps.shared.show() }
+    }
     @Published var sections: [HostSection] = []
     @Published var sync: SyncStatus?
     /// Drives to sign in to again: the vault's sync or a team is kept there.
@@ -157,7 +160,6 @@ final class AppModel: ObservableObject {
 
     private func ready() async {
         phase = .ready
-        LoginSteps.shared.show()
         await reload()
     }
 
@@ -383,7 +385,6 @@ final class AppModel: ObservableObject {
         // the app was away (the person off finding a password), so it listens again.
         Task { _ = try? await Core.shared.call("drive_sign_in_resume") }
         guard phase == .ready else { return }
-        LoginSteps.shared.show()
         for t in terminals { t.checkConnection() }
     }
 

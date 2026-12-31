@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// What a server asks while a login to it goes on (a code), or that it waits (an approval in
@@ -34,18 +35,27 @@ struct LoginStep {
 }
 
 /// Shows the steps of logins that go on (`login.step` and `login.over` of the core), one at a
-/// time. An alert of the system's: it comes over whatever the app shows, sheets and the
-/// terminals included.
+/// time: an alert of the system's in a window of its own, over whatever the app shows. In the
+/// app's window it would get in the way of what comes up there at the same moment: the terminals
+/// open as the login starts, and SwiftUI drops a screen it can't present.
 @MainActor
 final class LoginSteps {
     static let shared = LoginSteps()
 
     private var steps: [LoginStep] = []
     private var alert: UIAlertController?
+    private var window: UIWindow?
     /// The login the alert is for, and whether it only waits.
     private var shown: (id: Int, waits: Bool)?
     /// Logins something was typed in: what they wait for is the answer's check.
     private var typed: Set<Int> = []
+    /// Between two alerts (the answer is on its way) the app under it can be used.
+    private final class Window: UIWindow {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            rootViewController?.presentedViewController == nil ? nil : super.hitTest(point, with: event)
+        }
+    }
+
     /// Set by the app: nothing shows over the lock screen.
     var unlocked: () -> Bool = { true }
 
@@ -54,7 +64,7 @@ final class LoginSteps {
             guard let id = (data["id"] as? NSNumber)?.intValue else { return }
             steps.removeAll { $0.id == id }
             typed.remove(id)
-            if shown?.id == id { close { self.show() } }
+            if shown?.id == id || steps.isEmpty { close { self.show() } }
             return
         }
         guard let step = LoginStep(data) else { return }
@@ -68,19 +78,49 @@ final class LoginSteps {
         close { self.show() }
     }
 
-    /// Shows the first step, unless it shows already (the app came back, or was unlocked).
+    /// Shows the first step, unless it shows already; with none, or locked, nothing.
     func show() {
-        guard let step = steps.first, unlocked() else { return }
+        guard let step = steps.first, unlocked() else { return hide() }
         if let alert, alert.presentingViewController != nil, !alert.isBeingDismissed { return }
-        // Something is coming up or going away (the terminals, a sheet): over it once it is there.
-        guard let top = top(), top.view.window != nil, !top.isBeingPresented, !top.isBeingDismissed, top.transitionCoordinator == nil else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.show() }
+        guard let root = host() else { return }
+        // The last alert is still going away.
+        guard root.presentedViewController == nil else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.show() }
             return
         }
         let a = make(step)
         alert = a
         shown = (step.id, step.prompts.isEmpty)
-        top.present(a, animated: true)
+        root.present(a, animated: true)
+    }
+
+    /// The window's controller, with the app's look; nil while the app has no scene.
+    private func host() -> UIViewController? {
+        if let root = window?.rootViewController { return root }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return nil }
+        let w = Window(windowScene: scene)
+        // Over the app, under the cover for the app switcher.
+        w.windowLevel = .alert - 1
+        let look = AppAppearance.shared
+        w.overrideUserInterfaceStyle = look.scheme.map { $0 == .light ? UIUserInterfaceStyle.light : UIUserInterfaceStyle.dark } ?? .unspecified
+        if let accent = look.accent { w.tintColor = UIColor(accent) }
+        let root = UIViewController()
+        root.view.backgroundColor = .clear
+        w.rootViewController = root
+        // The key window: the keyboard is for its field.
+        w.makeKeyAndVisible()
+        window = w
+        return root
+    }
+
+    /// Takes the window away, and gives the keyboard back to the app.
+    private func hide() {
+        guard let w = window else { return }
+        alert = nil
+        shown = nil
+        window = nil
+        w.isHidden = true
+        w.windowScene?.windows.first { $0.windowLevel == .normal }?.makeKey()
     }
 
     private func close(_ then: @escaping () -> Void) {
@@ -133,13 +173,5 @@ final class LoginSteps {
     private func answer(_ step: LoginStep, _ answers: [String]?) {
         if answers != nil { typed.insert(step.id) }
         Task { _ = try? await Core.shared.call("login_answer", ["id": step.id, "answers": answers]) }
-    }
-
-    /// The controller on top of the app's own window (not of the cover for the app switcher).
-    private func top() -> UIViewController? {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        var c = windows.first { $0.windowLevel == .normal && $0.isKeyWindow }?.rootViewController ?? windows.first { $0.windowLevel == .normal }?.rootViewController
-        while let next = c?.presentedViewController { c = next }
-        return c
     }
 }
