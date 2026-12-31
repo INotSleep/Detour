@@ -50,6 +50,7 @@ const en = {
     again: "Not accepted, try again",
     waiting: "Approve the login on your other device",
     checking: "Checking…",
+    agent: (name: string) => `An AI agent is connecting: ${name}`,
   },
   /** A link the server wrote, clicked in the terminal. */
   link: {

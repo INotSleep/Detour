@@ -144,6 +144,7 @@ private fun Root() {
                 TerminalsScreen()
             }
             BiometryOffer()
+            dev.detour.android.ui.LoginSteps.list.firstOrNull()?.let { dev.detour.android.ui.LoginStepDialog(it) }
         }
     }
 }

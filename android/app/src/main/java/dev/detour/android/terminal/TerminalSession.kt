@@ -286,7 +286,9 @@ class TerminalSession(val host: Host) {
 
         fun describe(f: CoreFailure): String = when (f.kind) {
             "unreachable" -> t("Can't reach %@", f["endpoint"] ?: t("the host"))
-            "authFailed" -> t("The server didn't accept the login")
+            "authFailed", "loginRefused" -> t("The server didn't accept the login")
+            "loginClosed" -> t("The server closed the connection before the login was finished")
+            "cancelled" -> t("Login cancelled")
             "hostKeyChanged" -> t("The server's key changed. Check it on a computer before connecting.")
             "proxy" -> t("The proxy failed: %@", f["reason"] ?: "")
             "locked" -> t("Detour is locked")

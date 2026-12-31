@@ -7,7 +7,7 @@
 //! UI calls `connect` again with the answer.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use russh::client;
@@ -18,7 +18,7 @@ use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet};
 use tokio::sync::mpsc;
 
 use crate::model::{Auth, Host, KeyEntry, KnownHost, now_ms};
-use crate::login::{First, Rest};
+use crate::login::{self, First, Rest};
 use crate::store::endpoint;
 use crate::{Error, Result, SecretKind, agent, keys};
 
@@ -247,9 +247,8 @@ fn via(e: Error, id: &str) -> Error {
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Connects (through a jump host or proxy if the route says so), checks the host key and authenticates.
-/// Returns the connection, keys to pin, remote forwards, a jump host's connection to keep open,
-/// and the version the server gave.
-async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, Forwards, Option<Session>, String)> {
+/// Returns the connection and the keys to pin.
+async fn open(req: &ConnectRequest) -> Result<(Session, NewKeys)> {
     let host = &req.host;
     let pinned = match &req.known {
         Some(k) => Some(PublicKey::from_openssh(&k.key).map_err(|e| Error::Internal { message: format!("pinned key: {e}") })?),
@@ -292,7 +291,9 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
             handler.trust_fingerprint = without_used(handler.trust_fingerprint.take(), &keys);
             // Its new key is pinned only if this login succeeds: until then, don't keep the
             // connection for others, or the next attempt would reuse it and never report the key.
-            if !keys.is_empty() {
+            // One the person confirmed stays, and reports it (see `keep`): the next attempt, with
+            // the key of the server behind it trusted, would ask for a code again.
+            if !keys.is_empty() && !via_session.0.confirmed {
                 forget_pooled(&jump);
             }
             new_keys.extend(keys);
@@ -326,22 +327,26 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
         new_keys.push(KnownHost { endpoint: endpoint(host), key: key.to_openssh().map_err(connect_error)?, fingerprint: fingerprint(&key), added_at: now_ms() });
     }
 
-    match authenticate(&mut session, req, &mut said).await {
-        Ok(key) => {
+    let logged_in = authenticate(&mut session, req, &mut said).await;
+    login::over();
+    let confirmed = match logged_in {
+        Ok((key, confirmed)) => {
             if let (Some(fwd), Some(key)) = (&forwarded, key) {
                 let name = req.key.as_ref().map(|k| k.name.clone()).unwrap_or_default();
                 let mut fwd = fwd.lock().unwrap();
                 fwd.own = Some((key, name));
                 fwd.own_cert = req.key.as_ref().and_then(keys::certificate);
             }
+            confirmed
         }
         Err(e) => {
             let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
             return Err(e);
         }
-    }
+    };
     let server = server.lock().unwrap().clone();
-    Ok((session, new_keys, forwards, keep, server))
+    let session = Session(Arc::new(SessionInner { handle: Arc::new(session), forwards, server, confirmed, _via: keep }));
+    Ok((session, new_keys))
 }
 
 /// A connection kept open for more commands (Git sync runs every few seconds, tunnels share it).
@@ -349,8 +354,12 @@ async fn open(req: &ConnectRequest) -> Result<(client::Handle<Client>, NewKeys, 
 pub struct Session(Arc<SessionInner>);
 
 struct SessionInner {
-    handle: client::Handle<Client>,
+    handle: Arc<client::Handle<Client>>,
     forwards: Forwards,
+    /// The version the server gave.
+    server: String,
+    /// The person took part in the login (a code, an approval): see `login`.
+    confirmed: bool,
     /// The connection to a jump host this one goes through.
     _via: Option<Session>,
 }
@@ -393,8 +402,29 @@ impl Session {
 }
 
 struct Pooled {
-    session: Session,
+    session: Kept,
     used: Instant,
+    /// Server keys its login trusted for the first time: a login that finds them not pinned yet
+    /// reports them as its own.
+    new_keys: NewKeys,
+}
+
+enum Kept {
+    /// Open a while longer, for more commands.
+    Open(Session),
+    /// A terminal's: there for others while it, or one of them, uses it.
+    InUse(Weak<SessionInner>),
+}
+
+impl Pooled {
+    fn session(&self) -> Option<Session> {
+        match &self.session {
+            Kept::Open(s) if self.used.elapsed() < IDLE => Some(s.clone()),
+            Kept::Open(_) => None,
+            Kept::InUse(s) => s.upgrade().map(Session),
+        }
+        .filter(|s| !s.is_closed())
+    }
 }
 
 /// Open connections by target and login; dropped after a while unused, and on lock.
@@ -415,17 +445,58 @@ fn pool_key(req: &ConnectRequest) -> String {
     format!("{}@{}|{login}|{pinned}{forward}{}", h.user, endpoint(h), req.route.key())
 }
 
-fn pooled(key: &str) -> Option<Session> {
+/// The key of a connection the person confirmed: only for whom they confirmed it.
+fn confirmed_key(req: &ConnectRequest) -> String {
+    format!("{}|{}", login::owner(), pool_key(req))
+}
+
+/// The request as it is once the keys its login found new are pinned.
+fn pinned(req: &ConnectRequest, new_keys: &NewKeys) -> ConnectRequest {
+    let mut req = req.clone();
+    if req.known.is_none() {
+        req.known = new_keys.iter().find(|k| k.endpoint == endpoint(&req.host)).cloned();
+    }
+    if let Route::Jump(j) = &mut req.route {
+        **j = pinned(j, new_keys);
+    }
+    req
+}
+
+/// Whether the person trusted this new key in this login, or any new key is accepted.
+fn trusts(req: &ConnectRequest, key: &KnownHost) -> bool {
+    req.trust_fingerprint.as_deref().is_some_and(|t| t.split(',').any(|f| f == ACCEPT_NEW || f == key.fingerprint))
+}
+
+/// An open connection for this target and login, and the keys of it not pinned yet.
+fn pooled(req: &ConnectRequest) -> Option<(Session, NewKeys)> {
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    pool.retain(|_, p| p.used.elapsed() < IDLE && !p.session.is_closed());
-    let p = pool.get_mut(key)?;
-    p.used = Instant::now();
-    Some(p.session.clone())
+    pool.retain(|_, p| p.session().is_some());
+    [pool_key(req), confirmed_key(req)].iter().find_map(|key| {
+        let p = pool.get_mut(key).filter(|p| p.new_keys.iter().all(|k| trusts(req, k)))?;
+        p.used = Instant::now();
+        Some((p.session()?, p.new_keys.clone()))
+    })
+}
+
+/// Keeps a connection for others to the same target and login.
+fn keep(req: &ConnectRequest, session: &Session, new_keys: &NewKeys, kept: impl Fn() -> Kept) {
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut add = |key: String, new_keys: NewKeys| pool.insert(key, Pooled { session: kept(), used: Instant::now(), new_keys });
+    if !session.0.confirmed {
+        add(pool_key(req), NewKeys::new());
+        return;
+    }
+    add(confirmed_key(req), new_keys.clone());
+    if !new_keys.is_empty() {
+        add(confirmed_key(&pinned(req, new_keys)), NewKeys::new());
+    }
 }
 
 /// Drops the kept connection for this target, e.g. after the server closed it.
 pub fn forget_pooled(req: &ConnectRequest) {
-    POOL.lock().unwrap_or_else(|e| e.into_inner()).remove(&pool_key(req));
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.remove(&pool_key(req));
+    pool.remove(&confirmed_key(req));
 }
 
 /// Closes every kept connection (when the vault locks).
@@ -449,13 +520,11 @@ async fn run(session: &Session, command: &str) -> Result<russh::ChannelStream<cl
 
 /// A kept connection for this target and login, or a new one (then also kept).
 pub async fn session(req: &ConnectRequest) -> Result<(Session, NewKeys)> {
-    let key = pool_key(req);
-    if let Some(session) = pooled(&key) {
-        return Ok((session, NewKeys::new()));
+    if let Some(found) = pooled(req) {
+        return Ok(found);
     }
-    let (handle, new_keys, forwards, via, _) = open(req).await?;
-    let session = Session(Arc::new(SessionInner { handle, forwards, _via: via }));
-    POOL.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Pooled { session: session.clone(), used: Instant::now() });
+    let (session, new_keys) = open(req).await?;
+    keep(req, &session, &new_keys, || Kept::Open(session.clone()));
     Ok((session, new_keys))
 }
 
@@ -466,7 +535,7 @@ pub async fn exec(req: &ConnectRequest, command: &str) -> Result<Exec> {
         Ok(stream) => Ok(Exec { stream, new_known_host: new_keys.into_iter().last(), session }),
         // A kept connection the server dropped in the meantime: connect again.
         Err(_) if new_keys.is_empty() => {
-            POOL.lock().unwrap_or_else(|e| e.into_inner()).remove(&pool_key(req));
+            forget_pooled(req);
             let (session, new_keys) = self::session(req).await?;
             let stream = run(&session, command).await?;
             Ok(Exec { stream, new_known_host: new_keys.into_iter().last(), session })
@@ -515,11 +584,26 @@ pub fn pooled_count_for(req: &ConnectRequest) -> usize {
     POOL.lock().unwrap_or_else(|e| e.into_inner()).keys().filter(|k| **k == pool_key(req)).count()
 }
 
+/// Opens a terminal: over a connection of its own, unless the person confirmed one that is open.
 pub async fn connect(req: ConnectRequest, cols: u32, rows: u32) -> Result<Connected> {
-    let (session, new_keys, _, via, server) = open(&req).await?;
-    let session = Arc::new(session);
-    let os = crate::os::Probe { handle: Arc::downgrade(&session), server, endpoint: endpoint(&req.host) };
-    let channel = session.channel_open_session().await.map_err(connect_error)?;
+    if let Some((session, new_keys)) = pooled(&req).filter(|(s, _)| s.0.confirmed) {
+        // The server may allow no more terminals on it, or have dropped it: then a login again.
+        if let Ok(c) = shell(&req, session, new_keys, cols, rows).await {
+            return Ok(c);
+        }
+        forget_pooled(&req);
+    }
+    let (session, new_keys) = open(&req).await?;
+    if session.0.confirmed {
+        keep(&req, &session, &new_keys, || Kept::InUse(Arc::downgrade(&session.0)));
+    }
+    shell(&req, session, new_keys, cols, rows).await
+}
+
+async fn shell(req: &ConnectRequest, session: Session, new_keys: NewKeys, cols: u32, rows: u32) -> Result<Connected> {
+    let handle = &session.0.handle;
+    let os = crate::os::Probe { handle: Arc::downgrade(handle), server: session.0.server.clone(), endpoint: endpoint(&req.host) };
+    let channel = handle.channel_open_session().await.map_err(connect_error)?;
     channel.request_pty(false, "xterm-256color", cols, rows, 0, 0, &[]).await.map_err(connect_error)?;
     if req.host.forward_agent {
         channel.agent_forward(false).await.map_err(connect_error)?;
@@ -537,7 +621,7 @@ pub async fn connect(req: ConnectRequest, cols: u32, rows: u32) -> Result<Connec
                     Some(Command::Input(bytes)) => { if channel.data(&bytes[..]).await.is_err() { break; } }
                     Some(Command::Resize(c, r)) => { let _ = channel.window_change(c, r, 0, 0).await; }
                     Some(Command::Check(wait, reply)) => {
-                        let alive = matches!(tokio::time::timeout(wait, session.send_ping()).await, Ok(Ok(())));
+                        let alive = matches!(tokio::time::timeout(wait, session.0.handle.send_ping()).await, Ok(Ok(())));
                         let _ = reply.send(alive);
                         if !alive { break; }
                     }
@@ -553,24 +637,27 @@ pub async fn connect(req: ConnectRequest, cols: u32, rows: u32) -> Result<Connec
             }
         }
         let _ = ev_tx.send(SessionEvent::Closed { exit_status });
-        let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
-        drop(via);
+        // The last on its connection says goodbye; others on it go on.
+        if Arc::strong_count(&session.0) == 1 {
+            let _ = session.0.handle.disconnect(Disconnect::ByApplication, "", "en").await;
+        }
     });
 
     let pinned_fingerprint = new_keys.iter().find(|k| k.endpoint == endpoint(&req.host)).map(|k| k.fingerprint.clone());
     Ok(Connected { handle: SessionHandle { tx: cmd_tx }, events: ev_rx, new_keys, pinned_fingerprint, os })
 }
 
-/// Logs in; returns the private key it used, if any (for a forwarded agent).
-async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest, banners: &mut mpsc::UnboundedReceiver<String>) -> Result<Option<Arc<PrivateKey>>> {
+/// Logs in; returns the private key it used, if any (for a forwarded agent), and whether the
+/// person took part.
+async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest, banners: &mut mpsc::UnboundedReceiver<String>) -> Result<(Option<Arc<PrivateKey>>, bool)> {
     let host = &req.host;
+    let mut rest = Rest { session, host, banners, person: false };
     match &host.auth {
         Auth::Password => {
             let Some(password) = req.secret.clone().or_else(|| host.password.clone()) else {
                 return Err(Error::NeedSecret { secret: SecretKind::Password, prompt: format!("{}@{}'s password: ", host.user, host.address) });
             };
-            let res = session.authenticate_password(&host.user, password.clone()).await.map_err(connect_error)?;
-            let mut rest = Rest { session, host, banners };
+            let res = rest.session.authenticate_password(&host.user, password.clone()).await.map_err(connect_error)?;
             match First::from(res) {
                 First::In => {}
                 First::More(methods) => rest.finish(methods).await?,
@@ -590,35 +677,35 @@ async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest
                 Err(e) => return Err(e),
             };
             let key = Arc::new(key);
-            let hash = session.best_supported_rsa_hash().await.map_err(connect_error)?.flatten();
+            let hash = rest.session.best_supported_rsa_hash().await.map_err(connect_error)?.flatten();
             // A key's certificate first, while it is valid: a server that trusts its CA may not
             // take the key alone. Then the key, as without one.
             if let Some(cert) = keys::certificate(entry).filter(|c| keys::cert_usable(c, now_ms())) {
-                let res = session.authenticate_certificate_with(&host.user, cert, hash, &mut KeySigner(key.clone())).await.map_err(connect_error)?;
+                let res = rest.session.authenticate_certificate_with(&host.user, cert, hash, &mut KeySigner(key.clone())).await.map_err(connect_error)?;
                 match First::from(res) {
-                    First::In => return Ok(Some(key)),
+                    First::In => return Ok((Some(key), false)),
                     First::More(methods) => {
-                        Rest { session, host, banners }.finish(methods).await?;
-                        return Ok(Some(key));
+                        rest.finish(methods).await?;
+                        return Ok((Some(key), rest.person));
                     }
                     First::Refused(_) => {}
                 }
             }
-            let res = session.authenticate_publickey(&host.user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await.map_err(connect_error)?;
+            let res = rest.session.authenticate_publickey(&host.user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await.map_err(connect_error)?;
             match First::from(res) {
                 First::In => {}
-                First::More(methods) => Rest { session, host, banners }.finish(methods).await?,
+                First::More(methods) => rest.finish(methods).await?,
                 First::Refused(_) => return Err(Error::AuthFailed { secret: None }),
             }
-            return Ok(Some(key));
+            return Ok((Some(key), rest.person));
         }
         Auth::Agent => {
-            if let Some(methods) = authenticate_with_agent(session, &host.user).await? {
-                Rest { session, host, banners }.finish(methods).await?;
+            if let Some(methods) = authenticate_with_agent(rest.session, &host.user).await? {
+                rest.finish(methods).await?;
             }
         }
     }
-    Ok(None)
+    Ok((None, rest.person))
 }
 
 /// Logs in with a key of the agent; what the server wants after it, if anything.
@@ -796,7 +883,7 @@ mod tests {
         };
         let req = ConnectRequest { host, key: Some(entry), secret: None, known: None, trust_fingerprint: None, route: Route::Direct };
         let (mut session, tried) = session_to(&ca).await;
-        assert!(authenticate(&mut session, &req, &mut mpsc::unbounded_channel().1).await.unwrap().is_some());
+        assert!(authenticate(&mut session, &req, &mut mpsc::unbounded_channel().1).await.unwrap().0.is_some());
         assert_eq!(*tried.lock().unwrap(), ["cert alice@ci"]);
 
         // For a user it doesn't name the server refuses it, and the key alone is tried next.

@@ -65,6 +65,11 @@
 "Show keyboard" = "Показать клавиатуру";
 "Can't reach %@" = "Не удаётся подключиться к %@";
 "The server didn't accept the login" = "Сервер не принял вход";
+"Not accepted, try again" = "Не принято, попробуйте ещё раз";
+"Approve the login in your authenticator app" = "Подтвердите вход в приложении-аутентификаторе";
+"Checking…" = "Проверка…";
+"The server closed the connection before the login was finished" = "Сервер закрыл соединение, не дождавшись входа";
+"Login cancelled" = "Вход отменён";
 "The server's key changed. Check it on a computer before connecting." = "Ключ сервера изменился. Проверьте его на компьютере, прежде чем подключаться.";
 "This host logs in with ssh-agent, which the phone doesn't have" = "Этот хост входит через ssh-agent, а на телефоне его нет";
 "The proxy failed: %@" = "Прокси не сработал: %@";

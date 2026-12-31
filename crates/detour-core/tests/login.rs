@@ -20,6 +20,8 @@ use tokio::net::TcpListener;
 enum Wants {
     /// The key, then an approval elsewhere: a question with no prompts, answered after a while.
     KeyAndPush,
+    /// The key, then an approval elsewhere the server waits for before it asks anything.
+    KeyAndSilence,
     /// The key, then a code.
     KeyAndCode,
     /// The key, then the account's password.
@@ -60,7 +62,7 @@ impl server::Handler for TestServer {
 
     async fn auth_publickey(&mut self, _: &str, _: server::VerifiedPublicKey<'_>) -> Result<server::Auth, Self::Error> {
         Ok(match self.wants {
-            Wants::KeyAndPush | Wants::KeyAndCode => only(MethodKind::KeyboardInteractive, true),
+            Wants::KeyAndPush | Wants::KeyAndSilence | Wants::KeyAndCode => only(MethodKind::KeyboardInteractive, true),
             Wants::KeyAndPassword => only(MethodKind::Password, true),
             Wants::PamAndCode => only(MethodKind::KeyboardInteractive, false),
         })
@@ -80,6 +82,10 @@ impl server::Handler for TestServer {
         let answer = answers.as_ref().and_then(|a| a.first().cloned()).unwrap_or_default();
         Ok(match (self.wants, answers) {
             (Wants::KeyAndPush, None) => question(&[]),
+            (Wants::KeyAndSilence, _) => {
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+                server::Auth::Accept
+            }
             (Wants::KeyAndPush, Some(_)) => {
                 tokio::time::sleep(Duration::from_millis(1200)).await;
                 server::Auth::Accept
@@ -102,11 +108,27 @@ impl server::Handler for TestServer {
         reply.accept().await;
         Ok(())
     }
+
+    async fn channel_open_direct_tcpip(&mut self, channel: russh::Channel<server::Msg>, host: &str, port: u32, _: &str, _: u32, reply: server::ChannelOpenHandle, _: &mut server::Session) -> Result<(), Self::Error> {
+        let mut tcp = tokio::net::TcpStream::connect((host, port as u16)).await?;
+        reply.accept().await;
+        tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut tcp).await;
+        });
+        Ok(())
+    }
+
+    async fn exec_request(&mut self, channel: russh::ChannelId, command: &[u8], session: &mut server::Session) -> Result<(), Self::Error> {
+        session.data(channel, command.to_vec())?;
+        session.exit_status_request(channel, 0)?;
+        session.close(channel)
+    }
 }
 
 /// The person: answers with what the test says, in order, and remembers what was asked.
 #[derive(Default)]
 struct Person {
+    name: &'static str,
     answers: Mutex<Vec<&'static str>>,
     /// How long it takes to answer.
     slow: Duration,
@@ -115,19 +137,25 @@ struct Person {
 }
 
 impl Asker for Person {
-    fn ask(&self, step: Step) -> BoxFuture<'static, Vec<String>> {
+    fn ask(&self, step: Step) -> Option<BoxFuture<'static, Vec<String>>> {
         let mut answers = self.answers.lock().unwrap();
         self.asked.lock().unwrap().push(step.clone());
         let given: Vec<String> = answers.drain(..step.prompts.len()).map(String::from).collect();
         let slow = self.slow;
-        async move {
-            tokio::time::sleep(slow).await;
-            given
-        }
-        .boxed()
+        Some(
+            async move {
+                tokio::time::sleep(slow).await;
+                given
+            }
+            .boxed(),
+        )
     }
     fn waiting(&self, step: Step) {
         self.waited.lock().unwrap().push(step);
+    }
+    fn over(&self) {}
+    fn owner(&self) -> String {
+        self.name.into()
     }
 }
 
@@ -189,6 +217,14 @@ async fn an_approval_elsewhere_is_waited_for() {
 }
 
 #[tokio::test]
+async fn an_approval_waited_for_in_silence_is_said_too() {
+    let f = start(Wants::KeyAndSilence).await;
+    let who = person(&[]);
+    log_in(request(&f, Some(key()), None), &who).await.unwrap();
+    assert_eq!(who.waited.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn a_code_after_the_key_is_asked_for_until_it_is_right() {
     let f = start(Wants::KeyAndCode).await;
     let who = person(&["000000", "123456"]);
@@ -219,7 +255,7 @@ async fn a_saved_password_goes_through_pam_and_the_code_is_asked_for() {
     assert_eq!(who.asked.lock().unwrap().len(), 1, "the saved password isn't asked for");
 
     // Whether the password or the code was wrong isn't said: then both are asked for.
-    let who = person(&["123456", "pw", "123456"]);
+    let who = Arc::new(Person { name: "another", answers: Mutex::new(vec!["123456", "pw", "123456"]), ..Default::default() });
     log_in(request(&f, None, Some("old")), &who).await.unwrap();
     assert_eq!(who.asked.lock().unwrap().iter().map(|s| (s.prompts[0].text.clone(), s.prompts[0].echo, s.again)).collect::<Vec<_>>(), [
         ("Verification code:".to_string(), true, false),
@@ -258,4 +294,79 @@ async fn a_server_that_hung_up_meanwhile_is_said_so() {
 async fn a_wrong_password_is_still_a_wrong_password() {
     let f = start(Wants::KeyAndPassword).await;
     assert!(matches!(log_in(request(&f, None, Some("no")), &person(&[])).await, Err(Error::AuthFailed { secret: Some(SecretKind::Password) })));
+}
+
+#[tokio::test]
+async fn what_a_code_let_in_serves_the_rest_of_the_same_person() {
+    let f = start(Wants::KeyAndCode).await;
+    let key = key();
+    let r = || request(&f, Some(key.clone()), None);
+    let run = async |who: &Arc<Person>| asking(who.clone(), ssh::run_command(&r(), "ls", &[], |_| {}, |_| {})).await;
+
+    let who = person(&["123456"]);
+    let mut terminal = asking(who.clone(), ssh::connect(r(), 80, 24)).await.unwrap();
+    assert_eq!(terminal.new_keys.len(), 1);
+    // A command and another terminal: no second code. The key isn't pinned here yet, so they report it too.
+    let (status, keys) = run(&who).await.unwrap();
+    assert_eq!((status, keys.len()), (Some(0), 1));
+    let second = asking(who.clone(), ssh::connect(r(), 80, 24)).await.unwrap();
+    assert_eq!(who.asked.lock().unwrap().len(), 1);
+    // Once it is pinned, there is nothing to report.
+    let known = ConnectRequest { known: terminal.new_keys.pop(), trust_fingerprint: None, ..r() };
+    let (_, keys) = asking(who.clone(), ssh::run_command(&known, "ls", &[], |_| {}, |_| {})).await.unwrap();
+    assert!(keys.is_empty());
+
+    // Someone else has to confirm their own login, and so does the core on its own.
+    let agent = Arc::new(Person { name: "agent", answers: Mutex::new(vec!["123456"]), ..Default::default() });
+    run(&agent).await.unwrap();
+    assert_eq!(agent.asked.lock().unwrap().len(), 1);
+    assert!(matches!(ssh::run_command(&r(), "ls", &[], |_| {}, |_| {}).await, Err(Error::LoginStep { .. })));
+
+    // One terminal closes, the other goes on; with both gone the login is over.
+    drop(terminal);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    run(&who).await.unwrap();
+    drop(second);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    who.answers.lock().unwrap().push("123456");
+    run(&who).await.unwrap();
+    assert_eq!(who.asked.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_terminal_without_a_second_step_has_a_connection_of_its_own() {
+    let f = start(Wants::KeyAndPassword).await;
+    let r = request(&f, None, Some("pw"));
+    let who = person(&[]);
+    log_in(r.clone(), &who).await.unwrap();
+    log_in(r, &who).await.unwrap();
+    assert_eq!(f.got.lock().unwrap().len(), 2, "two logins");
+}
+
+#[tokio::test]
+async fn a_new_jump_host_asks_for_its_code_once() {
+    let (bastion, target) = (start(Wants::KeyAndCode).await, start(Wants::KeyAndPassword).await);
+    let who = person(&["123456"]);
+    let mut on_the_way = request(&bastion, Some(key()), None);
+    on_the_way.host.id = "bastion".into();
+    let r = |trust: Option<String>| {
+        let mut jump = on_the_way.clone();
+        jump.trust_fingerprint = trust.clone();
+        ConnectRequest { route: ssh::Route::Jump(Box::new(jump)), trust_fingerprint: trust, ..request(&target, None, Some("pw")) }
+    };
+    let fp = match log_in(r(None), &who).await {
+        Err(Error::HostKeyUnknown { fingerprint, via: Some(_) }) => fingerprint,
+        other => panic!("{other:?}"),
+    };
+    // The bastion is trusted and lets in with a code; then the server behind it is asked about.
+    let fp2 = match log_in(r(Some(fp.clone())), &who).await {
+        Err(Error::HostKeyUnknown { fingerprint, via: None }) => fingerprint,
+        other => panic!("{other:?}"),
+    };
+    // Its connection is there for this login, and both keys are reported, to be pinned.
+    let c = asking(who.clone(), ssh::connect(r(Some(format!("{fp},{fp2}"))), 80, 24)).await.unwrap();
+    assert_eq!(c.new_keys.iter().map(|k| k.fingerprint.clone()).collect::<Vec<_>>(), [fp, fp2]);
+    assert_eq!(who.asked.lock().unwrap().len(), 1);
+    // Without the person's yes to its key it is not used.
+    assert!(matches!(log_in(r(None), &who).await, Err(Error::HostKeyUnknown { via: Some(_), .. })));
 }

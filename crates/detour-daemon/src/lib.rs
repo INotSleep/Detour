@@ -152,6 +152,11 @@ impl Core {
         self.conns.lock().unwrap().get(&conn).is_some_and(|c| c.asks)
     }
 
+    /// The window that shows what a server asks an agent's login.
+    pub(crate) fn asking_window(&self) -> Option<steps::Client> {
+        self.conns.lock().unwrap().iter().find(|(_, c)| c.kind == ClientKind::Desktop && c.trusted && c.asks).map(|(id, c)| (*id, c.out.clone()))
+    }
+
     pub(crate) fn is_trusted(&self, conn: u64) -> bool {
         matches!(self.trust, Trust::Everyone) || self.conns.lock().unwrap().get(&conn).is_some_and(|c| c.trusted)
     }
@@ -346,7 +351,7 @@ impl Embedded {
         background::spawn(core.clone());
         let id = core.next_conn.fetch_add(1, Ordering::Relaxed);
         let (out, mut rx) = mpsc::unbounded_channel::<Frame>();
-        core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Desktop, trusted: true, peer: trust::Peer::default(), out: out.clone(), asks: false });
+        core.conns.lock().unwrap().insert(id, Conn { kind: ClientKind::Desktop, trusted: true, peer: trust::Peer::default(), out: out.clone(), asks: true });
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
                 deliver(frame);

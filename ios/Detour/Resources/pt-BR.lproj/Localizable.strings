@@ -65,6 +65,11 @@
 "Show keyboard" = "Mostrar teclado";
 "Can't reach %@" = "Não foi possível acessar %@";
 "The server didn't accept the login" = "O servidor não aceitou o login";
+"Not accepted, try again" = "Não aceito, tente novamente";
+"Approve the login in your authenticator app" = "Aprove o login no seu app autenticador";
+"Checking…" = "Verificando…";
+"The server closed the connection before the login was finished" = "O servidor fechou a conexão antes de concluir o login";
+"Login cancelled" = "Login cancelado";
 "The server's key changed. Check it on a computer before connecting." = "A chave do servidor mudou. Verifique-a em um computador antes de conectar.";
 "This host logs in with ssh-agent, which the phone doesn't have" = "Este host faz login com o ssh-agent, que o celular não tem";
 "The proxy failed: %@" = "O proxy falhou: %@";

@@ -335,12 +335,14 @@ async fn a_code_the_server_wants_is_asked_of_the_client_that_logs_in() {
         assert_eq!(event(&mut mine, "login.over").await["id"], step["id"]);
     };
     let (opened, ()) = tokio::join!(app.call("session_open", open.clone()), answered);
-    assert!(opened.unwrap()["sessionId"].is_string());
+    let session = opened.unwrap()["sessionId"].clone();
     while let Ok(e) = theirs.try_recv() {
         assert!(!e.name.starts_with("login."), "{}", e.name);
     }
 
-    // Giving up ends the login.
+    // With the session closed the next login is asked again; giving up ends it.
+    ok(&app, "session_close", json!({ "sessionId": session })).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let gives_up = async {
         let step = event(&mut mine, "login.step").await;
         ok(&app, "login_answer", json!({ "id": step["id"], "answers": null })).await;

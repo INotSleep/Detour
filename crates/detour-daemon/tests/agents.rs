@@ -55,7 +55,20 @@ impl server::Handler for Sshd {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<server::Auth, Self::Error> {
+        if user == "two-steps" && password == "pw" {
+            let mut methods = russh::MethodSet::empty();
+            methods.push(russh::MethodKind::KeyboardInteractive);
+            return Ok(server::Auth::Reject { proceed_with_methods: Some(methods), partial_success: true });
+        }
         Ok(if user == "u" && password == "pw" { server::Auth::Accept } else { server::Auth::reject() })
+    }
+
+    async fn auth_keyboard_interactive<'a>(&'a mut self, _: &str, _: &str, response: Option<server::Response<'a>>) -> Result<server::Auth, Self::Error> {
+        Ok(match response.and_then(|mut r| r.next()) {
+            None => server::Auth::Partial { name: "".into(), instructions: "".into(), prompts: vec![("Code: ".into(), true)].into() },
+            Some(code) if &code[..] == b"123456" => server::Auth::Accept,
+            Some(_) => server::Auth::reject(),
+        })
     }
 
     async fn channel_open_session(&mut self, _: Channel<Msg>, reply: server::ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
@@ -822,4 +835,43 @@ async fn an_agents_files_on_this_computer_stay_in_its_folder() {
     ok(&agent, "agent_call", call("files_upload", json!({ "local": "got/remote.txt", "remote": format!("{}/copy.txt", home.trim_end_matches('/')), "replace": true }))).await;
     assert_eq!(std::fs::read_to_string(root.join("copy.txt")).unwrap(), "from the server\n");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn the_window_answers_what_a_server_asks_an_agent() {
+    let socket = start("steps").await;
+    let me = hello(&socket, "cli").await;
+    ok(&me, "vault_create", json!({ "masterPassword": "master" })).await;
+    let mut web = host("h1", "web", sshd().await);
+    web["user"] = json!("two-steps");
+    ok(&me, "vault_put", json!({ "update": { "hosts": [web], "keys": [], "snippets": [], "tunnels": [] } })).await;
+    let agent = hello(&socket, "mcp").await;
+    let token = granted(&agent, &me, json!(["web"]), json!(["exec", "hostkeys:new"])).await;
+    let open = json!({ "token": token, "host": "web" });
+    // With no window, no one can answer.
+    assert_eq!(kind(agent.call("agent_session_open", open.clone()).await), "loginStep");
+
+    let window = Client::connect(&socket).await.unwrap();
+    window.call("hello", json!({ "client": "desktop", "asks": true })).await.unwrap();
+    ok(&window, "trust_with_password", json!({ "masterPassword": "master" })).await;
+    let mut events = window.events();
+    let mut answers = async |answers: Value| loop {
+        let e = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("a question").unwrap();
+        if e.name == "login.step" {
+            assert_eq!((e.data["agent"].as_str(), e.data["label"].as_str()), (Some("Test agent"), Some("web")));
+            // The agent can't answer for the person.
+            assert_eq!(kind(agent.call("login_answer", json!({ "id": e.data["id"], "answers": ["123456"] })).await), "notTrusted");
+            return ok(&window, "login_answer", json!({ "id": e.data["id"], "answers": answers })).await;
+        }
+    };
+    let (opened, _) = tokio::join!(agent.call("agent_session_open", open.clone()), answers(Value::Null));
+    assert_eq!(kind(opened), "cancelled");
+    let (opened, _) = tokio::join!(agent.call("agent_session_open", open), answers(json!(["123456"])));
+    let session = opened.unwrap()["sessionId"].clone();
+    // Its commands go over the login the person confirmed.
+    let r = ok(&agent, "agent_run", json!({ "token": token, "sessionId": session, "command": "uptime" })).await;
+    assert_eq!(r["stdout"], "ran:uptime\n");
+    // The person's own login is not the agent's.
+    let e = me.call("host_exec", json!({ "vaultId": "personal", "hostId": "h1", "command": "id" })).await.unwrap_err();
+    assert_eq!(e["kind"], "loginStep");
 }

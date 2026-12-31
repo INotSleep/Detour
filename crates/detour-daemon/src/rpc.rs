@@ -115,7 +115,7 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
         return Err(json!({ "kind": "notTrusted", "window": core.has_window() }));
     }
     let result = if crate::steps::logs_in(method) && core.asks(ctx.id) {
-        core.steps.run(ctx.id, &ctx.out, dispatch(core, ctx, method, p)).await
+        core.steps.run((ctx.id, ctx.out.clone()), Box::pin(dispatch(core, ctx, method, p))).await
     } else {
         dispatch(core, ctx, method, p).await
     };

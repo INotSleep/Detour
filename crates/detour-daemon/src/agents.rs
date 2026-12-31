@@ -243,12 +243,13 @@ pub(crate) fn sweep(core: &Core) {
     }
 }
 
-/// What a token runs, stopped as soon as the token is revoked or expires.
-async fn unless_ended<T>(core: &Core, token_id: &str, work: impl Future<Output = Result<T, Value>>) -> Result<T, Value> {
+/// What a token runs, stopped as soon as the token is revoked or expires. When a server asks
+/// something to let it in, the person answers in the window.
+async fn unless_ended<T>(core: &Core, t: &AgentToken, work: impl Future<Output = Result<T, Value>>) -> Result<T, Value> {
     let mut ended = core.agents.ended.0.subscribe();
     tokio::select! {
-        r = work => r,
-        Ok(_) = ended.wait_for(|e| e.contains(token_id)) => Err(json!({ "kind": "tokenInvalid" })),
+        r = core.steps.run_for(t, core.asking_window(), work) => r,
+        Ok(_) = ended.wait_for(|e| e.contains(&t.id)) => Err(json!({ "kind": "tokenInvalid" })),
     }
 }
 
@@ -613,7 +614,7 @@ async fn may_run(core: &Core, t: &AgentToken, session: &SessionInfo, command: &s
     need(t, Scope::Connect)?;
     let host = label_of(&*core.store.lock().map_err(poisoned)?, &HostRef { vault_id: session.vault_id.clone(), host_id: session.host_id.clone() });
     let (id, rx) = core.agents.ask(core, Ask::Command { token_id: t.id.clone(), agent: t.agent.clone(), host, command: command.to_string() })?;
-    let answer = unless_ended(core, &t.id, async { Ok(wait(rx, ASK_FOR.as_secs()).await) }).await;
+    let answer = unless_ended(core, t, async { Ok(wait(rx, ASK_FOR.as_secs()).await) }).await;
     core.agents.done(core, &id);
     match answer? {
         Some(Answer::Allowed) => Ok(()),
@@ -785,7 +786,7 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
                 (h, request)
             };
             let size = (a.cols.unwrap_or(120), a.rows.unwrap_or(40));
-            let connected = unless_ended(core, &t.id, async { ssh::connect(request, size.0, size.1).await.map_err(err) }).await?;
+            let connected = unless_ended(core, &t, async { ssh::connect(request, size.0, size.1).await.map_err(err) }).await?;
             core.store.lock().map_err(poisoned)?.record_connection_in(&h.vault_id, &h.host_id, connected.new_keys).map_err(err)?;
             let id = format!("a{}", new_id());
             let info = SessionInfo { id: id.clone(), vault_id: h.vault_id, host_id: h.host_id, owner: Owner::Agent { token_id: t.id.clone(), agent: t.agent.clone() }, started_at: now_ms(), transient: false, recording: None };
@@ -852,7 +853,7 @@ pub(crate) async fn call(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value) ->
             };
             let secs = a.timeout_secs.unwrap_or(60).clamp(1, 3600);
             let command = tokio::time::timeout(Duration::from_secs(secs), ssh::run_command(&request, &a.command, &[], collect(out.clone()), collect(errs.clone())));
-            let result = unless_ended(core, &t.id, async { Ok(command.await) }).await;
+            let result = unless_ended(core, &t, async { Ok(command.await) }).await;
             let (status, timed_out) = match result {
                 Ok(Ok(Ok((status, keys)))) => {
                     let _ = core.store.lock().map_err(poisoned)?.record_connection_in(&session.info.vault_id, &session.info.host_id, keys);
@@ -930,7 +931,7 @@ async fn agent_call(core: &Arc<Core>, ctx: &Ctx, t: &AgentToken, inner: &str, mu
                 need_host(&s, t, &vault, &host)?;
                 agent_request(&s, t, &vault, &host)?
             };
-            let (id, home, keys) = unless_ended(core, &t.id, async { core.files.open(&request).await.map_err(err) }).await?;
+            let (id, home, keys) = unless_ended(core, t, async { core.files.open(&request).await.map_err(err) }).await?;
             core.store.lock().map_err(poisoned)?.record_connection_in(&vault, &host, keys).map_err(err)?;
             core.agents.files.lock().unwrap().insert(id.clone(), OwnFiles { token: t.id.clone(), vault, host });
             return Ok(json!({ "id": id, "home": home }));
@@ -1005,7 +1006,7 @@ async fn agent_call(core: &Arc<Core>, ctx: &Ctx, t: &AgentToken, inner: &str, mu
                 (TunnelSpec { kind: x.kind, bind_port: x.bind_port, target: x.target }, x.via_host_id, request)
             };
             core.agents.tunnels.lock().unwrap().insert(key.clone(), t.id.clone());
-            let started = unless_ended(core, &t.id, async { core.tunnels.start(&key, spec, &request).await.map_err(err) }).await;
+            let started = unless_ended(core, t, async { core.tunnels.start(&key, spec, &request).await.map_err(err) }).await;
             let keys = match started {
                 Ok(keys) => keys,
                 Err(e) => {

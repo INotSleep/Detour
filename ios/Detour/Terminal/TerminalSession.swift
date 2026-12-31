@@ -295,7 +295,9 @@ final class TerminalSession: ObservableObject, Identifiable {
         }
         switch f.kind {
         case "unreachable": return String(localized: "Can't reach \(f["endpoint"] ?? "the host")")
-        case "authFailed": return String(localized: "The server didn't accept the login")
+        case "authFailed", "loginRefused": return String(localized: "The server didn't accept the login")
+        case "loginClosed": return String(localized: "The server closed the connection before the login was finished")
+        case "cancelled": return String(localized: "Login cancelled")
         case "hostKeyChanged": return String(localized: "The server's key changed. Check it on a computer before connecting.")
         case "agentUnavailable": return String(localized: "This host logs in with ssh-agent, which the phone doesn't have")
         case "proxy": return String(localized: "The proxy failed: \(f["reason"] ?? "")")

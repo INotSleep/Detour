@@ -140,6 +140,7 @@ object AppModel {
             when (name) {
                 "locked" -> phase = Phase.Locked
                 "data.changed", "unlocked" -> if (phase == Phase.Ready) scope.launch { reload() }
+                "login.step", "login.over" -> dev.detour.android.ui.LoginSteps.event(name, data)
                 "drive.progress" -> openingTeams.values.filter { it.error == null }.forEach {
                     it.done = data.double("done")?.toInt() ?: 0
                     it.total = data.double("total")?.toInt() ?: 0

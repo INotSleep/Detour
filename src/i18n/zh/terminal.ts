@@ -50,6 +50,7 @@ const zh: typeof en = {
     again: "未被接受，请重试",
     waiting: "请在另一台设备上确认登录",
     checking: "正在验证…",
+    agent: (name: string) => `AI 智能体正在连接：${name}`,
   },
   link: {
     title: "打开此链接？",

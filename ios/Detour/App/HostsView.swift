@@ -492,6 +492,17 @@ struct HostsView: View {
             // The terminal whole, without the keyboard.
             try? await Task.sleep(for: .seconds(2))
             app.terminals.first?.toggleKeyboard(shown: true)
+        // What a server with a second step asks, as the core says it: over the terminal while it comes up.
+        case "login-code", "login-wait":
+            app.open(local)
+            var step: [String: Any] = ["id": 1, "label": "web-1", "user": "deploy", "address": "10.0.1.11", "text": "", "again": true, "prompts": [["text": "Verification code:", "echo": false]]]
+            LoginSteps.shared.event("login.step", step)
+            if screen == "login-wait" {
+                try? await Task.sleep(for: .seconds(3))
+                step["prompts"] = [[String: Any]]()
+                step["again"] = false
+                LoginSteps.shared.event("login.step", step)
+            }
         case "files": app.openFiles(local)
         case "snippets", "snippet-new": app.tab = .snippets
         case "keys", "key", "key-soon", "key-future", "key-expired", "key-addcert", "key-import", "key-new": app.tab = .keys

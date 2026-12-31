@@ -49,6 +49,7 @@ pub struct T {
     pub replace_it: &'static str,
     pub cancelled: &'static str,
     pub permission_denied: &'static str,
+    pub approve_elsewhere: &'static str,
     pub key_saved: &'static str,
     pub key_removed: &'static str,
     pub imported: &'static str,

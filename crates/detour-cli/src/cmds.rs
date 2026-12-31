@@ -5,7 +5,7 @@ use std::io::{IsTerminal, Read, Write};
 use detour_ipc::{Client, StreamItem};
 use serde_json::{Value, json};
 
-use crate::conn::{Fail, Res, confirm, fail, secret};
+use crate::conn::{Fail, Res, confirm, fail, line, secret, visible, visible_lines};
 use crate::i18n::t;
 
 pub const PERSONAL: &str = "personal";
@@ -150,6 +150,49 @@ pub async fn host(ctx: &Ctx, name: &str) -> Res<Value> {
 
 /* ---------- logins that ask ---------- */
 
+/// Runs a call that logs in, putting what the server asks meanwhile (a code, an approval on a
+/// phone) on the terminal.
+async fn answering(c: &Client, call: impl Future<Output = Result<Value, Value>>) -> Result<Value, Value> {
+    let mut events = c.events();
+    let mut said = String::new();
+    tokio::pin!(call);
+    loop {
+        let step = tokio::select! {
+            r = &mut call => return r,
+            Ok(e) = events.recv() => if e.name == "login.step" { e.data } else { continue },
+        };
+        let text = s(&step["text"]);
+        if step["again"] == true {
+            eprintln!("{}", t().permission_denied);
+        }
+        if !text.is_empty() && text != said {
+            eprintln!("{}", visible_lines(&text));
+        }
+        let prompts: Vec<(String, bool)> = step["prompts"].as_array().into_iter().flatten().map(|p| (s(&p["text"]), p["echo"] == true)).collect();
+        if prompts.is_empty() {
+            // Nothing to type; a server that says nothing about it gets words of ours, once.
+            if text.is_empty() && said.is_empty() {
+                eprintln!("{}", t().approve_elsewhere);
+                said = t().approve_elsewhere.into();
+            }
+        } else {
+            let typed = tokio::task::spawn_blocking(move || prompts.iter().map(|(text, echo)| {
+                let (above, last) = text.rsplit_once('\n').unwrap_or(("", text));
+                if !above.trim().is_empty() {
+                    eprintln!("{}", visible_lines(above));
+                }
+                let prompt = format!("{} ", visible(last));
+                if *echo { line(&prompt) } else { secret(&prompt) }
+            }).collect::<Res<Vec<String>>>()).await;
+            let answers = typed.ok().and_then(Result::ok);
+            c.call("login_answer", json!({ "id": step["id"], "answers": answers })).await?;
+        }
+        if !text.is_empty() {
+            said = text;
+        }
+    }
+}
+
 /// Repeats a call that logs in to a host, answering what it asks on the terminal:
 /// a new or changed server key, a password or passphrase.
 pub async fn with_login<F, Fut>(ctx: &Ctx, host: &Value, mut call: F) -> Res<Value>
@@ -160,7 +203,7 @@ where
     let (mut secret_now, mut trust): (Option<String>, Option<String>) = (None, None);
     let mut attempts = 3;
     loop {
-        match call(secret_now.clone(), trust.clone()).await {
+        match answering(&ctx.c, call(secret_now.clone(), trust.clone())).await {
             Ok(v) => return Ok(v),
             Err(e) => match e["kind"].as_str().unwrap_or("") {
                 "hostKeyUnknown" => {

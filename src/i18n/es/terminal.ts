@@ -50,6 +50,7 @@ const es: typeof en = {
     again: "No aceptado, inténtalo de nuevo",
     waiting: "Aprueba el inicio de sesión en tu otro dispositivo",
     checking: "Comprobando…",
+    agent: (name: string) => `Se está conectando un agente de IA: ${name}`,
   },
   link: {
     title: "¿Abrir este enlace?",

@@ -89,7 +89,8 @@ pub fn confirm(prompt: &str) -> bool {
 pub async fn connect(data_dir: &Path) -> Res<Client> {
     let me = std::env::current_exe().map_err(|e| Fail(e.to_string()))?;
     let c = detour_ipc::connect_or_start(&me, data_dir).await.map_err(|e| Fail(format!("{}: {e}", t().core_unreachable)))?;
-    c.call("hello", json!({ "client": "cli" })).await?;
+    // Only a terminal can answer what a server asks: from a pipe the login fails and says what it wanted.
+    c.call("hello", json!({ "client": "cli", "asks": std::io::stdin().is_terminal() })).await?;
     Ok(c)
 }
 

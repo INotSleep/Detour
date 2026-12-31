@@ -5,6 +5,9 @@
 //! password does: whoever connects runs within [`asking`], and its [`Asker`] puts the questions
 //! to the person while the login waits. Without one (background sync, an agent) a server that
 //! only waits for an approval still lets in; one that asks something fails with `LoginStep`.
+//!
+//! A connection the person took part in is worth keeping: what else is opened to the host goes
+//! over it (see `ssh::pooled`) for the same [`Asker::owner`], instead of asking again.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,8 +28,11 @@ const MAX_ROUNDS: usize = 10;
 const MAX_PROMPTS: usize = 10;
 /// An answer the person doesn't give for this long (servers give up sooner, in 2 minutes by default).
 const PATIENCE: Duration = Duration::from_secs(600);
-/// A server that takes longer to answer waits for something: the person is told.
+/// A server that takes longer to go on after an answer waits for something: the person is told.
 const QUIET: Duration = Duration::from_millis(700);
+/// The same before its first question, where a slow server only takes its time (some wait for the
+/// approval there: `pam_exec`, a module that asks nothing).
+const QUIET_FIRST: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,10 +60,16 @@ pub struct Step {
 
 /// Puts a login's questions to the person.
 pub trait Asker: Send + Sync {
-    /// The answers, one for each prompt.
-    fn ask(&self, step: Step) -> BoxFuture<'static, Vec<String>>;
+    /// The answers, one for each prompt; `None` when there is no one to ask.
+    fn ask(&self, step: Step) -> Option<BoxFuture<'static, Vec<String>>>;
     /// The server waits for something other than an answer.
     fn waiting(&self, step: Step);
+    /// The login ended, well or not: there is nothing to ask or wait for. Another may follow
+    /// (the host behind the one on the way).
+    fn over(&self);
+    /// Who it asks for. A connection someone confirmed serves only them: an agent doesn't get
+    /// in over one the person opened with a code.
+    fn owner(&self) -> String;
 }
 
 tokio::task_local! {
@@ -67,6 +79,15 @@ tokio::task_local! {
 /// Runs `f` with `asker` answering what servers ask while it connects.
 pub async fn asking<F: Future>(asker: Arc<dyn Asker>, f: F) -> F::Output {
     ASKER.scope(asker, f).await
+}
+
+/// Who connects: see [`Asker::owner`].
+pub(crate) fn owner() -> String {
+    ASKER.try_with(|a| a.owner()).unwrap_or_else(|_| "core".into())
+}
+
+pub(crate) fn over() {
+    let _ = ASKER.try_with(|a| a.over());
 }
 
 /// A server's text as it is shown: no control, bidi or other hidden characters, not endless.
@@ -111,6 +132,8 @@ pub(crate) struct Rest<'a, H: client::Handler> {
     pub host: &'a Host,
     /// What the server says on its own during the login (Duo: "Pushed a login request...").
     pub banners: &'a mut UnboundedReceiver<String>,
+    /// Whether the person had to do something for it.
+    pub person: bool,
 }
 
 impl<H: client::Handler> Rest<'_, H> {
@@ -150,7 +173,11 @@ impl<H: client::Handler> Rest<'_, H> {
             let mut asked = false;
             let user = self.host.user.clone();
             // After a refusal the server may have had enough and hung up.
-            let mut reply = match self.session.authenticate_keyboard_interactive_start(user, None).await {
+            let step = self.step(String::new(), Vec::new(), false);
+            let started = self.session.authenticate_keyboard_interactive_start(user, None);
+            let (started, waited) = patiently(started, step, QUIET_FIRST, self.banners).await;
+            self.person |= waited;
+            let mut reply = match started {
                 Err(_) if attempt > 0 => return Err(Error::LoginRefused),
                 r => r.map_err(|_| Error::LoginClosed)?,
             };
@@ -175,10 +202,14 @@ impl<H: client::Handler> Rest<'_, H> {
                             answers.push(known.map(str::to_string));
                         }
                         let open: Vec<Prompt> = prompts.iter().zip(&answers).filter(|(_, a)| a.is_none()).map(|(p, _)| Prompt { text: shown(&p.prompt), echo: p.echo }).collect();
+                        self.person |= prompts.is_empty();
                         if !open.is_empty() {
                             asked = true;
                             let again = attempt > 0 && rounds == 1;
-                            let mut typed = self.ask(self.step(text.clone(), open, again)).await?.into_iter();
+                            let mut typed = {
+                                let step = self.step(text.clone(), open, again);
+                                self.ask(step).await?.into_iter()
+                            };
                             for a in answers.iter_mut().filter(|a| a.is_none()) {
                                 *a = Some(typed.next().unwrap_or_default());
                             }
@@ -202,7 +233,8 @@ impl<H: client::Handler> Rest<'_, H> {
     async fn password(&mut self) -> Result<Outcome> {
         for attempt in 0..TRIES {
             let prompt = Prompt { text: format!("{}@{}'s password:", self.host.user, self.host.address), echo: false };
-            let typed = self.ask(self.step(String::new(), vec![prompt], attempt > 0)).await?;
+            let step = self.step(String::new(), vec![prompt], attempt > 0);
+            let typed = self.ask(step).await?;
             let user = self.host.user.clone();
             let r = self.session.authenticate_password(user, typed.into_iter().next().unwrap_or_default()).await;
             match r.map_err(|_| Error::LoginClosed)?.into() {
@@ -221,40 +253,44 @@ impl<H: client::Handler> Rest<'_, H> {
 
     /// The person's answers. That the server hung up meanwhile (LoginGraceTime) shows only when
     /// they are sent: russh doesn't read the connection while a question waits.
-    async fn ask(&self, step: Step) -> Result<Vec<String>> {
-        let Ok(asker) = ASKER.try_with(Arc::clone) else {
-            return Err(Error::LoginStep { prompt: step.prompts.first().map(|p| p.text.clone()).unwrap_or_default() });
+    async fn ask(&mut self, step: Step) -> Result<Vec<String>> {
+        self.person = true;
+        let prompt = step.prompts.first().map(|p| p.text.clone()).unwrap_or_default();
+        let Some(answers) = ASKER.try_with(|a| a.ask(step)).ok().flatten() else {
+            return Err(Error::LoginStep { prompt });
         };
-        tokio::time::timeout(PATIENCE, asker.ask(step)).await.map_err(|_| Error::Cancelled)
+        tokio::time::timeout(PATIENCE, answers).await.map_err(|_| Error::Cancelled)
     }
 
-    /// Sends the answers. While the server takes its time (it waits for a tap on a phone), the
-    /// person hears so, with what the server says meanwhile.
-    async fn respond(&mut self, answers: Vec<String>, mut text: String) -> Result<Reply> {
-        let asker = ASKER.try_with(Arc::clone).ok();
-        let step = self.step(String::new(), Vec::new(), false);
-        let tell = |text: &str| {
-            if let Some(a) = &asker {
-                a.waiting(Step { text: text.to_string(), ..step.clone() });
-            }
-        };
+    /// Sends the answers.
+    async fn respond(&mut self, answers: Vec<String>, text: String) -> Result<Reply> {
+        let step = self.step(text, Vec::new(), false);
         let reply = self.session.authenticate_keyboard_interactive_respond(answers);
-        let quiet = tokio::time::sleep(QUIET);
-        tokio::pin!(reply, quiet);
-        let mut told = false;
-        loop {
-            tokio::select! {
-                biased;
-                r = &mut reply => return r.map_err(|_| Error::LoginClosed),
-                Some(b) = self.banners.recv() => {
-                    text = shown(&format!("{text}\n{b}"));
-                    tell(&text);
-                    told = true;
-                }
-                _ = &mut quiet, if !told => {
-                    tell(&text);
-                    told = true;
-                }
+        patiently(reply, step, QUIET, self.banners).await.0.map_err(|_| Error::LoginClosed)
+    }
+}
+
+/// Waits for the server. While it takes its time (it waits for a tap on a phone), the person
+/// hears so, with what the server says meanwhile. Also returns whether they did.
+async fn patiently<T>(reply: impl Future<Output = T>, mut step: Step, quiet: Duration, banners: &mut UnboundedReceiver<String>) -> (T, bool) {
+    let tell = |step: &Step| {
+        let _ = ASKER.try_with(|a| a.waiting(step.clone()));
+    };
+    let quiet = tokio::time::sleep(quiet);
+    tokio::pin!(reply, quiet);
+    let mut told = false;
+    loop {
+        tokio::select! {
+            biased;
+            r = &mut reply => return (r, told),
+            Some(b) = banners.recv() => {
+                step.text = shown(&format!("{}\n{b}", step.text));
+                tell(&step);
+                told = true;
+            }
+            _ = &mut quiet, if !told => {
+                tell(&step);
+                told = true;
             }
         }
     }

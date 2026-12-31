@@ -92,11 +92,13 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.networkChanged(now) } }
         }
         network.start(queue: .global(qos: .utility))
+        LoginSteps.shared.unlocked = { [weak self] in self?.phase == .ready }
         Core.shared.onEvent { [weak self] name, data in
             guard let self else { return }
             switch name {
             case "locked": self.phase = .locked
             case "data.changed", "unlocked": if self.phase == .ready { Task { await self.reload() } }
+            case "login.step", "login.over": LoginSteps.shared.event(name, data)
             case "drive.progress":
                 let done = (data["done"] as? NSNumber)?.intValue ?? 0
                 let total = (data["total"] as? NSNumber)?.intValue ?? 0
@@ -155,6 +157,7 @@ final class AppModel: ObservableObject {
 
     private func ready() async {
         phase = .ready
+        LoginSteps.shared.show()
         await reload()
     }
 
@@ -380,6 +383,7 @@ final class AppModel: ObservableObject {
         // the app was away (the person off finding a password), so it listens again.
         Task { _ = try? await Core.shared.call("drive_sign_in_resume") }
         guard phase == .ready else { return }
+        LoginSteps.shared.show()
         for t in terminals { t.checkConnection() }
     }
 

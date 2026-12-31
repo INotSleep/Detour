@@ -486,6 +486,8 @@ export default function App() {
           }
           case "login.step": {
             const step = e.data as LoginStep;
+            // An agent's: the person isn't waiting for it at the window.
+            if (step.agent) void api.windowAttention();
             setLoginSteps((list) => (list.some((s) => s.id === step.id) ? list.map((s) => (s.id === step.id ? step : s)) : [...list, step]));
             break;
           }

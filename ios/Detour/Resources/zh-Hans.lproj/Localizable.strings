@@ -65,6 +65,11 @@
 "Show keyboard" = "显示键盘";
 "Can't reach %@" = "无法连接 %@";
 "The server didn't accept the login" = "服务器未接受登录信息";
+"Not accepted, try again" = "未被接受，请重试";
+"Approve the login in your authenticator app" = "请在身份验证器应用中确认登录";
+"Checking…" = "正在验证…";
+"The server closed the connection before the login was finished" = "登录尚未完成，服务器就关闭了连接";
+"Login cancelled" = "已取消登录";
 "The server's key changed. Check it on a computer before connecting." = "服务器的密钥已更改。连接前请在电脑上核实。";
 "This host logs in with ssh-agent, which the phone doesn't have" = "此主机使用 ssh-agent 登录，但手机上没有 ssh-agent";
 "The proxy failed: %@" = "代理出错：%@";

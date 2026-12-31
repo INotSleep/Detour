@@ -50,6 +50,7 @@ const pt: typeof en = {
     again: "Não aceito, tente novamente",
     waiting: "Aprove o login no seu outro dispositivo",
     checking: "Verificando…",
+    agent: (name: string) => `Um agente de IA está se conectando: ${name}`,
   },
   link: {
     title: "Abrir este link?",

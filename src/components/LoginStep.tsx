@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Bot, Loader2 } from "lucide-react";
 import { useT } from "../i18n";
 import { api } from "../lib/api";
 import { Button, Field, Modal, PasswordInput } from "./ui";
@@ -16,6 +16,8 @@ export interface LoginStep {
   prompts: { text: string; echo: boolean }[];
   /** The last answer was not accepted. */
   again: boolean;
+  /** The AI agent that logs in, when it isn't the person. */
+  agent?: string;
 }
 
 /** A prompt's last line names the field; what stands above it (a menu of ways to confirm) is text. */
@@ -61,6 +63,12 @@ export function LoginStepDialog({ step }: { step: LoginStep }) {
       }
     >
       <div className="hostkey-host mono">{step.user}@{step.address}</div>
+      {step.agent && (
+        <div className="login-agent">
+          <Bot size={16} />
+          <span>{s.agent(step.agent)}</span>
+        </div>
+      )}
       {said && <div className="modal-text login-said">{said}</div>}
       {asks ? (
         prompts.map((p, i) => {

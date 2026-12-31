@@ -73,6 +73,7 @@ private fun TunnelRow(tunnel: Tunnel, last: Boolean, edit: (Tunnel?) -> Unit, hi
             when (f.kind) {
                 "needSecret" -> ask = Ask.Password(tunnel, f["prompt"] ?: "")
                 "hostKeyUnknown" -> ask = Ask.Key(tunnel, f["fingerprint"] ?: "")
+                "cancelled" -> {}
                 else -> error = TerminalSession.describe(f)
             }
         } catch (e: Exception) {

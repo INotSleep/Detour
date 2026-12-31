@@ -50,6 +50,7 @@ const de: typeof en = {
     again: "Nicht akzeptiert, versuche es erneut",
     waiting: "Bestätige die Anmeldung auf deinem anderen Gerät",
     checking: "Wird geprüft…",
+    agent: (name: string) => `Ein KI-Agent verbindet sich: ${name}`,
   },
   link: {
     title: "Diesen Link öffnen?",

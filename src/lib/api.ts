@@ -990,7 +990,7 @@ export const api = {
       const step = new URLSearchParams(location.search).get("loginStep");
       if (step !== null) {
         const prompts = step === "wait" ? [] : [{ text: "Verification code:", echo: true }];
-        const timer = setTimeout(() => cb({ name: "login.step", data: { id: 1, label: "web-01", user: "deploy", address: "10.0.4.11", text: "", prompts, again: step === "again" } }), 400);
+        const timer = setTimeout(() => cb({ name: "login.step", data: { id: 1, label: "web-01", user: "deploy", address: "10.0.4.11", text: "", prompts, again: step === "again", agent: step === "agent" ? "Claude Code" : undefined } }), 400);
         return () => clearTimeout(timer);
       }
       // The demo's terminal asking to use Detour (`?terminalAsk`), as `detour` in a new terminal does.

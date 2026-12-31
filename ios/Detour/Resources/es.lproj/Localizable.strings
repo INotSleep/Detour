@@ -65,6 +65,11 @@
 "Show keyboard" = "Mostrar teclado";
 "Can't reach %@" = "No se puede conectar con %@";
 "The server didn't accept the login" = "El servidor no aceptó el inicio de sesión";
+"Not accepted, try again" = "No aceptado, inténtalo de nuevo";
+"Approve the login in your authenticator app" = "Aprueba el inicio de sesión en tu app de autenticación";
+"Checking…" = "Comprobando…";
+"The server closed the connection before the login was finished" = "El servidor cerró la conexión antes de terminar el inicio de sesión";
+"Login cancelled" = "Inicio de sesión cancelado";
 "The server's key changed. Check it on a computer before connecting." = "La clave del servidor ha cambiado. Compruébala en un ordenador antes de conectar.";
 "This host logs in with ssh-agent, which the phone doesn't have" = "Este host inicia sesión con ssh-agent, que el teléfono no tiene";
 "The proxy failed: %@" = "Falló el proxy: %@";
