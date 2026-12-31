@@ -15,6 +15,13 @@ const de: typeof en = {
     next: "Weiter · Enter",
     close: "Schließen · Esc",
   },
+  snippets: {
+    search: "Name oder Befehl",
+    insert: "Einfügen",
+    insertRun: "Einfügen und ausführen",
+    others: "Andere Snippets",
+    severalLines: "Mehrere Zeilen würden hier sofort ausgeführt",
+  },
   menu: {
     find: "Suchen",
     saveOutput: "Ausgabe in Datei speichern…",

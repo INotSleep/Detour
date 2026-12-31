@@ -20,6 +20,7 @@ export const ACTIONS = {
   copy: { area: "terminal", keys: "Mod+Shift+C" },
   paste: { area: "terminal", keys: "Mod+Shift+V" },
   find: { area: "terminal", keys: "Mod+Shift+F" },
+  snippets: { area: "terminal", keys: "Mod+Shift+P" },
   splitRight: { area: "terminal", keys: "Mod+Shift+D" },
   splitDown: { area: "terminal", keys: "Mod+Shift+E" },
   splitSftp: { area: "terminal", keys: "Mod+Shift+S" },

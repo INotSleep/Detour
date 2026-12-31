@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -17,6 +17,7 @@ import { loginUser } from "../lib/groups";
 import { fileName, joinLines, outputName, setRecording, shownText, terminalText, useRecordings } from "../lib/recording";
 import { tr, useT } from "../i18n";
 import { Button, IconButton, Modal, useSettled } from "./ui";
+import { SnippetPalette } from "./SnippetPalette";
 
 export type { SplitDir };
 /** What a split opens: a terminal to the same host, to one chosen, or a file browser of the same host. */
@@ -66,11 +67,12 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
   const [link, setLink] = useState<string | null>(null);
   // The core's session, while it is up (in the demo the pane): what can be recorded.
   const [session, setSession] = useState<string | null>(null);
+  const [snippets, setSnippets] = useState(false);
   const recordings = useRecordings();
   /** Where the demo's recording began. */
   const demoFrom = useRef<IMarker | undefined>(undefined);
-  const cb = useRef({ onStatus, onExit, onSplit, onMoveFocus, clipboard: settings.clipboard, highlight: settings.highlight });
-  cb.current = { onStatus, onExit, onSplit, onMoveFocus, clipboard: settings.clipboard, highlight: settings.highlight };
+  const cb = useRef({ onStatus, onExit, onSplit, onMoveFocus, session, clipboard: settings.clipboard, highlight: settings.highlight });
+  cb.current = { onStatus, onExit, onSplit, onMoveFocus, session, clipboard: settings.clipboard, highlight: settings.highlight };
 
   const copySelection = async () => {
     const term = termRef.current;
@@ -85,6 +87,25 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
     const text = pasteable((await api.clipboardRead()) ?? "");
     if (text) termRef.current?.paste(text);
     termRef.current?.focus();
+  };
+
+  const closeSnippets = useCallback(() => {
+    setSnippets(false);
+    termRef.current?.focus();
+  }, []);
+
+  // Without a session what is typed answers a password prompt or connects again: no snippet goes there.
+  useEffect(() => {
+    if (!session || !active) setSnippets(false);
+  }, [session, active]);
+
+  const sendSnippet = (command: string, run: boolean) => {
+    const term = termRef.current;
+    // It may have ended, or been opened again, while an answer was on its way.
+    if (!term || !session || cb.current.session !== session) return;
+    term.paste(pasteable(command));
+    if (run) term.input("\r");
+    closeSnippets();
   };
 
   const saveOutput = async () => {
@@ -180,6 +201,7 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
       if (hit(e, "copy") || (ssh && plain && shortcutKey(e) === "c" && term.hasSelection())) return take(() => void copySelection());
       if (hit(e, "paste") || (ssh && plain && shortcutKey(e) === "v")) return take(() => void paste());
       if (hit(e, "find")) return take(() => setSearching(true));
+      if (hit(e, "snippets")) return take(() => cb.current.session && setSnippets(true));
       const split = cb.current.onSplit;
       if (split && hit(e, "splitRight")) return take(() => split("row", "same"));
       if (split && hit(e, "splitDown")) return take(() => split("col", "same"));
@@ -355,6 +377,9 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
           onDetach={onDetach}
           onClosePane={onClosePane}
         />
+      )}
+      {snippets && session && active && (
+        <SnippetPalette host={host} canInsertLines={() => !!termRef.current?.modes.bracketedPasteMode} onSend={sendSnippet} onClose={closeSnippets} />
       )}
       {question && <HostKeyCard host={ws.hosts.find((h) => h.id === question.via) ?? host} question={question} active={active} />}
       {link && (

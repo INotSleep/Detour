@@ -13,6 +13,14 @@ const en = {
     next: "Next · Enter",
     close: "Close · Esc",
   },
+  /** The list of snippets over a terminal. */
+  snippets: {
+    search: "Name or command",
+    insert: "Insert",
+    insertRun: "Insert and run",
+    others: "Other snippets",
+    severalLines: "Several lines would run at once here",
+  },
   menu: {
     find: "Find",
     saveOutput: "Save output to file…",

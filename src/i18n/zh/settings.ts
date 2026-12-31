@@ -80,6 +80,7 @@ const zh: typeof en = {
       copy: "复制",
       paste: "粘贴",
       find: "查找",
+      snippets: "代码片段",
       splitRight: "向右拆分",
       splitDown: "向下拆分",
       splitSftp: "在右侧打开 SFTP",

@@ -8,7 +8,8 @@ import { atLeast, writable } from "../lib/teams";
 import { ShortcutsSetting } from "./Shortcuts";
 import type { AgentMark, Host, Snippet } from "../lib/types";
 import { Button, Empty, Field, IconButton, Menu, Modal, PageHeader, PasswordInput, Segmented, Switch } from "./ui";
-import { AgentsSettings, McpClients, marked } from "./Agents";
+import { AgentsSettings, McpClients } from "./Agents";
+import { AgentSnippetDialog } from "./SnippetPalette";
 import { SyncSettings } from "./SyncSettings";
 import { useEditors } from "./Editors";
 import { ThemeSetting } from "./Themes";
@@ -95,12 +96,11 @@ export function SnippetsView() {
       {editing && <SnippetDialog snippet={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       {historyOf && <RecordHistoryDialog vault={vault} record={historyOf.id} name={historyOf.name} onClose={() => setHistoryOf(null)} />}
       {asking && (
-        <Modal
-          title={t.agentTitle(asking.mark.agent)}
-          width={480}
-          guarded
+        <AgentSnippetDialog
+          snippet={asking.snippet}
+          mark={asking.mark}
           onClose={() => setAsking(null)}
-          onSubmit={() => {
+          onConfirm={() => {
             const { snippet, hostId } = asking;
             setAsking(null);
             void api.snippetAck(snippet).then(
@@ -108,15 +108,7 @@ export function SnippetsView() {
               (e) => toast({ text: errorText(e), tone: "error" }),
             );
           }}
-          footer={
-            <>
-              <Button type="button" variant="ghost" onClick={() => setAsking(null)}>{all.common.cancel}</Button>
-              <Button type="submit" variant="primary" icon={Play}>{t.run}</Button>
-            </>
-          }
-        >
-          <pre className="export-preview mono agent-command">{marked(asking.snippet.command, true)}</pre>
-        </Modal>
+        />
       )}
     </div>
   );

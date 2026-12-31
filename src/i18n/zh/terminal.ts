@@ -15,6 +15,13 @@ const zh: typeof en = {
     next: "下一个 · Enter",
     close: "关闭 · Esc",
   },
+  snippets: {
+    search: "名称或命令",
+    insert: "插入",
+    insertRun: "插入并运行",
+    others: "其他代码片段",
+    severalLines: "多行命令在此处会立即运行",
+  },
   menu: {
     find: "查找",
     saveOutput: "将输出保存到文件…",

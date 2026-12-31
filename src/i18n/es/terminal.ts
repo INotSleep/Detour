@@ -15,6 +15,13 @@ const es: typeof en = {
     next: "Siguiente · Enter",
     close: "Cerrar · Esc",
   },
+  snippets: {
+    search: "Nombre o comando",
+    insert: "Insertar",
+    insertRun: "Insertar y ejecutar",
+    others: "Otros fragmentos",
+    severalLines: "Aquí, varias líneas se ejecutarían de inmediato",
+  },
   menu: {
     find: "Buscar",
     saveOutput: "Guardar la salida en un archivo…",

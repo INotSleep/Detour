@@ -15,6 +15,13 @@ const pt: typeof en = {
     next: "Próximo · Enter",
     close: "Fechar · Esc",
   },
+  snippets: {
+    search: "Nome ou comando",
+    insert: "Inserir",
+    insertRun: "Inserir e executar",
+    others: "Outros snippets",
+    severalLines: "Aqui, várias linhas seriam executadas na hora",
+  },
   menu: {
     find: "Localizar",
     saveOutput: "Salvar a saída em um arquivo…",

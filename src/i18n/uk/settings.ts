@@ -80,6 +80,7 @@ const uk: typeof en = {
       copy: "Копіювати",
       paste: "Вставити",
       find: "Знайти",
+      snippets: "Сніпети",
       splitRight: "Розділити праворуч",
       splitDown: "Розділити донизу",
       splitSftp: "SFTP праворуч",
