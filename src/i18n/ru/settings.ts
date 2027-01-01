@@ -80,6 +80,7 @@ const ru: typeof en = {
       copy: "Копировать",
       paste: "Вставить",
       find: "Найти",
+      snippets: "Сниппеты",
       splitRight: "Разделить вправо",
       splitDown: "Разделить вниз",
       splitSftp: "SFTP справа",

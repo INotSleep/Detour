@@ -79,6 +79,7 @@ const en = {
       copy: "Copy",
       paste: "Paste",
       find: "Find",
+      snippets: "Snippets",
       splitRight: "Split right",
       splitDown: "Split down",
       splitSftp: "SFTP on the right",

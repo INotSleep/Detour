@@ -80,6 +80,7 @@ const de: typeof en = {
       copy: "Kopieren",
       paste: "Einfügen",
       find: "Suchen",
+      snippets: "Snippets",
       splitRight: "Rechts teilen",
       splitDown: "Unten teilen",
       splitSftp: "SFTP rechts",

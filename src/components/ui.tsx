@@ -235,21 +235,26 @@ const openModals: object[] = [];
 /** Whether a dialog is open: shortcuts for what lies behind it wait. */
 export const modalOpen = () => openModals.length > 0;
 
-export function Modal({ title, onClose, children, footer, width = 440, onSubmit, guarded, scroll }: ModalProps) {
-  const t = useT().common;
-  const ref = useRef<HTMLFormElement>(null);
+/** Puts what calls it among the open dialogs while it is shown; the result says whether it is on top. */
+export function useModalLayer(): () => boolean {
   const [self] = useState(() => ({}));
-
   useEffect(() => {
     openModals.push(self);
     return () => void openModals.splice(openModals.indexOf(self), 1);
   }, [self]);
+  return useCallback(() => openModals[openModals.length - 1] === self, [self]);
+}
+
+export function Modal({ title, onClose, children, footer, width = 440, onSubmit, guarded, scroll }: ModalProps) {
+  const t = useT().common;
+  const ref = useRef<HTMLFormElement>(null);
+  const onTop = useModalLayer();
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && openModals[openModals.length - 1] === self && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onTop() && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, self]);
+  }, [onClose, onTop]);
 
   useEffect(() => {
     if (guarded) return ref.current?.focus();

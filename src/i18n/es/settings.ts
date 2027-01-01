@@ -80,6 +80,7 @@ const es: typeof en = {
       copy: "Copiar",
       paste: "Pegar",
       find: "Buscar",
+      snippets: "Fragmentos",
       splitRight: "Dividir a la derecha",
       splitDown: "Dividir hacia abajo",
       splitSftp: "SFTP a la derecha",

@@ -15,6 +15,13 @@ const ru: typeof en = {
     next: "Следующее · Enter",
     close: "Закрыть · Esc",
   },
+  snippets: {
+    search: "Название или команда",
+    insert: "Вставить",
+    insertRun: "Вставить и запустить",
+    others: "Другие сниппеты",
+    severalLines: "Несколько строк здесь сразу выполнятся",
+  },
   menu: {
     find: "Найти",
     saveOutput: "Сохранить вывод в файл…",

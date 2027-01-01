@@ -838,6 +838,10 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .palette-item.active { background: var(--press); }
 .palette-item .host-status { border-color: var(--raised); }
 .palette-go-icon { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px; background: var(--hover); color: var(--text-2); }
+.snippet-palette { width: 640px; }
+.palette-item.snippet-item { height: 52px; }
+.snippet-actions { display: flex; flex: none; }
+.snippet-key { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
 .palette-empty { padding: 28px; text-align: center; color: var(--muted); }
 
 /* ============ toasts ============ */

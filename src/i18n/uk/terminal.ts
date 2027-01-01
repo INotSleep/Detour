@@ -15,6 +15,13 @@ const uk: typeof en = {
     next: "Наступне · Enter",
     close: "Закрити · Esc",
   },
+  snippets: {
+    search: "Назва або команда",
+    insert: "Вставити",
+    insertRun: "Вставити й запустити",
+    others: "Інші сніпети",
+    severalLines: "Кілька рядків тут одразу виконаються",
+  },
   menu: {
     find: "Знайти",
     saveOutput: "Зберегти вивід у файл…",
