@@ -144,6 +144,8 @@ impl server::Handler for TestServer {
             return Ok(());
         }
         if data == b"exit\r" {
+            // The end of the output first, as OpenSSH sends them.
+            session.eof(channel)?;
             session.exit_status_request(channel, 0)?;
             session.close(channel)?;
             return Ok(());
