@@ -3,7 +3,7 @@ import { Terminal, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
-import { AppWindow, ChevronDown, ChevronUp, CircleDot, CircleStop, ClipboardPaste, Columns2, Copy, FileDown, FolderOpen, Rows2, Search, ShieldAlert, ShieldQuestion, X } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronUp, CircleDot, CircleStop, ClipboardPaste, Code, Columns2, Copy, FileDown, FolderOpen, Rows2, Search, ShieldAlert, ShieldQuestion, X } from "lucide-react";
 import type { Host } from "../lib/types";
 import { terminalColors } from "../lib/themes";
 import { runFakeSession, type SessionSecret, type SessionStatus } from "../lib/fakeShell";
@@ -370,6 +370,7 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
           onCopy={() => void copySelection()}
           onPaste={() => void paste()}
           onSearch={() => setSearching(true)}
+          onSnippets={session ? () => setSnippets(true) : undefined}
           onSave={() => void saveOutput()}
           onRecord={session ? () => void (recordings.has(session) ? stopRecording() : record()) : undefined}
           recording={!!session && recordings.has(session)}
@@ -505,6 +506,7 @@ function TerminalMenu({
   onCopy,
   onPaste,
   onSearch,
+  onSnippets,
   onSave,
   onRecord,
   recording,
@@ -521,6 +523,8 @@ function TerminalMenu({
   onCopy: () => void;
   onPaste: () => void;
   onSearch: () => void;
+  /** Opens the list of snippets; absent without a session. */
+  onSnippets?: () => void;
   onSave: () => void;
   /** Starts writing the output to a file, or ends it; absent without a session. */
   onRecord?: () => void;
@@ -566,6 +570,7 @@ function TerminalMenu({
       {item(t.common.copy, Copy, shortcuts[0], onCopy, !canCopy)}
       {item(t.common.paste, ClipboardPaste, shortcuts[1], onPaste)}
       {item(t.terminal.menu.find, Search, keysOf("find"), onSearch)}
+      {onSnippets && item(t.app.section.snippets, Code, keysOf("snippets"), onSnippets)}
       <div className="menu-sep" />
       {item(t.terminal.menu.saveOutput, FileDown, "", onSave)}
       {onRecord && item(recording ? t.terminal.menu.stopRecording : t.terminal.menu.record, recording ? CircleStop : CircleDot, "", onRecord)}
