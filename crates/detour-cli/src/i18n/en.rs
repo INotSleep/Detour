@@ -31,6 +31,7 @@ pub const LANG: T = T {
     unknown_tunnel: "No such tunnel",
     unknown_proxy: "No such proxy",
     unknown_group: "No such group",
+    which_group: "Which one? Give its whole path",
     group_exists: "There is such a group",
     group_added: "Group added",
     group_saved: "Saved",

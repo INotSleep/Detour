@@ -92,7 +92,7 @@ export SIMCTL_CHILD_DETOUR_SHOTS_USER="$user"
 all="setup lock hosts host-new host-edit host-cert host-route group-settings terminal keyskb editor files sessions
   keys key key-soon key-future key-expired key-addcert key-import key-new snippets snippet-new
   proxies proxy-add teams team team-hosts team-history team-record team-restore team-rollback
-  sync sync-setup sync-connect settings settings-theme settings-keyboard login-code login-wait"
+  sync sync-setup sync-connect settings settings-theme settings-keyboard login-code login-wait groups"
 # The App Store's screens in English, unless the run asks for others (to look at the UI). Those
 # look over the keys' certificates too: made today, valid, expiring soon, not yet valid, expired.
 screens=${DETOUR_SHOT_SCREENS:-hosts terminal files snippets keys}

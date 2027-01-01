@@ -421,6 +421,10 @@
 "Shared groups" = "Geteilt";
 "My groups" = "Meine";
 "New group" = "Neue Gruppe";
+"New group inside" = "Neue Gruppe darin";
+"Top level" = "Oberste Ebene";
+"Moved %@" = "%@ verschoben";
+"There is already a group with this name" = "Eine Gruppe mit diesem Namen gibt es schon";
 "Drag hosts here" = "Hosts hierher ziehen";
 "No group" = "Ohne Gruppe";
 "Can't move hosts between vaults" = "Hosts lassen sich nicht zwischen Tresoren verschieben";

@@ -200,7 +200,7 @@ struct HostEditor: View {
         h["label"] = label.trimmingCharacters(in: .whitespaces).isEmpty ? a : label.trimmingCharacters(in: .whitespaces)
         h["port"] = port
         h["user"] = user.trimmingCharacters(in: .whitespaces)
-        h["group"] = group.trimmingCharacters(in: .whitespaces)
+        h["group"] = Groups.clean(group)
         h["tags"] = Tags.parse(tags)
         // Unchanged, the host keeps what older versions on other devices know how to reach it by.
         if route != routeBefore {

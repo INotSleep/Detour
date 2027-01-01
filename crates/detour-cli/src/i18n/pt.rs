@@ -31,6 +31,7 @@ pub const LANG: T = T {
     unknown_tunnel: "Túnel não encontrado",
     unknown_proxy: "Proxy não encontrado",
     unknown_group: "Grupo não encontrado",
+    which_group: "Qual deles? Informe o caminho completo",
     group_exists: "Já existe um grupo com esse nome",
     group_added: "Grupo adicionado",
     group_saved: "Salvo",

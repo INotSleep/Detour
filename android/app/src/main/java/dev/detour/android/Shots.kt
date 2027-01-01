@@ -212,6 +212,12 @@ object Shots {
                     }
                 }
             }
+            // Groups inside groups, made as a person makes them.
+            "groups" -> {
+                dev.detour.android.core.Groups.moveGroup(VaultData.PERSONAL, "Staging", "Production")
+                dev.detour.android.core.Groups.addGroup(VaultData.PERSONAL, "Lab / Firewalls / External")
+                AppModel.reload()
+            }
             "files" -> files(local ?: return)
             "sessions" -> {
                 // The keyboard down before the files come in front, as leaving a terminal does.

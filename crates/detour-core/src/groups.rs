@@ -84,6 +84,41 @@ pub fn lifted(names: &[String], name: &str) -> HashMap<String, String> {
     out
 }
 
+/// A group in the tree of groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    /// How many groups it is inside.
+    pub depth: usize,
+    /// Only groups inside it name it: it has no hosts or record of its own.
+    pub implied: bool,
+}
+
+/// Groups as a tree, each followed by those inside it; of one level, in the order they are listed.
+pub fn tree(listed: &[String]) -> Vec<Branch> {
+    // A group stands where it is listed; one that isn't, where the first group inside it is.
+    let mut place: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, n) in listed.iter().enumerate() {
+        for above in up(n) {
+            place.entry(above).or_insert(i);
+        }
+    }
+    for (i, n) in listed.iter().enumerate() {
+        place.insert(n, i);
+    }
+    fn add(out: &mut Vec<Branch>, place: &BTreeMap<&str, usize>, listed: &[String], of: &str, depth: usize) {
+        let mut inside: Vec<(&str, usize)> = place.iter().filter(|(n, _)| parent(n) == of).map(|(n, i)| (*n, *i)).collect();
+        inside.sort_by_key(|(_, i)| *i);
+        for (name, _) in inside {
+            out.push(Branch { name: name.to_string(), depth, implied: !listed.iter().any(|l| l == name) });
+            add(out, place, listed, name, depth + 1);
+        }
+    }
+    let mut out = Vec::new();
+    add(&mut out, &place, listed, "", 0);
+    out
+}
+
 /// Keeps this person's own settings of groups (`<vault>/team:<name>`) with their groups when
 /// those are renamed, here or by someone else: settings remember their group's record and go to
 /// its new name. They stay where they are while the old name is still used, or when the new one
@@ -184,6 +219,14 @@ mod tests {
             assert_eq!(clean(typed), tidy, "{typed:?}");
         }
         assert!(exists(["Work / Prod"], "work") && !exists(["Works"], "work"));
+    }
+
+    #[test]
+    fn groups_as_a_tree() {
+        let shown = |l: &[&str]| tree(&l.iter().map(|n| n.to_string()).collect::<Vec<_>>()).iter().map(|b| format!("{}{}{}", "-".repeat(b.depth), leaf(&b.name), if b.implied { "?" } else { "" })).collect::<Vec<_>>().join(" ");
+        assert_eq!(shown(&["A / B", "A / C / D", "Z"]), "A? -B -C? --D Z");
+        assert_eq!(shown(&["A / B", "Q", "A", "A / A"]), "Q A -B -A");
+        assert_eq!(shown(&["X / 1", "Q", "X / 2"]), "X? -1 -2 Q");
     }
 
     #[test]

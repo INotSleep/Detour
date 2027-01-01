@@ -421,6 +421,10 @@
 "Shared groups" = "共享";
 "My groups" = "我的";
 "New group" = "新建分组";
+"New group inside" = "在其中新建分组";
+"Top level" = "顶层";
+"Moved %@" = "已移动 %@";
+"There is already a group with this name" = "已有同名分组";
 "Drag hosts here" = "将主机拖到这里";
 "No group" = "未分组";
 "Can't move hosts between vaults" = "主机不能在保管库之间移动";

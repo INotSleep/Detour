@@ -30,17 +30,25 @@ struct HostsView: View {
     @State private var overVault: String?
 
     private struct EditTarget: Identifiable { let id: String }
-    private struct Naming { let from: ListedGroup? }
+    /// `parent`: the group it is in.
+    private struct Naming { let from: ListedGroup?; var parent = "" }
 
     private enum Deleted {
         case host(vault: String, json: VaultData.JSON, label: String)
-        case sharedGroup(vault: String, name: String, record: VaultData.JSON?, members: [String])
-        case mineGroup(vault: String, layout: [MyGroup], name: String)
+        /// `moved`: into another group, not deleted.
+        case sharedGroup(vault: String, undo: Groups.Undo, name: String, moved: Bool = false)
+        case mineGroup(vault: String, layout: [MyGroup], name: String, moved: Bool = false)
 
         var label: String {
             switch self {
-            case .host(_, _, let l), .mineGroup(_, _, let l): l
-            case .sharedGroup(_, let n, _, _): n
+            case .host(_, _, let l), .mineGroup(_, _, let l, _), .sharedGroup(_, _, let l, _): l
+            }
+        }
+
+        var moved: Bool {
+            switch self {
+            case .host: false
+            case .mineGroup(_, _, _, let m), .sharedGroup(_, _, _, let m): m
             }
         }
     }
@@ -75,11 +83,12 @@ struct HostsView: View {
     private static func rows(_ groups: [ListedGroup], named: Bool) -> [Row] {
         var out: [Row] = []
         for g in groups {
-            if let title = g.name.isEmpty ? (named ? String(localized: "No group") : nil) : g.name {
+            if let title = g.name.isEmpty ? (named ? String(localized: "No group") : nil) : g.label {
                 out.append(.header(g, title: title))
             }
             out.append(.slot(g, end: false))
-            if g.hosts.isEmpty { out.append(.empty(g)) }
+            // What a group with groups inside holds is under it: no hint there, only a place to drop a host.
+            if g.hosts.isEmpty, !g.inner { out.append(.empty(g)) }
             for (i, h) in g.hosts.enumerated() {
                 out.append(.host(h, g, first: i == 0, last: i == g.hosts.count - 1))
             }
@@ -102,8 +111,8 @@ struct HostsView: View {
     private var groups: [ListedGroup] {
         guard let v = vault else { return [] }
         let hosts = q.isEmpty ? v.hosts : v.hosts.filter { "\($0.label) \($0.address) \($0.login) \($0.group)".lowercased().contains(q) }
-        if mine, let layout = v.layout { return Groups.listMine(hosts, layout, v.groups, withEmpty: q.isEmpty && canArrange) }
-        return Groups.list(hosts, v.groups, withEmpty: q.isEmpty && canArrange)
+        if mine, let layout = v.layout { return Groups.tree(Groups.listMine(hosts, layout, v.groups, withEmpty: q.isEmpty && canArrange)) }
+        return Groups.tree(Groups.list(hosts, v.groups, withEmpty: q.isEmpty && canArrange))
     }
 
     private var noneKey: String { mine ? Groups.mineNone : Groups.sharedKey("") }
@@ -234,11 +243,11 @@ struct HostsView: View {
     @ViewBuilder private func rowView(_ row: Row, groups: [ListedGroup]) -> some View {
         switch row {
         case .header(let g, let title):
-            header(g, title: title)
+            header(g, title: title, groups: groups)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .padding(.top, 18)
-                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 6, trailing: 8))
+                .padding(.top, g.depth > 0 ? 10 : 18)
+                .listRowInsets(EdgeInsets(top: 0, leading: 20 + Self.indent(g), bottom: 6, trailing: 8))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .moveDisabled(true)
@@ -250,21 +259,26 @@ struct HostsView: View {
                 .listRowSeparator(.hidden)
         case .host(let h, let g, let first, let last):
             hostRow(h, in: g, groups: groups)
-                .listRowBackground(Self.card(first: first, last: last))
+                .padding(.leading, Self.indent(g))
+                .listRowBackground(Self.card(first: first, last: last).padding(.leading, Self.indent(g)))
                 .listRowSeparator(.hidden, edges: Self.edges(first: first, last: last))
                 .moveDisabled(!canDrag(h))
-        case .empty:
+        case .empty(let g):
             // Movable, or the list cancels a host let go over it (a row that can't move takes
             // no drop); its hold is taken first, so the hint itself is never lifted.
             Text("Drag hosts here")
                 .foregroundStyle(.secondary)
+                .padding(.leading, Self.indent(g))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .highPriorityGesture(LongPressGesture(minimumDuration: 0.15).onEnded { _ in })
-                .listRowBackground(Self.card(first: true, last: true))
+                .listRowBackground(Self.card(first: true, last: true).padding(.leading, Self.indent(g)))
                 .listRowSeparator(.hidden)
         }
     }
+
+    /// How far a group inside others stands from the edge.
+    private static func indent(_ g: ListedGroup) -> CGFloat { CGFloat(min(g.depth, 4)) * 16 }
 
     /// A group's card behind its row: rounded at the group's first and last host.
     private static func card(first: Bool, last: Bool) -> some View {
@@ -281,14 +295,14 @@ struct HostsView: View {
     }
 
     /// A group's header: its menu behind "…" (and a hold), for a named group.
-    @ViewBuilder private func header(_ g: ListedGroup, title: String) -> some View {
+    @ViewBuilder private func header(_ g: ListedGroup, title: String, groups: [ListedGroup]) -> some View {
         if g.name.isEmpty {
             Text(title).textCase(.uppercase)
         } else {
             HStack {
                 Text(title).textCase(.uppercase)
                 Spacer()
-                Menu { groupMenu(g) } label: {
+                Menu { groupMenu(g, groups: groups) } label: {
                     Image(systemName: "ellipsis")
                         .font(.body)
                         .frame(width: 32, height: 22)
@@ -296,18 +310,29 @@ struct HostsView: View {
                 }
                 .accessibilityLabel("Settings")
             }
-            .contextMenu { groupMenu(g) }
+            .contextMenu { groupMenu(g, groups: groups) }
         }
     }
 
     /// A group's settings (this person's login and proxy for its hosts), and for those who may
     /// arrange it, renaming and deleting it.
-    @ViewBuilder private func groupMenu(_ g: ListedGroup) -> some View {
+    @ViewBuilder private func groupMenu(_ g: ListedGroup, groups: [ListedGroup]) -> some View {
         // In a section's header, whose capitals the menu would take too.
         Group {
-            Button { settingsOf = g } label: { Label("Settings", systemImage: "slider.horizontal.3") }
+            Button { openSettings(g) } label: { Label("Settings", systemImage: "slider.horizontal.3") }
             if canArrange {
-                Button { newName = g.name; naming = Naming(from: g) } label: { Label("Rename", systemImage: "pencil") }
+                Button { newName = ""; naming = Naming(from: nil, parent: g.name) } label: { Label("New group inside", systemImage: "folder.badge.plus") }
+                Button { newName = g.label; naming = Naming(from: g, parent: Groups.parent(g.name)) } label: { Label("Rename", systemImage: "pencil") }
+                // While searching not all groups are there to tell where it can go.
+                let names = groups.map(\.name).filter { !$0.isEmpty }
+                let targets = q.isEmpty ? ([""] + names).filter { $0 != Groups.parent(g.name) && Groups.canMove(names, g.name, into: $0) } : []
+                if !targets.isEmpty {
+                    Menu {
+                        ForEach(targets, id: \.self) { to in
+                            Button(to.isEmpty ? String(localized: "Top level") : to) { Task { await moveGroup(g, into: to) } }
+                        }
+                    } label: { Label("Move to group", systemImage: "folder") }
+                }
                 Button(role: .destructive) { Task { await deleteGroup(g) } } label: { Label("Delete", systemImage: "trash") }
             }
         }
@@ -405,7 +430,9 @@ struct HostsView: View {
         guard var v = vault, let h = v.hosts.first(where: { $0.id == id }), canDrag(h) else { return }
         Haptics.select()
         if mine, let layout = v.layout {
-            let next = Groups.mineMoveHost(layout, groups, host: id, to: key, before: before)
+            // A group of mine that only a path names gets to be one first.
+            let real = groups.first { $0.key == key && $0.implied }.map { Groups.mineReal(layout, $0.name) }
+            let next = Groups.mineMoveHost(real?.layout ?? layout, groups, host: id, to: real.map { Groups.mineKey($0.group.id) } ?? key, before: before)
             v.layout = next
             Task {
                 do { try await app.showWhileSaving(v) { try await Groups.saveLayout(v.id, next) } } catch { fail(AppModel.describe(error)) }
@@ -433,12 +460,17 @@ struct HostsView: View {
     private func commitName() {
         guard let n = naming, let v = vault else { return }
         naming = nil
-        let name = newName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, name != n.from?.name else { return }
+        let own = Groups.clean(newName)
+        let name = Groups.joined(n.parent, own)
+        guard !own.isEmpty, name != n.from?.name else { return }
+        // Renamed, it takes the groups inside it along: they must not end up among those of another.
+        let names = groups.map(\.name).filter { !$0.isEmpty }
+        let taken = n.from.map { f in Groups.exists(names.filter { !Groups.within($0, f.name) }, name) } ?? names.contains { $0.lowercased() == name.lowercased() }
+        guard !taken else { return fail(String(localized: "There is already a group with this name")) }
         Task {
             do {
                 if mine, let layout = v.layout {
-                    if let m = n.from?.mine { try await Groups.saveLayout(v.id, Groups.mineRename(layout, m.id, name)) }
+                    if let f = n.from { try await Groups.saveLayout(v.id, Groups.mineRename(layout, from: f.name, to: name)) }
                     else { try await Groups.saveLayout(v.id, Groups.mineAdd(layout, name)) }
                 } else if let from = n.from {
                     try await Groups.renameGroup(v.id, from: from.name, to: name)
@@ -503,6 +535,12 @@ struct HostsView: View {
                 step["again"] = false
                 LoginSteps.shared.event("login.step", step)
             }
+        // Groups inside groups, made as a person makes them.
+        case "groups":
+            guard let v = app.vaults.first(where: { !$0.team }) else { return }
+            _ = try? await Groups.moveGroup(v.id, "Staging", into: "Production")
+            try? await Groups.addGroup(v.id, "Lab / Firewalls / External")
+            await app.reload()
         case "files": app.openFiles(local)
         case "snippets", "snippet-new": app.tab = .snippets
         case "keys", "key", "key-soon", "key-future", "key-expired", "key-addcert", "key-import", "key-new": app.tab = .keys
@@ -573,17 +611,49 @@ struct HostsView: View {
     private func deleteGroup(_ g: ListedGroup) async {
         guard let v = vault else { return }
         do {
-            if let m = g.mine, let layout = v.layout {
-                try await Groups.saveLayout(v.id, Groups.mineRemove(layout, m.id))
-                showDeleted(.mineGroup(vault: v.id, layout: layout, name: g.name))
+            if mine, let layout = v.layout {
+                try await Groups.saveLayout(v.id, Groups.mineRemove(layout, g.name))
+                showDeleted(.mineGroup(vault: v.id, layout: layout, name: g.label))
             } else {
-                let (record, members) = try await Groups.removeGroup(v.id, g.name)
-                showDeleted(.sharedGroup(vault: v.id, name: g.name, record: record, members: members))
+                let undo = try await Groups.removeGroup(v.id, g.name)
+                showDeleted(.sharedGroup(vault: v.id, undo: undo, name: g.label))
             }
         } catch {
             fail(AppModel.describe(error))
         }
         await app.reload()
+    }
+
+    /// Puts a group, with those inside it, into another one ("": to the top).
+    private func moveGroup(_ g: ListedGroup, into parent: String) async {
+        guard let v = vault else { return }
+        do {
+            if mine, let layout = v.layout {
+                try await Groups.saveLayout(v.id, Groups.mineMove(layout, g.name, into: parent))
+                showDeleted(.mineGroup(vault: v.id, layout: layout, name: g.label, moved: true))
+            } else {
+                let undo = try await Groups.moveGroup(v.id, g.name, into: parent)
+                showDeleted(.sharedGroup(vault: v.id, undo: undo, name: g.label, moved: true))
+            }
+        } catch {
+            fail(AppModel.describe(error))
+        }
+        await app.reload()
+    }
+
+    /// A group of mine that only a path names gets to be one first: its settings are kept by its id.
+    private func openSettings(_ g: ListedGroup) {
+        guard mine, g.implied, let v = vault, let layout = v.layout else { settingsOf = g; return }
+        let real = Groups.mineReal(layout, g.name)
+        Task {
+            do {
+                try await Groups.saveLayout(v.id, real.layout)
+                await app.reload()
+                settingsOf = ListedGroup(key: Groups.mineKey(real.group.id), name: g.name, mine: real.group, hosts: [])
+            } catch {
+                fail(AppModel.describe(error))
+            }
+        }
     }
 
     private func showDeleted(_ d: Deleted) {
@@ -602,8 +672,8 @@ struct HostsView: View {
         do {
             switch d {
             case .host(let vault, let json, _): try await VaultData.save(host: json, in: vault)
-            case .sharedGroup(let vault, let name, let record, let members): try await Groups.restoreGroup(vault, name, record: record, members: members)
-            case .mineGroup(let vault, let layout, _): try await Groups.saveLayout(vault, layout)
+            case .sharedGroup(let vault, let undo, _, _): try await Groups.undo(vault, undo)
+            case .mineGroup(let vault, let layout, _, _): try await Groups.saveLayout(vault, layout)
             }
         } catch {
             fail(AppModel.describe(error))
@@ -621,7 +691,7 @@ struct HostsView: View {
             }
             if let d = deleted {
                 bar {
-                    Text("Deleted \(d.label)").lineLimit(1)
+                    (d.moved ? Text("Moved \(d.label)") : Text("Deleted \(d.label)")).lineLimit(1)
                     Spacer()
                     Button("Undo") { Task { await undo() } }.bold()
                 }

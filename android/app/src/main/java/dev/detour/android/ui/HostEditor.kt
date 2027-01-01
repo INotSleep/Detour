@@ -126,7 +126,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
         h["label"] = label.trim().ifEmpty { a }
         h["port"] = portNumber
         h["user"] = user.trim()
-        h["group"] = group.trim()
+        h["group"] = dev.detour.android.core.Groups.clean(group)
         h["tags"] = Tags.parse(tags)
         // Unchanged, the host keeps what older versions on other devices know how to reach it by.
         if (route != routeBefore) when {

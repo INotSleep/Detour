@@ -31,6 +31,7 @@ pub const LANG: T = T {
     unknown_tunnel: "没有这个隧道",
     unknown_proxy: "没有这个代理",
     unknown_group: "没有这个分组",
+    which_group: "是哪一个？请输入完整路径",
     group_exists: "已有同名分组",
     group_added: "已添加分组",
     group_saved: "已保存",

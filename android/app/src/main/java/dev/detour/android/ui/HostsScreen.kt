@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -88,12 +89,13 @@ import kotlin.math.roundToInt
 private sealed interface Deleted {
     val label: String
     class HostItem(val vault: String, val host: Map<String, Any?>, override val label: String) : Deleted
-    class SharedGroup(val vault: String, val name: String, val record: Map<String, Any?>?, val members: List<String>) : Deleted { override val label get() = name }
-    class MineGroup(val vault: String, val layout: List<dev.detour.android.core.MyGroup>, override val label: String) : Deleted
+    /** `moved`: into another group, not deleted. */
+    class SharedGroup(val vault: String, val undo: Groups.Undo, override val label: String, val moved: Boolean = false) : Deleted
+    class MineGroup(val vault: String, val layout: List<dev.detour.android.core.MyGroup>, override val label: String, val moved: Boolean = false) : Deleted
 }
 
-/** A group being named: a new one (`from` null) or one renamed. */
-private data class Naming(val from: ListedGroup?)
+/** A group being named: a new one (`from` null) in the group `parent`, or one renamed. */
+private data class Naming(val from: ListedGroup?, val parent: String = "")
 
 /**
  * The hosts of one vault: the personal one or a team's (chips at the top switch, and new hosts go
@@ -151,9 +153,10 @@ fun HostsScreen() {
     val hosts = vault?.hosts?.let { all -> if (q.isEmpty()) all else all.filter { "${it.label} ${it.address} ${it.login} ${it.group}".lowercase().contains(q) } } ?: emptyList()
     val groups: List<ListedGroup> = when {
         vault == null -> emptyList()
-        mine -> Groups.listMine(hosts, vault.layout!!, vault.groups, q.isEmpty() && canArrange)
-        else -> Groups.list(hosts, vault.groups, q.isEmpty() && canArrange)
+        mine -> Groups.tree(Groups.listMine(hosts, vault.layout!!, vault.groups, q.isEmpty() && canArrange))
+        else -> Groups.tree(Groups.list(hosts, vault.groups, q.isEmpty() && canArrange))
     }
+    val groupNames = groups.map { it.name }.filter { it.isNotEmpty() }
     // While dragging, hosts can also go out of every group.
     val noneKey = if (mine) Groups.MINE_NONE else Groups.sharedKey("")
     val shown = if (drag.active && groups.none { it.key == noneKey }) groups + ListedGroup(noneKey, "", hosts = emptyList()) else groups
@@ -168,14 +171,40 @@ fun HostsScreen() {
     fun deleteGroup(g: ListedGroup) {
         val v = vault ?: return
         scope.launch {
-            if (g.mine != null) {
+            if (mine) {
                 val before = v.layout ?: return@launch
-                if (runCatching { Groups.saveLayout(v.id, Groups.mineRemove(before, g.mine.id)) }.onFailure { Hud.error(AppModel.describe(it)) }.isFailure) return@launch
-                deleted = Deleted.MineGroup(v.id, before, g.name)
+                if (runCatching { Groups.saveLayout(v.id, Groups.mineRemove(before, g.name)) }.onFailure { Hud.error(AppModel.describe(it)) }.isFailure) return@launch
+                deleted = Deleted.MineGroup(v.id, before, g.label)
             } else {
-                val (record, members) = runCatching { Groups.removeGroup(v.id, g.name) }.onFailure { Hud.error(AppModel.describe(it)) }.getOrNull() ?: return@launch
-                deleted = Deleted.SharedGroup(v.id, g.name, record, members)
+                val undo = runCatching { Groups.removeGroup(v.id, g.name) }.onFailure { Hud.error(AppModel.describe(it)) }.getOrNull() ?: return@launch
+                deleted = Deleted.SharedGroup(v.id, undo, g.label)
             }
+            AppModel.reload()
+        }
+    }
+
+    /** Puts a group, with those inside it, into another one ("": to the top). */
+    fun moveGroup(g: ListedGroup, parent: String) {
+        val v = vault ?: return
+        scope.launch {
+            runCatching {
+                if (mine) {
+                    val before = v.layout ?: return@launch
+                    Groups.saveLayout(v.id, Groups.mineMove(before, g.name, parent))
+                    deleted = Deleted.MineGroup(v.id, before, g.label, moved = true)
+                } else deleted = Deleted.SharedGroup(v.id, Groups.moveGroup(v.id, g.name, parent), g.label, moved = true)
+            }.onFailure { Hud.error(AppModel.describe(it)) }
+            AppModel.reload()
+        }
+    }
+
+    /** A group of mine that only a path names gets to be one first: its settings are kept by its id. */
+    fun openSettings(g: ListedGroup) {
+        val v = vault ?: return
+        if (!mine || !g.implied) { groupSettings = g; return }
+        scope.launch {
+            val (layout, real) = Groups.mineReal(v.layout ?: return@launch, g.name)
+            runCatching { Groups.saveLayout(v.id, layout) }.onFailure { Hud.error(AppModel.describe(it)) }.onSuccess { groupSettings = g.copy(key = Groups.mineKey(real.id), mine = real) }
             AppModel.reload()
         }
     }
@@ -189,7 +218,8 @@ fun HostsScreen() {
             val (h, to) = drag.end() ?: return@launch
             runCatching {
                 if (mine) {
-                    val layout = Groups.mineMoveHost(v.layout!!, groups, h.id, to.group, to.before)
+                    val implied = shown.firstOrNull { it.key == to.group && it.implied }?.let { Groups.mineReal(v.layout!!, it.name) }
+                    val layout = Groups.mineMoveHost(implied?.first ?: v.layout!!, groups, h.id, implied?.let { Groups.mineKey(it.second.id) } ?: to.group, to.before)
                     AppModel.showWhileSaving(v.copy(layout = layout)) { Groups.saveLayout(v.id, layout) }
                 } else {
                     val group = shown.firstOrNull { it.key == to.group } ?: return@runCatching
@@ -263,13 +293,17 @@ fun HostsScreen() {
             for (g in shown) {
                 groupSection(
                     g, drag,
-                    title = g.name.ifEmpty { if (named) t("No group") else null },
-                    settings = if (g.name.isNotEmpty()) ({ groupSettings = g }) else null,
-                    rename = if (canArrange && g.name.isNotEmpty()) ({ naming = Naming(g) }) else null,
+                    title = g.label.ifEmpty { if (named) t("No group") else null },
+                    settings = if (g.name.isNotEmpty()) ({ openSettings(g) }) else null,
+                    rename = if (canArrange && g.name.isNotEmpty()) ({ naming = Naming(g, Groups.parent(g.name)) }) else null,
                     delete = { deleteGroup(g) },
+                    addInside = { naming = Naming(null, g.name) },
+                    // While searching not all groups are there to tell where it can go.
+                    targets = if (q.isEmpty() && g.name.isNotEmpty()) (listOf("") + groupNames).filter { it != Groups.parent(g.name) && Groups.canMove(groupNames, g.name, it) } else emptyList(),
+                    move = { moveGroup(g, it) },
                 ) {
                     // An empty group: the gap of a host dragged over it takes the hint's place.
-                    if (g.hosts.isEmpty() && drag.target?.group != g.key) {
+                    if (g.hosts.isEmpty() && (!g.inner || drag.active) && drag.target?.group != g.key) {
                         Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(16.dp, 10.dp), contentAlignment = Alignment.CenterStart) {
                             Text(t("Drag hosts here"), color = colors.secondary, fontSize = 15.sp)
                         }
@@ -317,14 +351,14 @@ fun HostsScreen() {
                 Text(t("Can't move hosts between vaults"), color = colors.label, fontSize = 15.sp)
             }
         }
-        UndoBar(deleted?.let { t("Deleted %@", it.label) }, Modifier.align(Alignment.BottomCenter)) {
+        UndoBar(deleted?.let { t(if (it is Deleted.SharedGroup && it.moved || it is Deleted.MineGroup && it.moved) "Moved %@" else "Deleted %@", it.label) }, Modifier.align(Alignment.BottomCenter)) {
             val d = deleted ?: return@UndoBar
             deleted = null
             scope.launch {
                 runCatching {
                     when (d) {
                         is Deleted.HostItem -> VaultData.save(d.vault, "hosts", d.host)
-                        is Deleted.SharedGroup -> Groups.restoreGroup(d.vault, d.name, d.record, d.members)
+                        is Deleted.SharedGroup -> Groups.undo(d.vault, d.undo)
                         is Deleted.MineGroup -> Groups.saveLayout(d.vault, d.layout)
                     }
                 }.onFailure { Hud.error(AppModel.describe(it)) }
@@ -339,14 +373,20 @@ fun HostsScreen() {
     if (joining) SyncJoinSheet { joining = false }
     groupSettings?.let { g -> vault?.let { v -> GroupSettingsSheet(v, g) { groupSettings = null } } }
     naming?.let { n ->
-        GroupNameDialog(n.from?.name ?: "", close = { naming = null }) { name ->
+        GroupNameDialog(n.from?.label ?: "", close = { naming = null }) { typed ->
             val v = vault ?: return@GroupNameDialog
             val from = n.from
+            val name = Groups.joined(n.parent, Groups.clean(typed))
             naming = null
+            // Renamed, it takes the groups inside it along: they must not end up among those of another.
+            if (if (from != null) Groups.exists(groupNames.filter { !Groups.within(it, from.name) }, name) else groupNames.any { it.equals(name, ignoreCase = true) }) {
+                Hud.error(t("There is already a group with this name"))
+                return@GroupNameDialog
+            }
             scope.launch {
                 runCatching {
                     when {
-                        mine && from?.mine != null -> Groups.saveLayout(v.id, Groups.mineRename(v.layout!!, from.mine.id, name))
+                        mine && from != null -> Groups.saveLayout(v.id, Groups.mineRename(v.layout!!, from.name, name))
                         mine -> Groups.saveLayout(v.id, Groups.mineAdd(v.layout!!, name))
                         from != null -> Groups.renameGroup(v.id, from.name, name)
                         else -> Groups.addGroup(v.id, name)
@@ -389,14 +429,15 @@ private fun VaultChips(vaults: List<VaultHosts>, current: VaultHosts, drag: Host
 }
 
 /** A group of hosts: its header (its menu behind "…" or a hold, for a named group) and its rows. */
-private fun LazyListScope.groupSection(g: ListedGroup, drag: HostDrag, title: String?, settings: (() -> Unit)?, rename: (() -> Unit)?, delete: () -> Unit, rows: @Composable () -> Unit) {
+private fun LazyListScope.groupSection(g: ListedGroup, drag: HostDrag, title: String?, settings: (() -> Unit)?, rename: (() -> Unit)?, delete: () -> Unit, addInside: () -> Unit, targets: List<String>, move: (String) -> Unit, rows: @Composable () -> Unit) {
     item(key = g.key) {
         var top by remember { mutableStateOf(0f) }
         var open by remember { mutableStateOf(false) }
+        var moving by remember { mutableStateOf(false) }
         DisposableEffect(g.key) { onDispose { drag.sectionGone(g.key) } }
         // Groups come and go at once (another vault, a host moved out of its last place: fading, it
         // would show that host again); the rest move to their places.
-        Column(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).padding(horizontal = 16.dp).padding(top = if (title != null) 18.dp else 22.dp).onGloballyPositioned { top = it.positionInRoot().y }) {
+        Column(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).padding(horizontal = 16.dp).padding(start = (16 * g.depth.coerceAtMost(4)).dp, top = if (g.depth > 0) 10.dp else if (title != null) 18.dp else 22.dp).onGloballyPositioned { top = it.positionInRoot().y }) {
             if (title != null) {
                 val named = settings != null
                 Box {
@@ -422,9 +463,18 @@ private fun LazyListScope.groupSection(g: ListedGroup, drag: HostDrag, title: St
                             DropdownMenu(open, { open = false }) {
                                 DropdownMenuItem({ Text(t("Settings")) }, { open = false; settings?.invoke() }, leadingIcon = menuIcon("Settings"))
                                 if (rename != null) {
+                                    DropdownMenuItem({ Text(t("New group inside")) }, { open = false; addInside() }, leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) })
                                     DropdownMenuItem({ Text(t("Rename")) }, { open = false; rename() }, leadingIcon = menuIcon("Rename"))
+                                    if (targets.isNotEmpty()) DropdownMenuItem({ Text(t("Move to group")) }, { open = false; moving = true }, leadingIcon = { Icon(Icons.Outlined.Folder, null) })
                                     DropdownMenuItem({ Text(t("Delete"), color = colors.red) }, { open = false; delete() }, leadingIcon = menuIcon("Delete"))
                                 }
+                            }
+                            // Where the group can go, as the tree it goes into.
+                            DropdownMenu(moving, { moving = false }) {
+                                for (to in targets) DropdownMenuItem(
+                                    { Text(if (to.isEmpty()) t("Top level") else Groups.leaf(to), Modifier.padding(start = (16 * (Groups.up(to).size - 1).coerceAtLeast(0)).dp)) },
+                                    { moving = false; move(to) },
+                                )
                             }
                         }
                     }

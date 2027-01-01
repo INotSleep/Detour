@@ -421,6 +421,10 @@
 "Shared groups" = "Спільні";
 "My groups" = "Мої";
 "New group" = "Нова група";
+"New group inside" = "Нова група всередині";
+"Top level" = "Верхній рівень";
+"Moved %@" = "Переміщено: %@";
+"There is already a group with this name" = "Група з такою назвою вже є";
 "Drag hosts here" = "Перетягніть сюди хости";
 "No group" = "Без групи";
 "Can't move hosts between vaults" = "Хости не можна переносити між сховищами";

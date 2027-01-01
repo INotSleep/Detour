@@ -31,6 +31,7 @@ pub const LANG: T = T {
     unknown_tunnel: "Немає такого тунелю",
     unknown_proxy: "Немає такого проксі",
     unknown_group: "Немає такої групи",
+    which_group: "Яка з них? Вкажіть повний шлях",
     group_exists: "Така група вже є",
     group_added: "Групу додано",
     group_saved: "Збережено",

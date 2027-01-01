@@ -298,7 +298,22 @@ fn between(a: Option<f64>, b: Option<f64>) -> f64 {
 
 /// A group named by the person: its name as the vault has it.
 fn find_group(d: &Value, name: &str) -> Res<String> {
-    ordered_groups(d, true).into_iter().map(|(g, _)| g).find(|g| !g.is_empty() && g.eq_ignore_ascii_case(name)).ok_or_else(|| Fail(format!("{}: {name}", t().unknown_group)))
+    named_group(&group_names(d), name)
+}
+
+/// A group by its whole path, or by its own name when only one is called that. One that only the
+/// groups inside it name counts as well.
+fn named_group(names: &[String], name: &str) -> Res<String> {
+    let all: Vec<String> = groups::tree(names).into_iter().map(|b| b.name).collect();
+    let name = groups::clean(name);
+    if let Some(g) = all.iter().find(|g| g.to_lowercase() == name.to_lowercase()) {
+        return Ok(g.clone());
+    }
+    match all.iter().filter(|g| groups::leaf(g).to_lowercase() == name.to_lowercase()).collect::<Vec<_>>()[..] {
+        [one] => Ok(one.clone()),
+        [] => fail(format!("{}: {name}", t().unknown_group)),
+        ref many => fail(format!("{}\n{}", t().which_group, many.iter().map(|g| format!("  {g}")).collect::<Vec<_>>().join("\n"))),
+    }
 }
 
 /// Gives every named group a record, so each has a place to keep.
@@ -316,6 +331,20 @@ fn with_records(next: &mut Value) {
             list.push(json!({ "id": detour_core::new_id(), "name": name, "order": last + n }));
         }
     }
+}
+
+/// The same for a group that only the groups inside it name: its record goes where it stands.
+fn with_record(next: &mut Value, name: &str) {
+    with_records(next);
+    let list = next["groups"].as_array_mut().unwrap();
+    if list.iter().any(|g| s(&g["name"]) == name) {
+        return;
+    }
+    let mut orders: Vec<(f64, bool)> = list.iter().map(|g| (g["order"].as_f64().unwrap_or(0.0), groups::within(&s(&g["name"]), name))).collect();
+    orders.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let at = orders.iter().position(|(_, inside)| *inside).unwrap_or(orders.len());
+    let order = between(at.checked_sub(1).map(|i| orders[i].0), orders.get(at).map(|o| o.0));
+    list.push(json!({ "id": detour_core::new_id(), "name": name, "order": order }));
 }
 
 /// Groups in order with their hosts, and the proxy and login each one gives its hosts:
@@ -355,9 +384,22 @@ pub async fn groups(ctx: &Ctx, mine: bool) -> Res<()> {
         print_json(&json!(out));
         return Ok(());
     }
-    let rows = rows.into_iter().map(|(g, n, _, proxy, login)| vec![if g.is_empty() { t().no_group.to_string() } else { g }, n.to_string(), proxy, login]).collect();
-    table(&t().headers_groups, rows);
+    table(&t().headers_groups, tree_rows(&rows));
     Ok(())
+}
+
+/// The groups' table: a tree, each group under the one it is in, its hosts counted with those of
+/// the groups inside. A row is a group's name, its hosts, their names, its proxy and login.
+fn tree_rows(rows: &[(String, usize, Vec<String>, String, String)]) -> Vec<Vec<String>> {
+    let names: Vec<String> = rows.iter().map(|r| r.0.clone()).filter(|g| !g.is_empty()).collect();
+    let mut shown: Vec<Vec<String>> = Vec::new();
+    for b in groups::tree(&names) {
+        let total: usize = rows.iter().filter(|r| groups::within(&r.0, &b.name)).map(|r| r.1).sum();
+        let (proxy, login) = rows.iter().find(|r| r.0 == b.name).map(|r| (r.3.clone(), r.4.clone())).unwrap_or_default();
+        shown.push(vec![format!("{}{}", "  ".repeat(b.depth), groups::leaf(&b.name)), total.to_string(), proxy, login]);
+    }
+    shown.extend(rows.iter().filter(|r| r.0.is_empty()).map(|r| vec![t().no_group.to_string(), r.1.to_string(), r.3.clone(), r.4.clone()]));
+    shown
 }
 
 /// Proxies a group may use: this vault's, then this person's own (for a team), each with its vault.
@@ -445,6 +487,7 @@ async fn layout_put(ctx: &Ctx, layout: &Value) -> Res<()> {
 
 pub async fn mine_group_add(ctx: &Ctx, name: &str) -> Res<()> {
     let (_, mut layout) = mine_of(ctx).await?;
+    let name = &groups::clean(name);
     if find_mine(&layout, name).is_some() {
         return fail(format!("{}: {name}", t().group_exists));
     }
@@ -455,6 +498,20 @@ pub async fn mine_group_add(ctx: &Ctx, name: &str) -> Res<()> {
     Ok(())
 }
 
+/// Gives a group of mine that only the groups inside it name a place of its own; returns its name.
+fn mine_group(layout: &mut Value, name: &str) -> Res<String> {
+    if let Some(i) = find_mine(layout, name) {
+        return Ok(s(&layout["groups"][i]["name"]));
+    }
+    let g = named_group(&mine_names(layout), name)?;
+    if find_mine(layout, &g).is_none() {
+        let list = layout["groups"].as_array_mut().unwrap();
+        let at = list.iter().position(|x| groups::within(&s(&x["name"]), &g)).unwrap_or(list.len());
+        list.insert(at, json!({ "id": detour_core::new_id(), "name": g, "hosts": [] }));
+    }
+    Ok(g)
+}
+
 /// The names of my groups (never my "No group").
 fn mine_names(layout: &Value) -> Vec<String> {
     layout["groups"].as_array().into_iter().flatten().map(|g| s(&g["name"])).filter(|n| !n.is_empty()).collect()
@@ -462,8 +519,7 @@ fn mine_names(layout: &Value) -> Vec<String> {
 
 pub async fn mine_group_rename(ctx: &Ctx, name: &str, to: &str) -> Res<()> {
     let (_, mut layout) = mine_of(ctx).await?;
-    let i = find_mine(&layout, name).ok_or_else(|| Fail(format!("{}: {name}", t().unknown_group)))?;
-    let from = s(&layout["groups"][i]["name"]);
+    let from = mine_group(&mut layout, name)?;
     let to = groups::clean(to);
     may_be_named(&mine_names(&layout), &from, &to)?;
     rename_groups(&mut layout, |n| groups::within(n, &from).then(|| groups::rebased(n, &from, &to)));
@@ -474,7 +530,8 @@ pub async fn mine_group_rename(ctx: &Ctx, name: &str, to: &str) -> Res<()> {
 
 pub async fn mine_group_rm(ctx: &Ctx, name: &str) -> Res<()> {
     let (_, mut layout) = mine_of(ctx).await?;
-    let i = find_mine(&layout, name).ok_or_else(|| Fail(format!("{}: {name}", t().unknown_group)))?;
+    let from = mine_group(&mut layout, name)?;
+    let i = find_mine(&layout, &from).expect("just found");
     let removed = mine_removed(&mut layout, i);
     layout_put(ctx, &layout).await?;
     eprintln!("{}: {removed}", t().mine_group_removed);
@@ -502,10 +559,9 @@ fn mine_removed(layout: &mut Value, i: usize) -> String {
 
 pub async fn mine_group_move(ctx: &Ctx, name: &str, into: Option<&str>, before: Option<&str>) -> Res<()> {
     let (_, mut layout) = mine_of(ctx).await?;
-    let named = |g: &str| find_mine(&layout, g).map(|i| s(&layout["groups"][i]["name"])).ok_or_else(|| Fail(format!("{}: {g}", t().unknown_group)));
-    let from = named(name)?;
-    let before = before.map(named).transpose()?;
-    let into = into.map(|g| if is_none(g) { Ok(String::new()) } else { named(g) }).transpose()?;
+    let from = mine_group(&mut layout, name)?;
+    let before = before.map(|b| mine_group(&mut layout, b)).transpose()?;
+    let into = into.map(|g| if is_none(g) { Ok(String::new()) } else { mine_group(&mut layout, g) }).transpose()?;
     let to = mine_moved(&mut layout, &from, into.as_deref(), before.as_deref())?;
     layout_put(ctx, &layout).await?;
     eprintln!("{}: {}", t().group_saved, crate::conn::visible(&to));
@@ -666,11 +722,18 @@ pub async fn group_set(ctx: &Ctx, name: &str, o: GroupOpts) -> Res<()> {
             p["newPassword"] = json!(secret(t().host_password)?);
         }
         ctx.c.call("group_prefs_set", json!({ "prefs": p, "drop": false })).await?;
+        // Settings go along with their group's record when it is renamed.
+        if ctx.vault == PERSONAL && !d["groups"].as_array().into_iter().flatten().any(|g| s(&g["name"]) == group) {
+            let mut next = d.clone();
+            with_record(&mut next, &group);
+            put(ctx, &d, &next).await?;
+        }
     }
     if let Some(n) = &o.team_proxy {
         let proxy = find_proxy(n, true)?;
+        let d = data(ctx).await?;
         let mut next = d.clone();
-        with_records(&mut next);
+        with_record(&mut next, &group);
         for g in next["groups"].as_array_mut().unwrap() {
             if s(&g["name"]) == group {
                 g["proxyId"] = proxy.as_ref().filter(|(v, _)| v.is_some()).map(|(_, id)| json!(id)).unwrap_or(Value::Null);
@@ -686,7 +749,7 @@ pub async fn group_set(ctx: &Ctx, name: &str, o: GroupOpts) -> Res<()> {
 pub async fn group_add(ctx: &Ctx, name: &str) -> Res<()> {
     let base = data(ctx).await?;
     let name = &groups::clean(name);
-    if find_group(&base, name).is_ok() {
+    if group_names(&base).iter().any(|g| g.to_lowercase() == name.to_lowercase()) {
         return fail(format!("{}: {name}", t().group_exists));
     }
     let mut next = base.clone();
@@ -808,6 +871,8 @@ pub async fn host_move(ctx: &Ctx, name: &str, group: Option<&str>, before: Optio
     let id = s(&host["id"]);
     let target = match group {
         Some(g) if g.is_empty() || g.eq_ignore_ascii_case("none") => String::new(),
+        // A group there is, by its path or own name; a name new to the vault makes one.
+        Some(g) if groups::tree(&group_names(&base)).iter().any(|b| groups::leaf(&b.name).to_lowercase() == groups::leaf(&groups::clean(g)).to_lowercase() && !groups::clean(g).contains(groups::SEPARATOR)) => find_group(&base, g)?,
         Some(g) => find_group(&base, g).unwrap_or_else(|_| groups::clean(g)),
         None => group_of(&host),
     };
@@ -2067,5 +2132,26 @@ mod tests {
         assert_eq!(mine_moved(&mut l, "A", Some("C"), None).ok().unwrap(), "C / A");
         assert_eq!(shown(&l), "C:3;C / A:1;C / A / B:2;C / A / B / D:4;:5");
         assert!(mine_moved(&mut l, "C", Some("C / A"), None).is_err());
+    }
+
+    #[test]
+    fn a_group_is_found_by_its_path_or_its_own_name() {
+        let names = ["A / Web", "B / Web", "B / Db"].map(String::from);
+        let found = |n: &str| named_group(&names, n).ok();
+        assert_eq!(found("a / web").as_deref(), Some("A / Web"));
+        assert_eq!(found("db").as_deref(), Some("B / Db"));
+        assert_eq!(found("b").as_deref(), Some("B"), "only the groups inside it name it");
+        assert_eq!((found("web"), found("nope")), (None, None), "two are called that");
+        let mut d = json!({ "hosts": [], "groups": [{ "id": "1", "name": "Q", "order": 1.0 }, { "id": "2", "name": "B / Db", "order": 2.0 }] });
+        with_record(&mut d, "B");
+        assert_eq!((d["groups"][2]["name"].as_str(), d["groups"][2]["order"].as_f64()), (Some("B"), Some(1.5)));
+    }
+
+    #[test]
+    fn groups_list_as_a_tree() {
+        let row = |g: &str, n: usize, proxy: &str| (g.to_string(), n, vec![], proxy.to_string(), String::new());
+        let shown = tree_rows(&[row("Work / Web", 2, "corp"), row("Home", 1, ""), row("Work / Web / Edge", 3, ""), row("", 4, "")]);
+        let lines: Vec<String> = shown.iter().map(|r| format!("{} {} {}", r[0], r[1], r[2]).trim_end().to_string()).collect();
+        assert_eq!(lines, ["Work 5", "  Web 5 corp", "    Edge 3", "Home 1", &format!("{} 4", t().no_group)]);
     }
 }

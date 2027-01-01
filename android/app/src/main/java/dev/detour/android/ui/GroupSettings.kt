@@ -115,6 +115,9 @@ fun GroupSettingsSheet(vault: VaultHosts, group: ListedGroup, close: () -> Unit)
         scope.launch {
             try {
                 Core.call("group_prefs_set", mapOf("prefs" to prefs, "drop" to empty))
+                // Settings go along with their group's record when it is renamed: a group that only its
+                // hosts or the groups inside it name gets one, from those who may give it.
+                if (group.mine == null && vault.canManage && vault.groups.none { it.name == group.name } && (!empty || teamProxy != teamProxyBefore)) dev.detour.android.core.Groups.addGroup(vault.id, group.name)
                 if (teamProxyShown && teamProxy != teamProxyBefore) {
                     VaultData.edit(vault.id) { v ->
                         val groups = v["groups"].list().map { it.obj().toMutableMap() }.toMutableList()

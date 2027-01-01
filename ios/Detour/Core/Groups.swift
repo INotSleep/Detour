@@ -10,8 +10,14 @@ struct ListedGroup: Identifiable {
     /// A group of this person's own grouping.
     var mine: MyGroup?
     let hosts: [Host]
+    /// In the tree of groups: how many it is inside, whether there are groups inside it, and whether only those name it.
+    var depth = 0
+    var inner = false
+    var implied = false
 
     var id: String { key }
+    /// Its own name, without those it is in.
+    var label: String { Groups.leaf(name) }
 }
 
 /// Groups of hosts in their order and moving hosts around, as the desktop app does
@@ -35,6 +41,79 @@ enum Groups {
             n = String(n[..<r.lowerBound])
         }
         return out
+    }
+
+    private static let separator = " / "
+
+    /// The group a group is in; "" at the top.
+    static func parent(_ name: String) -> String { up(name).dropFirst().first ?? "" }
+    /// A group's own name, without those it is in.
+    static func leaf(_ name: String) -> String { let p = parent(name); return p.isEmpty ? name : String(name.dropFirst(p.count + separator.count)) }
+    static func joined(_ parent: String, _ leaf: String) -> String { parent.isEmpty ? leaf : parent + separator + leaf }
+    /// Whether `name` is `group` or a group inside it.
+    static func within(_ name: String, _ group: String) -> Bool { name == group || name.hasPrefix(group + separator) }
+    /// `name` after the group `from` became `to`.
+    static func rebase(_ name: String, _ from: String, _ to: String) -> String { within(name, from) ? to + name.dropFirst(from.count) : name }
+
+    /// A path as typed, tidied: no empty names in it, one space around each slash that parts them.
+    static func clean(_ typed: String) -> String {
+        let chars = Array(typed.trimmingCharacters(in: .whitespacesAndNewlines))
+        var names = [""]
+        for (i, c) in chars.enumerated() {
+            let apart = (i == 0 || chars[i - 1].isWhitespace) && (i + 1 == chars.count || chars[i + 1].isWhitespace)
+            if c == "/", chars.count > 1, apart { names.append("") } else { names[names.count - 1].append(c) }
+        }
+        return names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: separator)
+    }
+
+    /// Whether there is such a group: named, or only groups inside it are. Case aside, as people read names.
+    static func exists(_ names: [String], _ name: String) -> Bool { names.contains { within($0.lowercased(), name.lowercased()) } }
+    /// Whether a group can go into `parent`: not into itself, nor where there is one of its name.
+    static func canMove(_ names: [String], _ name: String, into parent: String) -> Bool { !within(parent, name) && !exists(names, joined(parent, leaf(name))) }
+
+    /// The new names of the groups inside `name` when it is removed: they move one level up. One that
+    /// has a namesake there gets a number: joined with it, its hosts would log in the way of the other.
+    static func lifted(_ names: [String], _ name: String) -> [String: String] {
+        let above = parent(name)
+        let rest = names.filter { !within($0, name) }
+        var moved: [String: String] = [:]
+        var out: [String: String] = [:]
+        for n in names where n != name && within(n, name) {
+            guard let child = up(n).first(where: { parent($0) == name }) else { continue }
+            if moved[child] == nil {
+                let to = joined(above, leaf(child))
+                var free = to, i = 2
+                while exists(rest + Array(moved.values), free) { free = "\(to) \(i)"; i += 1 }
+                moved[child] = free
+            }
+            out[n] = rebase(n, child, moved[child]!)
+        }
+        return out
+    }
+
+    /// Groups as a tree, each followed by those inside it; of one level, in the order they are listed.
+    static func tree(_ listed: [ListedGroup]) -> [ListedGroup] {
+        let named = Dictionary(listed.filter { !$0.name.isEmpty }.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        // A group stands where it is listed; one that isn't, where the first group inside it is.
+        var place: [String: Int] = [:]
+        for (i, g) in listed.enumerated() {
+            for n in up(g.name) {
+                if n == g.name { place[n] = i } else if named[n] == nil, place[n] == nil { place[n] = i }
+            }
+        }
+        let inside = Dictionary(grouping: place.keys, by: parent).mapValues { $0.sorted { place[$0]! < place[$1]! } }
+        var out: [ListedGroup] = []
+        func add(_ name: String, _ depth: Int) {
+            let children = inside[name] ?? []
+            var g = named[name] ?? ListedGroup(key: "i:\(name)", name: name, hosts: [])
+            g.depth = depth
+            g.inner = !children.isEmpty
+            g.implied = named[name] == nil
+            out.append(g)
+            for c in children { add(c, depth + 1) }
+        }
+        for n in inside[""] ?? [] { add(n, 0) }
+        return out + listed.filter { $0.name.isEmpty }
     }
 
     static func isNoGroup(_ g: String) -> Bool { g.isEmpty || g == "Без группы" || g == "No group" }
@@ -156,51 +235,116 @@ enum Groups {
         return groups
     }
 
-    /// A new empty group, last.
+    private static func order(_ g: JSON) -> Double { (g["order"] as? NSNumber)?.doubleValue ?? 0 }
+    private static func name(_ g: JSON) -> String { g["name"] as? String ?? "" }
+    private static func names(_ v: JSON) -> [String] {
+        var seen = Set<String>()
+        return ((v["groups"] as? [JSON] ?? []).map(name) + (v["hosts"] as? [JSON] ?? []).map(nameOf)).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// Gives a vault's groups other names: their records and their hosts.
+    private static func rename(_ v: inout JSON, _ to: (String) -> String) {
+        v["groups"] = (v["groups"] as? [JSON] ?? []).map { g in var g = g; g["name"] = to(name(g)); return g }
+        v["hosts"] = (v["hosts"] as? [JSON] ?? []).map { h in
+            var h = h
+            let n = nameOf(h)
+            if !n.isEmpty, to(n) != n { h["group"] = to(n) }
+            return h
+        }
+    }
+
+    /// A new group, last; one that only groups inside it named gets a record where it stands, and
+    /// one that has a record keeps it.
     static func addGroup(_ vault: String, _ name: String) async throws {
         try await VaultData.edit(vault) { v in
             var groups = withRecords(v)
-            let last = max(0, groups.compactMap { ($0["order"] as? NSNumber)?.doubleValue }.max() ?? 0)
-            groups.append(["id": PersonalVault.newId(), "name": name, "order": last + 1])
+            if !groups.contains(where: { Self.name($0) == name }) {
+                let sorted = groups.sorted { order($0) < order($1) }
+                let at = sorted.firstIndex { within(Self.name($0), name) } ?? sorted.count
+                let place = between(at > 0 ? order(sorted[at - 1]) : nil, at < sorted.count ? order(sorted[at]) : nil)
+                groups.append(["id": PersonalVault.newId(), "name": name, "order": place])
+            }
             v["groups"] = groups
         }
     }
 
-    /// Renames a group and the group of its hosts.
+    /// A change of the groups, to be taken back: what each group and host was, and what it became.
+    struct Undo {
+        fileprivate var groups: [JSON] = []
+        fileprivate var hosts: [String: String] = [:]
+        fileprivate var groupsAfter: [String: JSON] = [:]
+        fileprivate var hostsAfter: [String: String] = [:]
+    }
+
+    private static func groupsOfHosts(_ v: JSON) -> [String: String] {
+        Dictionary((v["hosts"] as? [JSON] ?? []).compactMap { h in (h["id"] as? String).map { ($0, nameOf(h)) } }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private static func change(_ vault: String, _ edit: (inout JSON) -> Void) async throws -> Undo {
+        var undo = Undo()
+        try await VaultData.edit(vault) { v in
+            undo.groups = v["groups"] as? [JSON] ?? []
+            undo.hosts = groupsOfHosts(v)
+            edit(&v)
+            undo.groupsAfter = Dictionary((v["groups"] as? [JSON] ?? []).compactMap { g in (g["id"] as? String).map { ($0, g) } }, uniquingKeysWith: { a, _ in a })
+            undo.hostsAfter = groupsOfHosts(v)
+        }
+        return undo
+    }
+
+    /// Takes a change back: what still is as it left it goes to what it was; what changed since stays.
+    static func undo(_ vault: String, _ u: Undo) async throws {
+        try await VaultData.edit(vault) { v in
+            let was = Dictionary(u.groups.compactMap { g in (g["id"] as? String).map { ($0, g) } }, uniquingKeysWith: { a, _ in a })
+            let now = v["groups"] as? [JSON] ?? []
+            let back = now.map { g -> JSON in
+                guard let id = g["id"] as? String, let b = was[id], let a = u.groupsAfter[id] else { return g }
+                var g = g
+                if name(a) != name(b), name(g) == name(a) { g["name"] = name(b) }
+                if order(a) != order(b), order(g) == order(a) { g["order"] = order(b) }
+                return g
+            }
+            let here = Set(now.compactMap { $0["id"] as? String })
+            v["groups"] = back + u.groups.filter { g in (g["id"] as? String).map { u.groupsAfter[$0] == nil && !here.contains($0) } ?? false }
+            v["hosts"] = (v["hosts"] as? [JSON] ?? []).map { h in
+                var h = h
+                if let id = h["id"] as? String, let b = u.hosts[id], let a = u.hostsAfter[id], a != b, nameOf(h) == a { h["group"] = b }
+                return h
+            }
+        }
+    }
+
+    /// Renames a group (its whole path), with the groups inside it and the hosts of all of them.
     static func renameGroup(_ vault: String, from: String, to: String) async throws {
-        try await VaultData.edit(vault) { v in
-            v["groups"] = (v["groups"] as? [JSON] ?? []).map { g in var g = g; if g["name"] as? String == from { g["name"] = to }; return g }
-            v["hosts"] = (v["hosts"] as? [JSON] ?? []).map { h in var h = h; if nameOf(h) == from { h["group"] = to }; return h }
+        _ = try await change(vault) { v in rename(&v) { rebase($0, from, to) } }
+    }
+
+    /// Moves a group, with those inside it, into another (`parent`; "": to the top), last there.
+    static func moveGroup(_ vault: String, _ group: String, into parent: String) async throws -> Undo {
+        try await change(vault) { v in
+            let to = joined(parent, leaf(group))
+            v["groups"] = withRecords(v)
+            rename(&v) { rebase($0, group, to) }
+            let sorted = (v["groups"] as? [JSON] ?? []).sorted { order($0) < order($1) }
+            let branch = sorted.filter { within(name($0), to) }, rest = sorted.filter { !within(name($0), to) }
+            let at = parent.isEmpty ? rest.count : (rest.lastIndex { within(name($0), parent) }.map { $0 + 1 } ?? rest.count)
+            // Next to each other between the two: an older version lists them all in one row.
+            let n = Double(branch.count)
+            let high = at < rest.count ? order(rest[at]) : nil
+            let low = at > 0 ? order(rest[at - 1]) : (high ?? n + 1) - n - 1
+            let step = high.map { ($0 - low) / (n + 1) } ?? 1
+            var places: [String: Double] = [:]
+            for (i, g) in branch.enumerated() { if let id = g["id"] as? String { places[id] = low + step * Double(i + 1) } }
+            v["groups"] = (v["groups"] as? [JSON] ?? []).map { g in var g = g; if let id = g["id"] as? String, let o = places[id] { g["order"] = o }; return g }
         }
     }
 
-    /// Removes a group; its hosts go to no group. Returns its record and its hosts, for Undo.
-    static func removeGroup(_ vault: String, _ name: String) async throws -> (record: JSON?, members: [String]) {
-        var record: JSON?
-        var members: [String] = []
-        try await VaultData.edit(vault) { v in
-            let groups = v["groups"] as? [JSON] ?? []
-            record = groups.first { $0["name"] as? String == name }
-            v["groups"] = groups.filter { $0["name"] as? String != name }
-            v["hosts"] = (v["hosts"] as? [JSON] ?? []).map { h in
-                var h = h
-                if nameOf(h) == name { members.append(h["id"] as? String ?? ""); h["group"] = "" }
-                return h
-            }
-        }
-        return (record, members)
-    }
-
-    /// Undoes `removeGroup`.
-    static func restoreGroup(_ vault: String, _ name: String, record: JSON?, members: [String]) async throws {
-        try await VaultData.edit(vault) { v in
-            let groups = v["groups"] as? [JSON] ?? []
-            if let record, !groups.contains(where: { $0["name"] as? String == name }) { v["groups"] = groups + [record] }
-            v["hosts"] = (v["hosts"] as? [JSON] ?? []).map { h in
-                var h = h
-                if let id = h["id"] as? String, members.contains(id) { h["group"] = name }
-                return h
-            }
+    /// Removes a group: its hosts and the groups inside it move one level up.
+    static func removeGroup(_ vault: String, _ group: String) async throws -> Undo {
+        try await change(vault) { v in
+            let lift = lifted(names(v), group)
+            v["groups"] = (v["groups"] as? [JSON] ?? []).filter { name($0) != group }
+            rename(&v) { $0 == group ? parent(group) : lift[$0] ?? $0 }
         }
     }
 
@@ -233,6 +377,40 @@ enum Groups {
     }
 
     static func mineAdd(_ layout: [MyGroup], _ name: String) -> [MyGroup] { layout + [MyGroup(id: PersonalVault.newId(), name: name, hosts: [])] }
-    static func mineRename(_ layout: [MyGroup], _ id: String, _ name: String) -> [MyGroup] { layout.map { $0.id == id ? MyGroup(id: $0.id, name: name, hosts: $0.hosts) : $0 } }
-    static func mineRemove(_ layout: [MyGroup], _ id: String) -> [MyGroup] { layout.filter { $0.id != id } }
+
+    /// My grouping with a group of its own where only a path named it, and that group.
+    static func mineReal(_ layout: [MyGroup], _ name: String) -> (layout: [MyGroup], group: MyGroup) {
+        if let g = layout.first(where: { $0.name == name }) { return (layout, g) }
+        let g = MyGroup(id: PersonalVault.newId(), name: name, hosts: [])
+        var next = layout
+        next.insert(g, at: layout.firstIndex { within($0.name, name) } ?? layout.count)
+        return (next, g)
+    }
+
+    /// Renames a group of mine (its whole path), with those inside it.
+    static func mineRename(_ layout: [MyGroup], from: String, to: String) -> [MyGroup] {
+        layout.map { $0.name.isEmpty ? $0 : MyGroup(id: $0.id, name: rebase($0.name, from, to), hosts: $0.hosts) }
+    }
+
+    /// Moves a group of mine, with those inside it, into another (`parent`; "": to the top), last there.
+    static func mineMove(_ layout: [MyGroup], _ name: String, into parent: String) -> [MyGroup] {
+        let to = joined(parent, leaf(name))
+        let all = mineRename(layout, from: name, to: to)
+        let branch = all.filter { !$0.name.isEmpty && within($0.name, to) }
+        var rest = all.filter { $0.name.isEmpty || !within($0.name, to) }
+        let last = parent.isEmpty ? nil : rest.lastIndex { !$0.name.isEmpty && within($0.name, parent) }
+        rest.insert(contentsOf: branch, at: last.map { $0 + 1 } ?? rest.firstIndex { $0.name.isEmpty } ?? rest.count)
+        return rest
+    }
+
+    /// Removes a group of mine: its hosts and the groups inside it move one level up, from the top to "No group".
+    static func mineRemove(_ layout: [MyGroup], _ name: String) -> [MyGroup] {
+        let lift = lifted(layout.map(\.name).filter { !$0.isEmpty }, name)
+        let hosts = layout.filter { $0.name == name }.flatMap(\.hosts)
+        let rest = layout.filter { $0.name != name }.map { MyGroup(id: $0.id, name: lift[$0.name] ?? $0.name, hosts: $0.hosts) }
+        let above = parent(name)
+        if above.isEmpty || hosts.isEmpty { return rest }
+        let (real, into) = mineReal(rest, above)
+        return real.map { $0.id == into.id ? MyGroup(id: $0.id, name: $0.name, hosts: $0.hosts + hosts) : $0 }
+    }
 }

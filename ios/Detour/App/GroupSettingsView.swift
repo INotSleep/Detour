@@ -158,6 +158,11 @@ struct GroupSettingsView: View {
         let empty = proxy.isEmpty && u.isEmpty && auth == "none"
         do {
             _ = try await Core.shared.call("group_prefs_set", ["prefs": prefs, "drop": empty])
+            // Settings go along with their group's record when it is renamed: a group that only its
+            // hosts or the groups inside it name gets one, from those who may give it.
+            if group.mine == nil, vault.canManage, !vault.groups.contains(where: { $0.name == group.name }), !empty || teamProxy != teamProxyBefore {
+                try await Groups.addGroup(vault.id, group.name)
+            }
             if teamProxyShown && teamProxy != teamProxyBefore {
                 let name = group.name, chosen = teamProxy
                 try await VaultData.edit(vault.id) { v in

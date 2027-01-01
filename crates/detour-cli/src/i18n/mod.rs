@@ -32,6 +32,7 @@ pub struct T {
     pub unknown_tunnel: &'static str,
     pub unknown_proxy: &'static str,
     pub unknown_group: &'static str,
+    pub which_group: &'static str,
     pub group_exists: &'static str,
     pub group_added: &'static str,
     pub group_saved: &'static str,

@@ -421,6 +421,10 @@
 "Shared groups" = "Compartidos";
 "My groups" = "Míos";
 "New group" = "Grupo nuevo";
+"New group inside" = "Nuevo grupo dentro";
+"Top level" = "Nivel superior";
+"Moved %@" = "%@ movido";
+"There is already a group with this name" = "Ya hay un grupo con ese nombre";
 "Drag hosts here" = "Arrastra hosts aquí";
 "No group" = "Sin grupo";
 "Can't move hosts between vaults" = "Los hosts no se pueden mover entre almacenes";
