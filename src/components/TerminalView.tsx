@@ -96,8 +96,11 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
 
   // Without a session what is typed answers a password prompt or connects again: no snippet goes there.
   useEffect(() => {
-    if (!session || !active) setSnippets(false);
-  }, [session, active]);
+    if (!snippets || (session && active)) return;
+    // Ended under the list: Enter connects again, so the terminal needs the keyboard.
+    if (active) closeSnippets();
+    else setSnippets(false);
+  }, [snippets, session, active, closeSnippets]);
 
   const sendSnippet = (command: string, run: boolean) => {
     const term = termRef.current;
