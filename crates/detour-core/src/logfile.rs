@@ -361,15 +361,19 @@ mod tests {
         init(&dir, "test");
         error("it broke\nat line 2");
         info("started");
+        // The log is the whole process's: tests that run beside this one may write to it too.
         let text = tail(&dir, 1 << 20);
-        let lines: Vec<&str> = text.lines().collect();
+        let lines: Vec<&str> = text.lines().filter(|l| l.ends_with("] it broke") || *l == "    at line 2" || l.ends_with("] started")).collect();
         assert_eq!(lines.len(), 3, "{text}");
         assert!(lines[0].contains(" error test[") && lines[0].ends_with("it broke"), "{text}");
         assert_eq!(lines[1], "    at line 2");
         assert!(lines[2].ends_with("] started"));
         assert_eq!(&lines[0][4..5], "-");
         // From the middle of a line, the tail starts at the next one.
-        assert!(tail(&dir, text.len() - 5).starts_with("    at line 2\n"));
+        let own = dir.join("own");
+        std::fs::create_dir_all(path(&own).parent().unwrap()).unwrap();
+        std::fs::write(path(&own), "one\ntwo\nthree\n").unwrap();
+        assert_eq!(tail(&own, 12), "two\nthree\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
