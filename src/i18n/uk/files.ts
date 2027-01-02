@@ -30,6 +30,7 @@ const uk: typeof en = {
   },
   pick: { title: "Підключитися до хоста", search: "Хост або адреса", nothingFound: "Нічого не знайдено", noHosts: "Хостів поки немає" },
   clearSelection: "Зняти виділення · Esc",
+  searchHere: "Пошук у папці",
   columns: { name: "Назва", size: "Розмір", modified: "Змінено", permissions: "Права" },
   newFolderName: "Нова папка",
   more: "Ще",

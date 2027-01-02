@@ -30,6 +30,7 @@ const es: typeof en = {
   },
   pick: { title: "Conectar a un host", search: "Host o dirección", nothingFound: "No se encontró nada", noHosts: "Aún no hay hosts" },
   clearSelection: "Quitar selección · Esc",
+  searchHere: "Buscar en esta carpeta",
   columns: { name: "Nombre", size: "Tamaño", modified: "Modificado", permissions: "Permisos" },
   newFolderName: "Nueva carpeta",
   more: "Más",

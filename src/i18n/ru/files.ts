@@ -30,6 +30,7 @@ const ru: typeof en = {
   },
   pick: { title: "Подключиться к хосту", search: "Хост или адрес", nothingFound: "Ничего не найдено", noHosts: "Хостов пока нет" },
   clearSelection: "Снять выделение · Esc",
+  searchHere: "Поиск в папке",
   columns: { name: "Имя", size: "Размер", modified: "Изменён", permissions: "Права" },
   newFolderName: "Новая папка",
   more: "Ещё",

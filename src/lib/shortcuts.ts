@@ -29,6 +29,7 @@ export const ACTIONS = {
   focusUp: { area: "terminal", keys: "Alt+Up" },
   focusDown: { area: "terminal", keys: "Alt+Down" },
   selectAll: { area: "files", keys: "Mod+A" },
+  searchFiles: { area: "files", keys: "Mod+F" },
   editPath: { area: "files", keys: "Mod+L" },
   refresh: { area: "files", keys: "F5" },
   rename: { area: "files", keys: "F2" },

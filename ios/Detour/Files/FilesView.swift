@@ -77,11 +77,20 @@ private struct FolderView: View {
     /// A link that turned out to be a folder.
     @State private var linked: String?
     @State private var flash: String?
+    @State private var query = ""
+
+    /// The folder's files with what is searched for in their names.
+    private var shown: [RemoteFile]? { entries?.filter { found($0.name) } }
+
+    private func found(_ name: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty || name.localizedCaseInsensitiveContains(q)
+    }
 
     var body: some View {
         List {
-            if let entries {
-                ForEach(entries) { f in row(f) }
+            if let shown {
+                ForEach(shown) { f in row(f) }
             }
         }
         .overlay {
@@ -95,10 +104,15 @@ private struct FolderView: View {
                 }
             } else if entries?.isEmpty == true {
                 ContentUnavailableView("Empty folder", systemImage: "folder")
+            } else if shown?.isEmpty == true {
+                ContentUnavailableView.search(text: query)
             }
         }
         .navigationTitle(path == "/" ? "/" : (path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -139,13 +153,18 @@ private struct FolderView: View {
         .alert("New folder", isPresented: $newFolder) {
             TextField("Name", text: $folderName)
             Button("Cancel", role: .cancel) {}
-            Button("Create") { Task { await act { try await files.mkdir(FilesSession.join(path, folderName)) } } }
+            Button("Create") {
+                // What was just made shows, whatever was searched for.
+                query = ""
+                Task { await act { try await files.mkdir(FilesSession.join(path, folderName)) } }
+            }
         }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
             Button("Rename") {
                 if let f = renaming, !newName.isEmpty, newName != f.name {
+                    if !found(newName) { query = "" }
                     Task { await act { try await files.rename(FilesSession.join(path, f.name), to: FilesSession.join(path, newName)) } }
                 }
             }

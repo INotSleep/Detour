@@ -30,6 +30,7 @@ const zh: typeof en = {
   },
   pick: { title: "连接到主机", search: "主机或地址", nothingFound: "未找到结果", noHosts: "还没有主机" },
   clearSelection: "取消选择 · Esc",
+  searchHere: "搜索此文件夹",
   columns: { name: "名称", size: "大小", modified: "修改时间", permissions: "权限" },
   newFolderName: "新建文件夹",
   more: "更多",

@@ -29,6 +29,7 @@ const en = {
   },
   pick: { title: "Connect to a host", search: "Host or address", nothingFound: "Nothing found", noHosts: "No hosts yet" },
   clearSelection: "Clear selection · Esc",
+  searchHere: "Search this folder",
   columns: { name: "Name", size: "Size", modified: "Modified", permissions: "Permissions" },
   newFolderName: "New folder",
   more: "More",

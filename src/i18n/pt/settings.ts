@@ -89,6 +89,7 @@ const pt: typeof en = {
       focusUp: "Painel acima",
       focusDown: "Painel abaixo",
       selectAll: "Selecionar tudo",
+      searchFiles: "Buscar na pasta",
       editPath: "Digitar um caminho",
       refresh: "Atualizar",
       rename: "Renomear",

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.ArrowCircleUp
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SubdirectoryArrowRight
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -93,10 +94,12 @@ import dev.detour.android.ui.Cell
 import dev.detour.android.ui.EmptyState
 import dev.detour.android.ui.Field
 import dev.detour.android.ui.ProminentButton
+import dev.detour.android.ui.SearchField
 import dev.detour.android.ui.colors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
+import java.text.Normalizer
 import java.util.Date
 
 /**
@@ -109,6 +112,7 @@ fun FilesView(files: FilesSession, modifier: Modifier = Modifier) {
     // What each folder of the stack listed and where it was scrolled, for going back to it.
     val listed = remember(files) { mutableStateMapOf<String, List<RemoteFile>>() }
     val scrolls = remember(files) { HashMap<String, LazyListState>() }
+    val queries = remember(files) { mutableStateMapOf<String, String>() }
 
     Column(modifier.fillMaxSize().background(colors.background)) {
         if (files.state == FilesSession.State.Ready && files.folders.isNotEmpty()) {
@@ -118,12 +122,15 @@ fun FilesView(files: FilesSession, modifier: Modifier = Modifier) {
                 val gone = files.folders.removeAt(files.folders.lastIndex)
                 listed.remove(gone)
                 scrolls.remove(gone)
+                queries.remove(gone)
             }
             BackHandler(enabled = files.folders.size > 1) { back() }
             key(path) {
                 FolderView(
                     files, path, listed,
                     scrolls.getOrPut(path) { LazyListState() },
+                    query = queries[path] ?: "",
+                    search = { queries[path] = it },
                     back = files.folders.getOrNull(files.folders.size - 2)?.let { folderTitle(it) },
                     onBack = { back() },
                     push = { files.folders.add(it) },
@@ -188,11 +195,16 @@ private fun FolderView(
     path: String,
     listed: SnapshotStateMap<String, List<RemoteFile>>,
     scroll: LazyListState,
+    query: String,
+    search: (String) -> Unit,
     back: String?,
     onBack: () -> Unit,
     push: (String) -> Unit,
 ) {
     val entries = listed[path]
+    val q = query.trim()
+    // The folder's files with what is searched for in their names.
+    val shown = remember(entries, q) { if (q.isEmpty()) entries else entries?.filter { plain(it.name).contains(plain(q)) } }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var opening by remember { mutableStateOf<String?>(null) }
@@ -297,6 +309,12 @@ private fun FolderView(
             }
         }
     }
+    if (!entries.isNullOrEmpty()) {
+        SearchField(query) {
+            search(it)
+            scope.launch { scroll.scrollToItem(0) }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         PullToRefreshBox(
             refreshing,
@@ -304,13 +322,13 @@ private fun FolderView(
             Modifier.fillMaxSize(),
         ) {
             LazyColumn(Modifier.fillMaxSize(), state = scroll) {
-                if (entries != null && entries.isNotEmpty()) {
+                if (shown != null && shown.isNotEmpty()) {
                     item { Spacer(Modifier.height(16.dp)) }
-                    itemsIndexed(entries, key = { _, f -> f.name }) { i, f ->
+                    itemsIndexed(shown, key = { _, f -> f.name }) { i, f ->
                         // Deleted, renamed or new: the others move to their places, it fades.
                         Box(Modifier.animateItem()) {
                         FileRow(
-                            f, first = i == 0, last = i == entries.lastIndex, busy = opening == f.name,
+                            f, first = i == 0, last = i == shown.lastIndex, busy = opening == f.name,
                             open = { open(f) },
                             rename = { renaming = f },
                             copyPath = { Clipboard.copy(FilesSession.join(path, f.name)) },
@@ -330,7 +348,7 @@ private fun FolderView(
                         }
                     }
                 } else if (entries != null) {
-                    item { EmptyState(Icons.Outlined.Folder, t("Empty folder")) }
+                    item { if (entries.isEmpty()) EmptyState(Icons.Outlined.Folder, t("Empty folder")) else EmptyState(Icons.Outlined.Search, t("No results")) }
                 }
             }
             if (entries == null && error == null) {
@@ -350,12 +368,17 @@ private fun FolderView(
 
     if (newFolder) {
         NameDialog(t("New folder"), "", t("Create"), { newFolder = false }) { name ->
+            // What was just made shows, whatever was searched for.
+            search("")
             act { files.mkdir(FilesSession.join(path, name)) }
         }
     }
     renaming?.let { f ->
         NameDialog(t("Rename"), f.name, t("Rename"), { renaming = null }) { name ->
-            if (name != f.name) act { files.rename(FilesSession.join(path, f.name), FilesSession.join(path, name)) }
+            if (name != f.name) {
+                if (!plain(name).contains(plain(q))) search("")
+                act { files.rename(FilesSession.join(path, f.name), FilesSession.join(path, name)) }
+            }
         }
     }
     deleting?.let { f ->
@@ -382,6 +405,9 @@ private fun FolderView(
         )
     }
 }
+
+/** A name for comparing: letters with accents may come from a server in two ways. */
+private fun plain(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC).lowercase()
 
 /** A folder's name as its title. */
 private fun folderTitle(path: String) = if (path == "/") "/" else path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }

@@ -36,6 +36,7 @@ fun Field(
     secure: Boolean = false,
     mono: Boolean = false,
     plain: Boolean = false,
+    search: Boolean = false,
     number: Boolean = false,
     singleLine: Boolean = true,
     ime: ImeAction = ImeAction.Done,
@@ -51,8 +52,8 @@ fun Field(
         visualTransformation = if (secure) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(
             keyboardType = when { secure -> KeyboardType.Password; number -> KeyboardType.Number; plain -> KeyboardType.Ascii; else -> KeyboardType.Text },
-            capitalization = if (plain || secure) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
-            autoCorrectEnabled = !(plain || secure || mono),
+            capitalization = if (plain || search || secure) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
+            autoCorrectEnabled = !(plain || search || secure || mono),
             imeAction = ime,
         ),
         keyboardActions = KeyboardActions(onAny = { onDone() }),

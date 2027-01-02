@@ -11,6 +11,7 @@ import type { Host } from "../lib/types";
 import { loginUser } from "../lib/groups";
 import type { SessionStatus } from "../lib/fakeShell";
 import { Button, Checkbox, ConfirmDialog, ContextMenu, Field, IconButton, Menu, Modal, PasswordInput, type MenuItem } from "./ui";
+import { FileSearchField, searchKey, useFileSearch } from "./FileSearch";
 import { HostChooser, LocalPane, lastPart } from "./LocalFiles";
 import { EditorChooser, openIn } from "./Editors";
 
@@ -549,7 +550,10 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   const cb = useRef(onStatus);
   cb.current = onStatus;
 
-  const sorted = useMemo(() => (entries ? sortEntries(entries, sort.by, sort.desc) : null), [entries, sort]);
+  const all = useMemo(() => (entries ? sortEntries(entries, sort.by, sort.desc) : null), [entries, sort]);
+  const search = useFileSearch(all, cursor, listRef, (name) => selectOnly(name));
+  // What the list shows: keys, selections and what is done with them go by it.
+  const sorted = search.shown;
   const picked = sorted?.filter((e) => sel.includes(e.name)) ?? [];
 
   useEffect(() => {
@@ -642,10 +646,11 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     setLoading(true);
     try {
       const list = await api.filesList(id, dir);
+      if (dir !== pathRef.current) search.reset();
       setPath(dir);
       setEntries(list);
       setListError(null);
-      selectOnly(select !== undefined ? select : sortEntries(list, sort.by, sort.desc)[0]?.name ?? null);
+      selectOnly(select === undefined ? sortEntries(list, sort.by, sort.desc)[0]?.name ?? null : dir === pathRef.current ? search.rowIn(list, select) : select);
       setRenaming(null);
       setCreating(false);
     } catch (e) {
@@ -888,6 +893,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     if (!conn || !name.trim()) return;
     try {
       await api.filesMkdir(conn.id, join(path, name.trim()));
+      search.mustShow(name.trim());
       void refresh(name.trim());
     } catch (e) {
       toast({ text: errorText(e), tone: "error" });
@@ -900,6 +906,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     if (!conn || !to.trim() || to.trim() === from) return;
     try {
       await api.filesRename(conn.id, join(path, from), join(path, to.trim()));
+      search.mustShow(to.trim());
       void refresh(to.trim());
     } catch (e) {
       toast({ text: errorText(e), tone: "error" });
@@ -953,7 +960,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   }, [active, ready]);
 
   const onListKey = (ev: React.KeyboardEvent) => {
-    if (!sorted || renaming || creating || removing || replacing || chmodding || (ev.target as HTMLElement).tagName === "INPUT") return;
+    if (!sorted || renaming || creating || removing || replacing || chmodding || (ev.target !== search.field.current && (ev.target as HTMLElement).tagName === "INPUT")) return;
     const i = sorted.findIndex((e) => e.name === cursor);
     const cur = sorted[i];
     const move = (to: number) => {
@@ -969,10 +976,12 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     else if (ev.key === "Home") move(0);
     else if (ev.key === "End") move(sorted.length - 1);
     else if (ev.key === "Enter" && cur) void (picked.length > 1 ? download(picked) : enter(cur));
+    else if (ev.key === "Backspace" && search.listKey(ev)) return;
     else if (hit(ev, "parentDir")) void up();
     else if (hit(ev, "removeFile") && picked.length) setRemoving(picked);
     else if (hit(ev, "rename") && cur) setRenaming(cur.name);
     else if (ev.key === "Escape" && sel.length > 1) selectOnly(cursor);
+    else if (ev.key === "Escape" && search.query !== null) search.close();
     else if (hit(ev, "refresh")) {
       ev.preventDefault();
       void refresh();
@@ -982,7 +991,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     } else if (hit(ev, "editPath")) {
       ev.preventDefault();
       setEditingPath(path);
-    }
+    } else search.listKey(ev);
   };
 
   /** The menu of a row; for a row in a selection of several, what applies to all of them. */
@@ -1078,6 +1087,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   return (
     <div
       className="files-pane remote"
+      onKeyDown={(e) => searchKey(e, search)}
       onDragOver={(e) => !api.real && (e.preventDefault(), setDragOver(true))}
       onDragLeave={(e) => !api.real && e.currentTarget === e.target && setDragOver(false)}
       onDrop={(e) => {
@@ -1087,7 +1097,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
         upload(api.droppedFiles(e.dataTransfer.files));
       }}
     >
-      <div className="files-bar">
+      <div className={`files-bar ${search.query !== null ? "searching" : ""}`}>
         {onShowLocal && <IconButton icon={PanelLeftOpen} label={t.files.local.show} onClick={onShowLocal} />}
         <span className="files-side" title={host.label}><Server size={15} /></span>
         <IconButton icon={ArrowUp} label={t.files.bar.up} disabled={path === "/"} onClick={() => void up()} />
@@ -1117,6 +1127,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
           <Crumbs path={path} onGo={(p) => void go(p)} onEdit={() => setEditingPath(path)} />
         )}
         {loading && <Loader2 size={14} className="spin muted" />}
+        <FileSearchField search={search} onListKey={onListKey} label={`${t.common.search} · ${keysOf("searchFiles")}`} />
         <IconButton icon={RotateCw} label={t.files.bar.refresh} onClick={() => void refresh()} />
         <IconButton icon={SquareTerminal} label={t.files.bar.terminalHere} onClick={() => terminalAt(path)} />
         <IconButton icon={FolderPlus} label={t.files.bar.newFolder} onClick={() => setCreating(true)} />
@@ -1157,7 +1168,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
         <WindowedRows list={listRef} items={sorted} row={renderRow} />
         {sorted.length === 0 && !creating && (
           <div className="files-empty">
-            <span>{t.files.empty}</span>
+            <span>{entries?.length ? t.files.pick.nothingFound : t.files.empty}</span>
           </div>
         )}
       </div>

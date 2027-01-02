@@ -1071,6 +1071,12 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 
 .files-bar { display: flex; align-items: center; gap: 6px; height: 48px; padding: 0 12px; border-bottom: 1px solid var(--line); flex: none; }
 .files-bar .btn { flex: none; }
+/* the search of the folder: beside its path, or in its place where both don't fit */
+.files-search { flex: 0 1 200px; width: auto; min-width: 120px; height: 30px; }
+@container (max-width: 720px) {
+  .files-bar.searching .files-crumbs { display: none; }
+  .files-search { flex: 1; }
+}
 /* a narrow side (a pane of a split): the main button as its icon, then the path on a line of its own */
 @container (max-width: 520px) {
   .files-bar { gap: 2px; padding: 0 8px; }
@@ -1080,7 +1086,7 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 @container (max-width: 360px) {
   .files-bar { flex-wrap: wrap; height: auto; min-height: 48px; padding: 6px 8px; row-gap: 4px; }
   .files-bar .files-side { display: none; }
-  .files-bar .files-crumbs, .files-bar .files-path-input { order: 10; flex: 1 0 100%; }
+  .files-bar .files-crumbs, .files-bar .files-path-input, .files-bar .files-search { order: 10; flex: 1 0 100%; }
 }
 .files-crumbs {
   flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; gap: 1px;

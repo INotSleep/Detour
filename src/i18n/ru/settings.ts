@@ -89,6 +89,7 @@ const ru: typeof en = {
       focusUp: "Панель выше",
       focusDown: "Панель ниже",
       selectAll: "Выбрать все",
+      searchFiles: "Поиск в папке",
       editPath: "Ввести путь",
       refresh: "Обновить",
       rename: "Переименовать",

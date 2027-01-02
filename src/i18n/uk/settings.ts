@@ -89,6 +89,7 @@ const uk: typeof en = {
       focusUp: "Панель вище",
       focusDown: "Панель нижче",
       selectAll: "Вибрати все",
+      searchFiles: "Пошук у папці",
       editPath: "Ввести шлях",
       refresh: "Оновити",
       rename: "Перейменувати",

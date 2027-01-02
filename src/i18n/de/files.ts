@@ -30,6 +30,7 @@ const de: typeof en = {
   },
   pick: { title: "Mit Host verbinden", search: "Host oder Adresse", nothingFound: "Nichts gefunden", noHosts: "Noch keine Hosts" },
   clearSelection: "Auswahl aufheben · Esc",
+  searchHere: "In diesem Ordner suchen",
   columns: { name: "Name", size: "Größe", modified: "Geändert", permissions: "Rechte" },
   newFolderName: "Neuer Ordner",
   more: "Mehr",

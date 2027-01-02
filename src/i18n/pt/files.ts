@@ -30,6 +30,7 @@ const pt: typeof en = {
   },
   pick: { title: "Conectar a um host", search: "Host ou endereço", nothingFound: "Nada encontrado", noHosts: "Ainda não há hosts" },
   clearSelection: "Limpar seleção · Esc",
+  searchHere: "Buscar nesta pasta",
   columns: { name: "Nome", size: "Tamanho", modified: "Modificado", permissions: "Permissões" },
   newFolderName: "Nova pasta",
   more: "Mais",

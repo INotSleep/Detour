@@ -89,6 +89,7 @@ const de: typeof en = {
       focusUp: "Bereich oben",
       focusDown: "Bereich unten",
       selectAll: "Alles auswählen",
+      searchFiles: "Im Ordner suchen",
       editPath: "Pfad eingeben",
       refresh: "Aktualisieren",
       rename: "Umbenennen",

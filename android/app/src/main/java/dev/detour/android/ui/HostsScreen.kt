@@ -70,6 +70,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.detour.android.AppModel
@@ -585,7 +586,7 @@ private fun GroupNameDialog(initial: String, close: () -> Unit, done: (String) -
 @Composable
 fun SearchField(query: String, onChange: (String) -> Unit) {
     Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp)) {
-        Field(query, onChange, t("Search"), plain = true)
+        Field(query, onChange, t("Search"), search = true, ime = ImeAction.Search)
     }
 }
 
