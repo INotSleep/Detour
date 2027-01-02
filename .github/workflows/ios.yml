@@ -18,6 +18,10 @@ on:
         description: "Screens to shoot (default: the App Store ones; all: every screen), e.g. hosts keyskb editor sessions settings"
         type: string
         default: ""
+      devices:
+        description: "Devices to shoot (default: iphone ipad duo)"
+        type: string
+        default: ""
       language:
         description: "Language of the shots (en, ru, uk, de, es, pt-BR, zh-Hans)"
         type: string
@@ -120,6 +124,7 @@ jobs:
         if: inputs.screenshots
         env:
           DETOUR_SHOT_SCREENS: ${{ inputs.screens }}
+          DETOUR_SHOT_DEVICES: ${{ inputs.devices }}
           DETOUR_SHOT_LANG: ${{ inputs.language }}
           DETOUR_SHOT_APPEARANCE: ${{ inputs.appearance }}
         run: ios/scripts/screenshots.sh
