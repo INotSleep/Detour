@@ -631,7 +631,8 @@ async fn shell(req: &ConnectRequest, session: Session, new_keys: NewKeys, cols: 
                     Some(ChannelMsg::Data { data }) => { let _ = ev_tx.send(SessionEvent::Data(data.to_vec())); }
                     Some(ChannelMsg::ExtendedData { data, .. }) => { let _ = ev_tx.send(SessionEvent::Data(data.to_vec())); }
                     Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
-                    Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
+                    // Not at Eof: OpenSSH sends the exit status after it.
+                    Some(ChannelMsg::Close) | None => break,
                     Some(_) => {}
                 },
             }
