@@ -54,6 +54,8 @@ export function runRealSession(term: Terminal, host: Host, opts: Options): (keep
   let secretBuf = "";
   let attemptsLeft = MAX_SECRET_ATTEMPTS;
   let commandSent = false;
+  // Whether the person typed (or pasted) something since the session opened.
+  let used = false;
   const output = highlightedOutput(term, opts.highlight);
 
   const fail = (message: string) => {
@@ -83,7 +85,10 @@ export function runRealSession(term: Terminal, host: Host, opts: Options): (keep
       if (disposed) return;
       opts.onSession?.(null);
       output.flush();
-      if (exitStatus === 0) {
+      // The shell ended, and the person was at it: `exit` and Ctrl+D give the status of the last
+      // command, so it says nothing. One that ends before that may have said why on the screen; a
+      // lost connection has no status.
+      if (exitStatus === 0 || (exitStatus !== null && used)) {
         opts.onStatus("closed");
         opts.onExit();
         return;
@@ -114,6 +119,7 @@ export function runRealSession(term: Terminal, host: Host, opts: Options): (keep
 
   const open = async () => {
     mode = "busy";
+    used = false;
     opts.onStatus("connecting");
     try {
       const opened = await api.sessionOpen({ vaultId: host.vaultId, hostId: host.id, secret, trustFingerprint: trust, cols: term.cols, rows: term.rows }, events);
@@ -200,6 +206,8 @@ export function runRealSession(term: Terminal, host: Host, opts: Options): (keep
 
   const data = term.onData((d) => {
     if (mode === "live" && sessionId) {
+      // What starts with Esc may be the terminal's own answer to the server (its type, its focus).
+      if (!d.startsWith("\x1b")) used = true;
       void send(d);
       return;
     }
