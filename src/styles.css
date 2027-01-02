@@ -964,7 +964,7 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .files-side { flex: none; width: 22px; display: grid; place-items: center; color: var(--muted); }
 .files-pane:focus-within .files-side { color: var(--accent); }
 .files-row.local { grid-template-columns: 22px minmax(0, 1fr) 84px 120px 32px; }
-/* a row's icon turns into a box that adds it to the selection: on hover, and on every row while several are picked */
+/* a row's icon turns into a box that adds it to the selection: with the pointer on it, and on every row while several are picked */
 .files-lead { width: 22px; height: 22px; display: grid; place-items: center; }
 .files-check {
   display: none; width: 15px; height: 15px; place-items: center; cursor: pointer;
@@ -973,8 +973,8 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 }
 .files-check:hover { border-color: var(--accent); }
 .files-check.on { background: var(--accent); border-color: var(--accent); }
-.files-row:hover .files-check, .files-list.multi .files-check { display: grid; }
-.files-row:hover .files-lead .files-icon, .files-list.multi .files-lead .files-icon { display: none; }
+.files-lead:hover .files-check, .files-list.multi .files-check { display: grid; }
+.files-lead:hover .files-icon, .files-list.multi .files-lead .files-icon { display: none; }
 /* this computer hidden: the server takes the whole width */
 .files-left.hidden, .files-divider.hidden { display: none; }
 @container (max-width: 680px) {

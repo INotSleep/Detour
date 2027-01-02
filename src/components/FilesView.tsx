@@ -274,7 +274,7 @@ export const WindowedRows = memo(function WindowedRows<T extends object>({ list,
   );
 }) as <T extends object>(props: { list: React.RefObject<HTMLDivElement | null>; items: T[]; row: (item: T) => ReactNode }) => ReactNode;
 
-/** A row's icon; on hover, and on every row while several are selected, a box that adds it to the selection. */
+/** A row's icon; with the pointer on it, and on every row while several are selected, a box that adds it to the selection. */
 export function RowLead({ icon: Icon, kind, checked, onToggle }: { icon: LucideIcon; kind: string; checked: boolean; onToggle: () => void }) {
   const t = useT().files;
   return (
