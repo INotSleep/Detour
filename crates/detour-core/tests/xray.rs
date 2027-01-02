@@ -63,9 +63,9 @@ fn request(p: ProxyEntry) -> ConnectRequest {
         proxy: None,
         proxy_password: None,
         proxy_id: None,
-        forward_agent: false, old_algorithms: false, order: None,
+        forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None,
     };
-    ConnectRequest { host, key: None, secret: None, known: None, trust_fingerprint: None, route: Route::Proxy(Box::new(p)) }
+    ConnectRequest { host, key: None, secret: None, known: None, trust_fingerprint: None, only_key: None, route: Route::Proxy(Box::new(p)) }
 }
 
 /// Logs in (trusting the server's key), runs a command with a large output, and one with input.

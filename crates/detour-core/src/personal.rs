@@ -518,6 +518,24 @@ mod tests {
     }
 
     #[test]
+    fn a_hosts_new_fields_are_no_change_until_set() {
+        // Synced before hosts had them; another device, updated earlier, may have set them since.
+        let mut h: Host = serde_json::from_value(serde_json::json!({ "id": "h", "group": "", "label": "web", "address": "x", "port": 22, "user": "u", "auth": { "type": "agent" } })).unwrap();
+        let rec = |h: &Host| BTreeMap::from([(h.id.clone(), SyncRecord { coll: Coll::Host, fields: fields_of(h, &["lastConnected"]) })]);
+        let mut base = rec(&h);
+        for f in ["oldAlgorithms", "agentKeys"] {
+            assert!(base.get_mut("h").unwrap().fields.remove(f).is_some(), "{f} is written, so its going syncs");
+        }
+        assert!(changes(&base, &rec(&h)).is_empty());
+        h.old_algorithms = true;
+        h.agent_keys = vec![crate::model::AgentKey { fingerprint: "SHA256:a".into(), name: "a".into() }];
+        let set = rec(&h);
+        assert!(matches!(&changes(&base, &set)[..], [Change::Put { fields, .. }] if fields.len() == 2));
+        h.old_algorithms = false;
+        assert!(matches!(&changes(&set, &rec(&h))[..], [Change::Put { fields, .. }] if fields.len() == 1 && fields["oldAlgorithms"].is_null()));
+    }
+
+    #[test]
     fn records_a_newer_version_wrote_are_kept_not_deleted() {
         let me = Identity::generate();
         let snippet = SyncRecord { coll: Coll::Snippet, fields: BTreeMap::from([("name".into(), Value::from("disk")), ("command".into(), Value::from("df"))]) };
@@ -538,7 +556,7 @@ mod tests {
         let host = |address: &str, password: Option<&str>| Host {
             id: "h1".into(), group: String::new(), label: "web".into(), address: address.into(), port: 22, user: "u".into(),
             auth: Auth::Password, tags: vec![], last_connected: None, password: password.map(Into::into),
-            proxy: Some(Proxy::Socks5 { address: "10.9.9.9".into(), port: 1080, user: "me".into() }), proxy_password: Some("proxypw".into()), proxy_id: None, forward_agent: false, old_algorithms: false, order: None,
+            proxy: Some(Proxy::Socks5 { address: "10.9.9.9".into(), port: 1080, user: "me".into() }), proxy_password: Some("proxypw".into()), proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None,
         };
         let proxy = |address: &str| ProxyEntry { id: "p1".into(), name: "office".into(), kind: ProxyKind::Socks5 { address: address.into(), port: 1080, user: "me".into() }, password: Some("ppw".into()), private_key: None, preshared_key: None, uuid: None };
         let mut v = VaultData { hosts: vec![Host { last_connected: Some(1), ..host("10.0.0.1", Some("pw")) }], proxies: vec![proxy("10.8.8.8")], ..Default::default() };

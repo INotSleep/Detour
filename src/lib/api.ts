@@ -37,6 +37,8 @@ export type CoreError =
   /** The server asks for more than the saved login, and no one could be asked. */
   | { kind: "loginStep"; prompt: string }
   | { kind: "loginRefused" | "loginClosed" }
+  /** ssh-agent has the key (its name for it) and didn't sign; `security`: it is on a security key. */
+  | { kind: "agentRefused"; key: string; security: boolean }
   | { kind: "hostKeyUnknown"; fingerprint: string; via?: string }
   | { kind: "hostKeyChanged"; expected: string; actual: string; via?: string }
   | { kind: "jumpNeedsLogin"; via: string }
@@ -95,6 +97,7 @@ export function errorText(e: unknown): string {
     case "loginStep": return t.loginStep(e.prompt.split("\n").pop()?.replace(/[:：]\s*$/, "") ?? "");
     case "loginRefused": return t.loginRefused;
     case "loginClosed": return t.loginClosed;
+    case "agentRefused": return e.security ? t.securityKeyRefused(e.key) : t.agentRefused(e.key);
     case "hostKeyUnknown": return t.hostKeyUnknown;
     case "hostKeyChanged": return t.hostKeyChanged;
     case "unreachable": return t.unreachable(e.endpoint);
@@ -612,6 +615,15 @@ function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> 
   return tauriInvoke<T>("core_stream", { method: cmd, params, channel });
 }
 
+/** A key ssh-agent has (detour_core::agent::SystemKey). */
+export interface SystemKey {
+  fingerprint: string;
+  name: string;
+  algorithm: string;
+  /** It is on a security key (FIDO): signing waits for a touch. */
+  security: boolean;
+}
+
 /** Something that changed in the core because of someone else (the CLI, an agent, sync). */
 export interface CoreEvent {
   name: string;
@@ -963,10 +975,20 @@ export const api = {
     return { ...key, hasPassphrase: !!next, passphraseSaved: !!next && remember };
   },
 
+  /** The keys ssh-agent has now. */
+  async sshAgentKeys(): Promise<SystemKey[]> {
+    if (real) return invoke("ssh_agent_keys");
+    return [
+      { fingerprint: "SHA256:carry", name: "YubiKey 5C (carry)", algorithm: "sk-ssh-ed25519@openssh.com", security: true },
+      { fingerprint: "SHA256:backup", name: "YubiKey 5 (backup)", algorithm: "sk-ssh-ed25519@openssh.com", security: true },
+      { fingerprint: "SHA256:laptop", name: "anna@laptop", algorithm: "ssh-ed25519", security: false },
+    ];
+  },
+
   /* sessions (detour-core only) */
 
   async sessionOpen(
-    args: { vaultId: string; hostId: string; secret: string | null; trustFingerprint: string | null; cols: number; rows: number },
+    args: { vaultId: string; hostId: string; secret: string | null; trustFingerprint: string | null; agentKey: string | null; cols: number; rows: number },
     cb: SessionCallbacks,
   ): Promise<OpenedSession> {
     return invoke("session_open", { args, onEvent: sessionChannel(cb) });
@@ -989,11 +1011,12 @@ export const api = {
   /** Events of the core; returns a way to stop listening. */
   onCoreEvent(cb: (e: CoreEvent) => void): () => void {
     if (!real) {
-      // A login's second step in the demo: `?loginStep` asks for a code, `?loginStep=wait` waits for an approval.
+      // A login's second step in the demo: `?loginStep` asks for a code, `?loginStep=wait` waits for an approval, `?loginStep=touch` for a security key.
       const step = new URLSearchParams(location.search).get("loginStep");
       if (step !== null) {
-        const prompts = step === "wait" ? [] : [{ text: "Verification code:", echo: true }];
-        const timer = setTimeout(() => cb({ name: "login.step", data: { id: 1, label: "web-01", user: "deploy", address: "10.0.4.11", text: "", prompts, again: step === "again", agent: step === "agent" ? "Claude Code" : undefined } }), 400);
+        const key = step === "touch" ? { name: "YubiKey 5C (carry)", security: true } : undefined;
+        const prompts = step === "wait" || key ? [] : [{ text: "Verification code:", echo: true }];
+        const timer = setTimeout(() => cb({ name: "login.step", data: { id: 1, label: "web-01", user: "deploy", address: "10.0.4.11", text: "", prompts, again: step === "again", agent: step === "agent" ? "Claude Code" : undefined, key } }), 400);
         return () => clearTimeout(timer);
       }
       // The demo's terminal asking to use Detour (`?terminalAsk`), as `detour` in a new terminal does.

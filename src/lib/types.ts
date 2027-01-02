@@ -103,10 +103,18 @@ export interface Host {
   forwardAgent?: boolean;
   /** The server may use key exchanges and ciphers only old devices need (detour_core::algorithms). */
   oldAlgorithms?: boolean;
+  /** Keys of ssh-agent to log in with first, in this order. */
+  agentKeys?: AgentKey[];
   /** The system it was seen to run (detour_core::os), on this device. */
   os?: string;
   /** mock: demo hosts only; real reachability is known only when connecting */
   online?: boolean;
+}
+
+/** A key of ssh-agent: told by its fingerprint, shown by the name the agent had for it. */
+export interface AgentKey {
+  fingerprint: string;
+  name: string;
 }
 
 /** detour_core::model::Proxy */
@@ -222,6 +230,7 @@ export interface OwnLogin {
   active: boolean;
   /** Transient: a password just typed in. */
   newPassword?: string;
+  agentKeys?: AgentKey[];
 }
 
 export interface Member {

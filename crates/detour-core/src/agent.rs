@@ -12,7 +12,7 @@ use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::ssh_encoding::Encode;
 use russh::keys::ssh_key::private::KeypairData;
 use russh::keys::ssh_key::Signature;
-use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey, signature};
+use russh::keys::{Algorithm, Certificate, HashAlg, PrivateKey, PublicKey, signature};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{Error, Result};
@@ -29,6 +29,55 @@ pub async fn system() -> Result<SystemAgent> {
     #[cfg(not(windows))]
     let agent = AgentClient::connect_env().await.map_err(|_| Error::AgentUnavailable)?.dynamic();
     Ok(agent)
+}
+
+/// A key the system's agent has.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemKey {
+    pub fingerprint: String,
+    /// What the agent calls it, or its fingerprint.
+    pub name: String,
+    pub algorithm: String,
+    /// It is on a security key (FIDO): signing waits for a touch.
+    pub security: bool,
+}
+
+/// A key of the agent, or the one a certificate there is for.
+pub(crate) fn describe(id: &AgentIdentity) -> SystemKey {
+    let (algorithm, fingerprint, comment) = match id {
+        AgentIdentity::PublicKey { key, comment } => (key.algorithm(), key.fingerprint(HashAlg::Sha256), comment),
+        AgentIdentity::Certificate { certificate, comment } => (certificate.public_key().algorithm(), certificate.public_key().fingerprint(HashAlg::Sha256), comment),
+    };
+    let (fingerprint, name) = (fingerprint.to_string(), crate::login::shown(comment));
+    SystemKey {
+        name: if name.is_empty() { fingerprint.clone() } else { name.chars().take(200).collect() },
+        security: matches!(algorithm, Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256),
+        algorithm: algorithm.to_string(),
+        fingerprint,
+    }
+}
+
+/// What the agent says it has. With no ssh-agent service on Windows, Pageant is asked; when it
+/// isn't running either, the answer is an empty stream.
+pub(crate) async fn identities(agent: &mut SystemAgent) -> Result<Vec<AgentIdentity>> {
+    agent.request_identities().await.map_err(|e| match e {
+        russh::keys::Error::IO(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => Error::AgentUnavailable,
+        e => Error::Connect { message: e.to_string() },
+    })
+}
+
+/// The keys of the system's agent, each once (a key and its certificate are one).
+pub async fn system_keys() -> Result<Vec<SystemKey>> {
+    let listed = async { identities(&mut system().await?).await };
+    let all = tokio::time::timeout(std::time::Duration::from_secs(5), listed).await.map_err(|_| Error::AgentUnavailable)??;
+    let mut out: Vec<SystemKey> = Vec::new();
+    for k in all.iter().map(describe) {
+        if !out.iter().any(|o| o.fingerprint == k.fingerprint) {
+            out.push(k);
+        }
+    }
+    Ok(out)
 }
 
 /// What a forwarded agent offers besides the system's keys.

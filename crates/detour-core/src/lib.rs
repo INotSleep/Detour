@@ -96,6 +96,14 @@ pub enum Error {
     /// The server asks for something more (a code, see `login`) and there is no one to answer it here.
     #[error("the server asks for more: {prompt}")]
     LoginStep { prompt: String },
+    /// ssh-agent has the key and didn't sign with it: its security key isn't plugged in or wasn't
+    /// touched, or the person declined. `key` is the agent's name for it.
+    #[error("ssh-agent didn't sign with {key}")]
+    AgentRefused {
+        key: String,
+        /// It is on a security key (FIDO).
+        security: bool,
+    },
     /// A step after the first one (a code, an approval) was not accepted.
     #[error("the server didn't accept the login")]
     LoginRefused,

@@ -330,7 +330,7 @@ export function fromGroups(ws: Workspace, host: Host): FromGroups {
 export function asLoggedIn(ws: Workspace, host: Host): Host {
   const g = fromGroups(ws, host).login?.prefs;
   const own = host.own?.active ? host.own : undefined;
-  return { ...host, user: g?.user || own?.user || host.user, auth: g?.auth ?? own?.auth ?? host.auth, own: undefined };
+  return { ...host, user: g?.user || own?.user || host.user, auth: g?.auth ?? own?.auth ?? host.auth, agentKeys: own ? own.agentKeys : host.agentKeys, own: undefined };
 }
 
 /** The user a host is logged in as. */

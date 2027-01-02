@@ -798,6 +798,12 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .login-said { white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto; user-select: text; }
 .login-agent { display: flex; align-items: center; gap: 8px; }
 .login-wait { display: flex; align-items: center; gap: 10px; color: var(--text-2); min-height: 32px; }
+.login-wait > svg { flex: none; }
+.login-touch { color: var(--accent); animation: login-touch 1.4s ease-in-out infinite; }
+@keyframes login-touch { 50% { opacity: 0.35; } }
+/* keys of ssh-agent to connect with */
+.agent-keys { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; }
+.agent-key-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 18px 20px 18px; }
 .modal-foot-left { margin-right: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
 .modal-foot-left .muted { display: inline-flex; align-items: center; gap: 6px; }

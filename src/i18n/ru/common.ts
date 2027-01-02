@@ -66,6 +66,8 @@ const ru: typeof en = {
     hostKeyChanged: "Ключ хоста изменился",
     unreachable: (endpoint: string) => `${endpoint} не отвечает`,
     agentUnavailable: "ssh-agent не запущен",
+    securityKeyRefused: (key: string) => `Ключ безопасности не ответил: вставьте его и коснитесь, когда Detour попросит (${key})`,
+    agentRefused: (key: string) => `ssh-agent не подписал вход ключом ${key}`,
     invalidRecoveryKey: "Неверный ключ восстановления",
     invalidId: "Неверный Detour ID",
     forbidden: "Недостаточно прав",

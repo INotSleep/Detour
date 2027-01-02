@@ -193,9 +193,9 @@ fn request(f: &Fixture, key: Option<KeyEntry>, password: Option<&str>) -> Connec
     let auth = key.as_ref().map_or(Auth::Password, |k| Auth::Key { key_id: k.id.clone() });
     let host = Host {
         id: "h".into(), group: String::new(), label: "web".into(), address: "127.0.0.1".into(), port: f.port, user: "u".into(), auth,
-        tags: vec![], last_connected: None, password: password.map(Into::into), proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None,
+        tags: vec![], last_connected: None, password: password.map(Into::into), proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None,
     };
-    ConnectRequest { host, key, secret: None, known: None, trust_fingerprint: Some(ACCEPT_NEW.into()), route: Default::default() }
+    ConnectRequest { host, key, secret: None, known: None, trust_fingerprint: Some(ACCEPT_NEW.into()), only_key: None, route: Default::default() }
 }
 
 async fn log_in(r: ConnectRequest, who: &Arc<Person>) -> Result<(), Error> {

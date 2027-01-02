@@ -24,6 +24,8 @@ interface Options {
   /** The user it logs in as (a group's or this person's own login may stand in for the host's), for what it prints. */
   user: string;
   initialCommand?: string;
+  /** The fingerprint of the one key of ssh-agent to log in with. */
+  agentKey?: string;
   /** A session the core already holds: show it instead of opening one. */
   attach?: string;
   onStatus: (s: SessionStatus) => void;
@@ -122,7 +124,7 @@ export function runRealSession(term: Terminal, host: Host, opts: Options): (keep
     used = false;
     opts.onStatus("connecting");
     try {
-      const opened = await api.sessionOpen({ vaultId: host.vaultId, hostId: host.id, secret, trustFingerprint: trust, cols: term.cols, rows: term.rows }, events);
+      const opened = await api.sessionOpen({ vaultId: host.vaultId, hostId: host.id, secret, trustFingerprint: trust, agentKey: opts.agentKey ?? null, cols: term.cols, rows: term.rows }, events);
       if (disposed) {
         void api.sessionClose(opened.sessionId);
         return;

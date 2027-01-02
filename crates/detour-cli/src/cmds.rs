@@ -163,6 +163,10 @@ async fn answering(c: &Client, call: impl Future<Output = Result<Value, Value>>)
             Ok(e) = events.recv() => if e.name == "login.step" { e.data } else { continue },
         };
         let text = s(&step["text"]);
+        if let Some(name) = step["key"]["name"].as_str() {
+            eprintln!("{}: {}", if step["key"]["security"] == true { t().touch_key } else { t().agent_waits }, visible(name));
+            continue;
+        }
         if step["again"] == true {
             eprintln!("{}", t().permission_denied);
         }
@@ -948,6 +952,8 @@ pub struct HostOpts {
     pub forward_agent: Option<bool>,
     #[arg(long)]
     pub old_encryption: Option<bool>,
+    #[arg(long, value_name = "KEY")]
+    pub agent_key: Vec<String>,
     #[arg(long)]
     pub tags: Option<String>,
 }
@@ -1009,6 +1015,21 @@ fn apply(d: &Value, h: &mut Value, o: HostOpts) -> Res<()> {
     Ok(())
 }
 
+/// The keys of ssh-agent named on the command line (by name or fingerprint), in their order;
+/// `none` is no order.
+async fn agent_keys(ctx: &Ctx, named: &[String]) -> Res<Option<Value>> {
+    if named.is_empty() {
+        return Ok(None);
+    }
+    if named.iter().any(|n| n.eq_ignore_ascii_case("none")) {
+        return Ok(Some(json!([])));
+    }
+    let keys = ctx.c.call("ssh_agent_keys", json!({})).await?;
+    let found = named.iter().map(|n| keys.as_array().into_iter().flatten().find(|k| k["fingerprint"] == n.as_str()).map_or_else(|| find(&keys, n, "name", t().unknown_key), Ok));
+    let found: Vec<Value> = found.collect::<Res<Vec<_>>>()?.into_iter().map(|k| json!({ "fingerprint": k["fingerprint"], "name": k["name"] })).collect();
+    Ok(Some(json!(found)))
+}
+
 pub async fn host_add(ctx: &Ctx, name: &str, o: HostOpts) -> Res<()> {
     let base = data(ctx).await?;
     let Some(address) = o.address.clone() else { return fail("--address") };
@@ -1024,7 +1045,11 @@ pub async fn host_add(ctx: &Ctx, name: &str, o: HostOpts) -> Res<()> {
     {
         h["auth"] = json!({ "type": "key", "keyId": k["id"] });
     }
+    let first = agent_keys(ctx, &o.agent_key).await?;
     apply(&base, &mut h, o)?;
+    if let Some(k) = first {
+        h["agentKeys"] = k;
+    }
     let mut next = base.clone();
     next["hosts"].as_array_mut().unwrap().push(h.clone());
     put(ctx, &base, &next).await?;
@@ -1041,7 +1066,11 @@ pub async fn host_edit(ctx: &Ctx, name: &str, label: Option<String>, o: HostOpts
         h["label"] = json!(l);
     }
     let mut edited = h.clone();
+    let first = agent_keys(ctx, &o.agent_key).await?;
     apply(&base, &mut edited, o)?;
+    if let Some(k) = first {
+        edited["agentKeys"] = k;
+    }
     *h = edited;
     put(ctx, &base, &next).await?;
     eprintln!("{}: {name}", t().host_saved);

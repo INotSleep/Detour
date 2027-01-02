@@ -58,6 +58,8 @@ const en = {
     again: "Not accepted, try again",
     waiting: "Approve the login on your other device",
     checking: "Checking…",
+    touch: "Touch your security key",
+    agentWaits: "ssh-agent is waiting for your approval",
     agent: (name: string) => `An AI agent is connecting: ${name}`,
   },
   /** A link the server wrote, clicked in the terminal. */

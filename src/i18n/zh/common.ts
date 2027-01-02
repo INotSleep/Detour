@@ -66,6 +66,8 @@ const zh: typeof en = {
     hostKeyChanged: "主机密钥已更改",
     unreachable: (endpoint: string) => `${endpoint} 无响应`,
     agentUnavailable: "ssh-agent 未运行",
+    securityKeyRefused: (key: string) => `安全密钥没有响应：请插入密钥，并在 Detour 提示时触摸它（${key}）`,
+    agentRefused: (key: string) => `ssh-agent 未使用 ${key} 签名登录`,
     invalidRecoveryKey: "恢复密钥无效",
     invalidId: "Detour ID 无效",
     forbidden: "无权执行此操作",

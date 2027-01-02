@@ -818,6 +818,8 @@ impl TeamVault {
                 // Each member's own choice, kept in their personal vault.
                 forward_agent: false,
                 old_algorithms: v.old_algorithms,
+                // Each member's own, in their own login.
+                agent_keys: vec![],
             };
             let mut new = fields_of(&host, &["lastConnected"]);
             // Members without the secret don't know the passwords: never overwrite them blindly.

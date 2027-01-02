@@ -530,6 +530,7 @@ fn explain(e: &Value) -> String {
         "hostKeyUnknown" => "Detour has not confirmed this server's key. Ask the person to connect to the host once in Detour and confirm it, or to let you accept new servers' keys (the hostkeys:new scope, which you may request).".into(),
         "hostKeyChanged" => "This server's key is not the one Detour knows: it may be another server. Only the person can accept it, in Detour.".into(),
         "needSecret" | "authFailed" | "jumpNeedsLogin" => "The host's login needs a password or passphrase Detour has not saved. Ask the person to save it for this host in Detour.".into(),
+        "agentRefused" => "The person's ssh-agent didn't sign the login: their security key isn't plugged in or wasn't touched. Ask them to, then try again.".into(),
         "loginStep" => "The server asks for a code or another login step, and only the person can answer it. Ask them to open the Detour window, then try again.".into(),
         "loginRefused" | "loginClosed" => "The login wasn't confirmed: the server didn't accept the code, or its time ran out. Ask the person to watch the Detour window, then try again.".into(),
         "cancelled" => "The person cancelled it.".into(),

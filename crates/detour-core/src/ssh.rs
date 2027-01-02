@@ -17,9 +17,10 @@ use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCerti
 use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet};
 use tokio::sync::mpsc;
 
-use crate::model::{Auth, Host, KeyEntry, KnownHost, now_ms};
-use crate::login::{self, First, Rest};
+use crate::model::{AgentKey, Auth, Host, KeyEntry, KnownHost, now_ms};
+use crate::login::{self, First, Rest, StepKey};
 use crate::store::endpoint;
+use crate::agent::SystemKey;
 use crate::{Error, Result, SecretKind, agent, algorithms, keys};
 
 /// In `trust_fingerprint`: accept the key of a server none is pinned for yet, whatever it is
@@ -36,6 +37,8 @@ pub struct ConnectRequest {
     /// Fingerprints the user agreed to trust for hosts seen for the first time,
     /// comma separated: this host's and those of hosts on the way.
     pub trust_fingerprint: Option<String>,
+    /// Of ssh-agent's keys only the one with this fingerprint: the person picked it for this once.
+    pub only_key: Option<String>,
     pub route: Route,
 }
 
@@ -442,7 +445,8 @@ fn pool_key(req: &ConnectRequest) -> String {
     let h = &req.host;
     let login = match &h.auth {
         Auth::Key { key_id } => format!("key:{key_id}:{}", req.key.as_ref().map(|k| k.fingerprint.as_str()).unwrap_or_default()),
-        Auth::Agent => "agent".into(),
+        // Picked for this once, a key is what it is about: no connection made with another.
+        Auth::Agent => format!("agent:{}", req.only_key.as_deref().unwrap_or_default()),
         Auth::Password => "password".into(),
     };
     // A different pinned server key means a different server: never reuse. A connection that
@@ -710,7 +714,7 @@ async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest
             return Ok((Some(key), rest.person));
         }
         Auth::Agent => {
-            if let Some(methods) = authenticate_with_agent(rest.session, &host.user).await? {
+            if let Some(methods) = authenticate_with_agent(rest.session, host, req.only_key.as_deref()).await? {
                 rest.finish(methods).await?;
             }
         }
@@ -719,60 +723,62 @@ async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest
 }
 
 /// Logs in with a key of the agent; what the server wants after it, if anything.
-async fn authenticate_with_agent(session: &mut client::Handle<Client>, user: &str) -> Result<Option<MethodSet>> {
+async fn authenticate_with_agent(session: &mut client::Handle<Client>, host: &Host, only: Option<&str>) -> Result<Option<MethodSet>> {
     let mut agent = agent::system().await?;
-    authenticate_with(session, user, &mut agent).await
+    authenticate_with(session, host, only, &mut agent).await
 }
 
-async fn authenticate_with(session: &mut client::Handle<Client>, user: &str, agent: &mut agent::SystemAgent) -> Result<Option<MethodSet>> {
-    // With no ssh-agent service on Windows, Pageant is asked; when it isn't running either,
-    // the answer is an empty stream.
-    let identities = agent.request_identities().await.map_err(|e| match e {
-        russh::keys::Error::IO(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => Error::AgentUnavailable,
-        e => connect_error(e),
-    })?;
+/// The agent's keys in the order they are tried: those the host has first, in its order, each with
+/// its certificate before it (a server that trusts their CA may not take the key alone). Then the
+/// rest, all certificates first. With `only`, nothing but that key.
+fn in_order(all: Vec<AgentIdentity>, first: &[AgentKey], only: Option<&str>) -> Vec<(SystemKey, AgentIdentity)> {
+    let mut all: Vec<_> = all.into_iter().map(|id| (agent::describe(&id), id)).filter(|(k, _)| only.is_none_or(|f| k.fingerprint == f)).collect();
+    all.sort_by_key(|(k, id)| (first.iter().position(|f| f.fingerprint == k.fingerprint).unwrap_or(first.len()), !matches!(id, AgentIdentity::Certificate { .. })));
+    all
+}
+
+async fn authenticate_with(session: &mut client::Handle<Client>, host: &Host, only: Option<&str>, agent: &mut agent::SystemAgent) -> Result<Option<MethodSet>> {
+    let identities = agent::identities(agent).await?;
     let hash = session.best_supported_rsa_hash().await.map_err(connect_error)?.flatten();
-    // Certificates the agent holds first, those valid now: a server that trusts their CA may not
-    // take their keys alone. Then the keys, as before.
     let now = now_ms();
     // A key may be listed and still not sign: its security key isn't plugged in, or the person
-    // declined. The next one is tried, and this is the error only when none logs in.
+    // declined. The next one is tried, and the first of them is the error when none logs in.
     let mut unsigned = None;
-    let (certs, plain): (Vec<_>, Vec<_>) = identities.into_iter().partition(|id| matches!(id, AgentIdentity::Certificate { .. }));
-    for id in certs {
-        let AgentIdentity::Certificate { certificate, .. } = id else { continue };
-        if !keys::cert_usable(&certificate, now) {
-            continue;
-        }
-        let res = match session.authenticate_certificate_with(user, certificate, hash, agent).await {
-            Err(e @ russh::AgentAuthError::Key(russh::keys::Error::AgentFailure)) => {
-                unsigned = Some(connect_error(e));
-                continue;
-            }
-            res => res.map_err(connect_error)?,
+    for (key, id) in in_order(identities, &host.agent_keys, only) {
+        let mut signer = AgentSigner { agent: &mut *agent, host, key: &key };
+        let res = match id {
+            AgentIdentity::Certificate { certificate, .. } if !keys::cert_usable(&certificate, now) => continue,
+            AgentIdentity::Certificate { certificate, .. } => session.authenticate_certificate_with(&host.user, certificate, hash, &mut signer).await,
+            AgentIdentity::PublicKey { key, .. } => session.authenticate_publickey_with(&host.user, key, hash, &mut signer).await,
         };
-        match First::from(res) {
-            First::In => return Ok(None),
-            First::More(methods) => return Ok(Some(methods)),
-            First::Refused(_) => {}
-        }
-    }
-    for id in plain {
-        let AgentIdentity::PublicKey { key, .. } = id else { continue };
-        let res = match session.authenticate_publickey_with(user, key, hash, agent).await {
-            Err(e @ russh::AgentAuthError::Key(russh::keys::Error::AgentFailure)) => {
-                unsigned = Some(connect_error(e));
-                continue;
+        match res {
+            Err(russh::AgentAuthError::Key(russh::keys::Error::AgentFailure)) => {
+                unsigned.get_or_insert(Error::AgentRefused { key: key.name, security: key.security });
             }
-            res => res.map_err(connect_error)?,
-        };
-        match First::from(res) {
-            First::In => return Ok(None),
-            First::More(methods) => return Ok(Some(methods)),
-            First::Refused(_) => {}
+            res => match First::from(res.map_err(connect_error)?) {
+                First::In => return Ok(None),
+                First::More(methods) => return Ok(Some(methods)),
+                First::Refused(_) => {}
+            },
         }
     }
     Err(unsigned.unwrap_or(Error::AuthFailed { secret: None }))
+}
+
+/// The agent, telling the person when it waits for them to sign with `key`.
+struct AgentSigner<'a> {
+    agent: &'a mut agent::SystemAgent,
+    host: &'a Host,
+    key: &'a SystemKey,
+}
+
+impl russh::Signer for AgentSigner<'_> {
+    type Error = russh::AgentAuthError;
+
+    async fn auth_sign(&mut self, id: &AgentIdentity, hash_alg: Option<HashAlg>, to_sign: Vec<u8>) -> std::result::Result<Vec<u8>, Self::Error> {
+        let key = StepKey { name: self.key.name.clone(), security: self.key.security };
+        login::while_agent_signs(self.host, key, self.agent.auth_sign(id, hash_alg, to_sign)).await
+    }
 }
 
 /// Signs a login with a key of the vault, for logins that send something else than the key
@@ -904,19 +910,40 @@ mod tests {
         AgentClient::connect(ours).dynamic()
     }
 
+    /// The host these log in to.
+    fn someone() -> Host {
+        serde_json::from_value(serde_json::json!({ "id": "h", "group": "", "label": "web", "address": "x", "port": 22, "user": "u", "auth": { "type": "agent" } })).unwrap()
+    }
+
+    #[test]
+    fn the_agents_keys_go_in_the_hosts_order() {
+        let keys: Vec<PublicKey> = (0..3).map(|_| user_key().1.public_key().clone()).collect();
+        let fp = |i: usize| keys[i].fingerprint(HashAlg::Sha256).to_string();
+        let all = || keys.iter().enumerate().map(|(i, k)| AgentIdentity::PublicKey { key: k.clone(), comment: if i == 1 { String::new() } else { format!("k{i}\u{202e}") } }).collect::<Vec<_>>();
+        let first = |l: &[usize]| l.iter().map(|&i| AgentKey { fingerprint: fp(i), name: String::new() }).collect::<Vec<_>>();
+        let names = |first: &[AgentKey], only: Option<&str>| in_order(all(), first, only).into_iter().map(|(k, _)| k.name).collect::<Vec<_>>();
+        assert_eq!(names(&[], None), ["k0", &fp(1), "k2"], "a key without a name is called by its fingerprint");
+        assert_eq!(names(&first(&[2, 1]), None), ["k2", &fp(1), "k0"]);
+        // One the agent doesn't have now (it is on the other YubiKey) takes no place.
+        let gone = AgentKey { fingerprint: "SHA256:gone".into(), name: "backup".into() };
+        assert_eq!(names(&[gone, first(&[2]).remove(0)], None), ["k2", "k0", &fp(1)]);
+        assert_eq!(names(&first(&[2]), Some(&fp(0))), ["k0"]);
+        assert!(names(&[], Some("SHA256:gone")).is_empty());
+    }
+
     #[tokio::test]
     async fn an_agents_key_that_cant_sign_leaves_the_next_one_to_log_in() {
         let ((_, absent), (_, held)) = (user_key(), user_key());
         let mut session = session_with(KeyServer).await;
-        assert!(authenticate_with(&mut session, "u", &mut agent_missing(&absent, Some(&held))).await.unwrap().is_none());
+        assert!(authenticate_with(&mut session, &someone(), None, &mut agent_missing(&absent, Some(&held))).await.unwrap().is_none());
     }
 
     #[tokio::test]
     async fn an_agent_that_signs_with_no_key_is_the_error() {
         let (_, absent) = user_key();
         let mut session = session_with(KeyServer).await;
-        let res = authenticate_with(&mut session, "u", &mut agent_missing(&absent, None)).await;
-        assert!(matches!(res, Err(e) if !matches!(e, Error::AuthFailed { .. })), "not as if the server had refused the key");
+        let res = authenticate_with(&mut session, &someone(), None, &mut agent_missing(&absent, None)).await;
+        assert!(matches!(&res, Err(Error::AgentRefused { security: false, .. })), "says which key, not as if the server had refused it: {:?}", res.err());
     }
 
     /// An agent holding `key` and, when given, its certificate (as a forwarded one does).
@@ -939,7 +966,7 @@ mod tests {
         let (entry, key) = user_key();
         let cert = keys::test_certificate(&entry.public_key, &ca, &["u"], now_s() - DAY, now_s() + DAY, CertType::User);
         let (mut session, tried) = session_to(&ca).await;
-        authenticate_with(&mut session, "u", &mut agent_with(&key, Some(&cert))).await.unwrap();
+        authenticate_with(&mut session, &someone(), None, &mut agent_with(&key, Some(&cert))).await.unwrap();
         assert_eq!(*tried.lock().unwrap(), ["cert alice@ci"]);
     }
 
@@ -949,7 +976,7 @@ mod tests {
         let (entry, key) = user_key();
         let cert = keys::test_certificate(&entry.public_key, &ca, &["u"], now_s() - 2 * DAY, now_s() - DAY, CertType::User);
         let (mut session, tried) = session_to(&ca).await;
-        assert!(matches!(authenticate_with(&mut session, "u", &mut agent_with(&key, Some(&cert))).await, Err(Error::AuthFailed { secret: None })));
+        assert!(matches!(authenticate_with(&mut session, &someone(), None, &mut agent_with(&key, Some(&cert))).await, Err(Error::AuthFailed { secret: None })));
         assert_eq!(*tried.lock().unwrap(), ["key"], "only the key, which this server doesn't take alone");
     }
 
@@ -975,9 +1002,9 @@ mod tests {
         let entry = keys::with_certificate(entry, Some(&cert)).unwrap();
         let host = Host {
             id: "h".into(), group: String::new(), label: "h".into(), address: "x".into(), port: 22, user: "u".into(), auth: Auth::Key { key_id: entry.id.clone() },
-            tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None,
+            tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None,
         };
-        let req = ConnectRequest { host, key: Some(entry), secret: None, known: None, trust_fingerprint: None, route: Route::Direct };
+        let req = ConnectRequest { host, key: Some(entry), secret: None, known: None, trust_fingerprint: None, only_key: None, route: Route::Direct };
         let (mut session, tried) = session_to(&ca).await;
         assert!(authenticate(&mut session, &req, &mut mpsc::unbounded_channel().1).await.unwrap().0.is_some());
         assert_eq!(*tried.lock().unwrap(), ["cert alice@ci"]);

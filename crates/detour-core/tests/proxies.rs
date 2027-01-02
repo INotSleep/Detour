@@ -84,9 +84,9 @@ fn request(s: &Server, known: bool, route: Route) -> ConnectRequest {
         password: Some("pw".into()),
         proxy: None,
         proxy_password: None, proxy_id: None,
-        forward_agent: false, old_algorithms: false, order: None,
+        forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None,
     };
-    ConnectRequest { host, key: None, secret: None, known: known.then(|| s.known.clone()), trust_fingerprint: None, route }
+    ConnectRequest { host, key: None, secret: None, known: known.then(|| s.known.clone()), trust_fingerprint: None, only_key: None, route }
 }
 
 /// A SOCKS5 proxy (no auth, or user "p" / password "pp"); counts what it connected to.
@@ -248,7 +248,7 @@ fn via(kind: ProxyKind, password: Option<String>) -> Route {
 }
 
 fn view(id: &str, port: u16, proxy: Option<Proxy>) -> HostView {
-    HostView { id: id.into(), group: String::new(), label: id.into(), address: "127.0.0.1".into(), port, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, has_password: false, new_password: Some("pw".into()), own: None, proxy, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None, os: None }
+    HostView { id: id.into(), group: String::new(), label: id.into(), address: "127.0.0.1".into(), port, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, has_password: false, new_password: Some("pw".into()), own: None, proxy, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None, os: None }
 }
 
 #[tokio::test]

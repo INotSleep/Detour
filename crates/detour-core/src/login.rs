@@ -34,6 +34,9 @@ const QUIET: Duration = Duration::from_millis(700);
 /// approval there: `pam_exec`, a module that asks nothing).
 const QUIET_FIRST: Duration = Duration::from_secs(2);
 
+/// The same for a security key, which is there or fails right away.
+const QUIET_TOUCH: Duration = Duration::from_millis(300);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Prompt {
@@ -56,6 +59,18 @@ pub struct Step {
     pub prompts: Vec<Prompt>,
     /// The last answer was not accepted.
     pub again: bool,
+    /// It is not the server that waits but ssh-agent, to sign with this key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<StepKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepKey {
+    /// The agent's name for it.
+    pub name: String,
+    /// It is on a security key (FIDO), which waits for a touch.
+    pub security: bool,
 }
 
 /// Puts a login's questions to the person.
@@ -91,7 +106,7 @@ pub(crate) fn over() {
 }
 
 /// A server's text as it is shown: no control, bidi or other hidden characters, not endless.
-fn shown(s: &str) -> String {
+pub(crate) fn shown(s: &str) -> String {
     let s: String = s.replace('\t', " ").chars().filter(|c| *c == '\n' || !crate::valid::is_hidden(*c)).take(2000).collect();
     s.trim().to_string()
 }
@@ -248,7 +263,7 @@ impl<H: client::Handler> Rest<'_, H> {
     }
 
     fn step(&self, text: String, prompts: Vec<Prompt>, again: bool) -> Step {
-        Step { host_id: self.host.id.clone(), label: self.host.label.clone(), user: self.host.user.clone(), address: self.host.address.clone(), text, prompts, again }
+        Step { host_id: self.host.id.clone(), label: self.host.label.clone(), user: self.host.user.clone(), address: self.host.address.clone(), text, prompts, again, key: None }
     }
 
     /// The person's answers. That the server hung up meanwhile (LoginGraceTime) shows only when
@@ -268,6 +283,25 @@ impl<H: client::Handler> Rest<'_, H> {
         let reply = self.session.authenticate_keyboard_interactive_respond(answers);
         patiently(reply, step, QUIET, self.banners).await.0.map_err(|_| Error::LoginClosed)
     }
+}
+
+/// Waits for ssh-agent to sign. It may wait for the person itself: for a touch of a security key,
+/// or a yes in a window of its own (1Password, an agent that asks). Then they are told, or the
+/// login seems to hang.
+pub(crate) async fn while_agent_signs<T>(host: &Host, key: StepKey, sign: impl Future<Output = T>) -> T {
+    // A security key is asked for a touch at once; others sign by themselves, if not always fast.
+    let quiet = tokio::time::sleep(if key.security { QUIET_TOUCH } else { QUIET_FIRST });
+    tokio::pin!(sign, quiet);
+    tokio::select! {
+        biased;
+        r = &mut sign => return r,
+        _ = &mut quiet => {}
+    }
+    let step = Step { host_id: host.id.clone(), label: shown(&host.label), user: host.user.clone(), address: host.address.clone(), text: String::new(), prompts: Vec::new(), again: false, key: Some(key) };
+    let _ = ASKER.try_with(|a| a.waiting(step));
+    let r = sign.await;
+    over();
+    r
 }
 
 /// Waits for the server. While it takes its time (it waits for a tap on a phone), the person
@@ -299,6 +333,39 @@ async fn patiently<T>(reply: impl Future<Output = T>, mut step: Step, quiet: Dur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<String>>);
+
+    impl Asker for Told {
+        fn ask(&self, _: Step) -> Option<BoxFuture<'static, Vec<String>>> {
+            None
+        }
+        fn waiting(&self, step: Step) {
+            self.0.lock().unwrap().push(step.key.unwrap().name);
+        }
+        fn over(&self) {
+            self.0.lock().unwrap().push("over".into());
+        }
+        fn owner(&self) -> String {
+            "person".into()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_person_hears_that_a_security_key_waits_for_a_touch() {
+        let host: Host = serde_json::from_value(serde_json::json!({ "id": "h", "group": "", "label": "web", "address": "x", "port": 22, "user": "u", "auth": { "type": "agent" } })).unwrap();
+        let told = Arc::new(Told::default());
+        let sign = async |name: &str, security: bool, ms: u64| {
+            let key = StepKey { name: name.into(), security };
+            asking(told.clone(), while_agent_signs(&host, key, tokio::time::sleep(Duration::from_millis(ms)))).await;
+        };
+        sign("quick", true, 0).await;
+        sign("usual", false, 500).await;
+        assert!(told.0.lock().unwrap().is_empty());
+        sign("touched", true, 500).await;
+        assert_eq!(*told.0.lock().unwrap(), ["touched", "over"]);
+    }
 
     #[test]
     fn a_saved_password_answers_only_a_question_for_it() {

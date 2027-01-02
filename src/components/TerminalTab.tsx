@@ -148,6 +148,7 @@ export function TerminalTab({ layout, focused, active, agent, agentSession, onLa
                     paneId={p.id}
                     active={active && focused === p.id}
                     initialCommand={p.command}
+                    agentKey={p.agentKey}
                     attach={p.attach}
                     onStatus={status}
                     onExit={() => onClosePane(p.id)}

@@ -35,7 +35,8 @@ export interface Store {
   themes: { app: Theme; terminal: Theme };
   coreInfo: CoreInfo | null;
   toast: (t: ToastInput) => void;
-  connect: (hostId: string, command?: string) => void;
+  /** `agentKey`: the fingerprint of the one key of ssh-agent to log in with. */
+  connect: (hostId: string, command?: string, agentKey?: string) => void;
   /** Opens a file browser tab on a host. */
   openFiles: (hostId: string) => void;
   openPalette: () => void;

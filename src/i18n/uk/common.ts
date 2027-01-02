@@ -66,6 +66,8 @@ const uk: typeof en = {
     hostKeyChanged: "Ключ хоста змінився",
     unreachable: (endpoint: string) => `${endpoint} не відповідає`,
     agentUnavailable: "ssh-agent не запущено",
+    securityKeyRefused: (key: string) => `Ключ безпеки не відповів: вставте його й торкніться, коли Detour попросить (${key})`,
+    agentRefused: (key: string) => `ssh-agent не підписав вхід ключем ${key}`,
     invalidRecoveryKey: "Неправильний ключ відновлення",
     invalidId: "Неправильний Detour ID",
     forbidden: "Недостатньо прав",

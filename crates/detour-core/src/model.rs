@@ -22,6 +22,14 @@ pub enum Auth {
     Agent,
 }
 
+/// A key of ssh-agent: told by its fingerprint, shown by the name the agent had for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentKey {
+    pub fingerprint: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// How a host is reached when not directly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -388,8 +396,12 @@ pub struct Host {
     #[serde(default)]
     pub forward_agent: bool,
     /// Lets the server use key exchanges and ciphers only old devices need (`algorithms`).
-    #[serde(default)]
+    #[serde(default, with = "null_when_empty")]
     pub old_algorithms: bool,
+    /// Keys of ssh-agent to log in with first, in this order; the rest of its keys follow. Each
+    /// person's own (in a team, in their own login), as their agents have different keys.
+    #[serde(default, with = "null_when_empty")]
+    pub agent_keys: Vec<AgentKey>,
     /// Its place in its group; hosts without one come after, as they are.
     #[serde(default)]
     pub order: Option<f64>,
@@ -431,6 +443,8 @@ pub struct HostView {
     #[serde(default)]
     pub old_algorithms: bool,
     #[serde(default)]
+    pub agent_keys: Vec<AgentKey>,
+    #[serde(default)]
     pub order: Option<f64>,
     /// The system it was seen to run, on this device (see `os`).
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -449,6 +463,9 @@ pub struct OwnLogin {
     /// Used to log in; off, it is kept while the shared login is used instead.
     #[serde(default = "yes")]
     pub active: bool,
+    /// As `Host::agent_keys`.
+    #[serde(default, with = "null_when_empty")]
+    pub agent_keys: Vec<AgentKey>,
 }
 
 fn yes() -> bool {
@@ -464,6 +481,8 @@ pub struct OwnLoginView {
     pub has_password: bool,
     #[serde(default = "yes")]
     pub active: bool,
+    #[serde(default)]
+    pub agent_keys: Vec<AgentKey>,
     /// Incoming only: a password typed in the UI to save.
     #[serde(default, skip_serializing)]
     pub new_password: Option<String>,
@@ -490,7 +509,7 @@ impl Proxy {
 
 impl From<&OwnLogin> for OwnLoginView {
     fn from(o: &OwnLogin) -> Self {
-        Self { user: o.user.clone(), auth: o.auth.clone(), has_password: o.password.is_some(), active: o.active, new_password: None }
+        Self { user: o.user.clone(), auth: o.auth.clone(), has_password: o.password.is_some(), active: o.active, agent_keys: o.agent_keys.clone(), new_password: None }
     }
 }
 
@@ -515,6 +534,7 @@ impl From<&Host> for HostView {
             proxy_id: h.proxy_id.clone(),
             forward_agent: h.forward_agent,
             old_algorithms: h.old_algorithms,
+            agent_keys: h.agent_keys.clone(),
             order: h.order,
             os: None,
         }
@@ -653,14 +673,17 @@ pub struct Snippet {
     pub tags: Vec<String>,
 }
 
+/// For a field added to a record later: its empty value is written as null, as a record from
+/// before it reads. Else each device would send it for every record once updated, over what a
+/// device updated earlier set meanwhile (`personal::changes`).
 mod null_when_empty {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub fn serialize<S: Serializer>(tags: &[String], s: S) -> Result<S::Ok, S::Error> {
-        Some(tags).filter(|t| !t.is_empty()).serialize(s)
+    pub fn serialize<T: Serialize + Default + PartialEq, S: Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+        Some(v).filter(|v| **v != T::default()).serialize(s)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    pub fn deserialize<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
         Ok(Option::deserialize(d)?.unwrap_or_default())
     }
 }
@@ -912,7 +935,7 @@ mod tests {
             proxy: None,
             proxy_password: None,
             proxy_id: None,
-            forward_agent: false, old_algorithms: false, order: None,
+            forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None,
         };
         let json = serde_json::to_string(&HostView::from(&host)).unwrap();
         assert!(!json.contains("secret"));

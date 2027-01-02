@@ -20,7 +20,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn host(id: &str) -> HostView {
-    HostView { id: id.into(), group: "g".into(), label: id.into(), address: "127.0.0.1".into(), port: 22, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, has_password: false, new_password: Some("pw".into()), own: None, proxy: None, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None, os: None }
+    HostView { id: id.into(), group: "g".into(), label: id.into(), address: "127.0.0.1".into(), port: 22, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, has_password: false, new_password: Some("pw".into()), own: None, proxy: None, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None, os: None }
 }
 
 /// Alice with a team holding one host with a shared password, and Bob joined with `access`.
@@ -86,7 +86,7 @@ fn view_access_connects_with_own_login() {
 
     // Or his own key and login name.
     let key = bob.generate_key("bob-key", KeyAlgorithm::Ed25519, None, false).unwrap();
-    let view = bob.team_own_login_set(&id, "h1", Some(OwnLoginView { user: "bob".into(), auth: Auth::Key { key_id: key.id.clone() }, has_password: false, active: true, new_password: None })).unwrap();
+    let view = bob.team_own_login_set(&id, "h1", Some(OwnLoginView { user: "bob".into(), auth: Auth::Key { key_id: key.id.clone() }, has_password: false, active: true, agent_keys: vec![], new_password: None })).unwrap();
     assert_eq!(view.data.hosts[0].own.as_ref().unwrap().user, "bob");
     let req = bob.connect_request_in(&id, "h1", None, None).unwrap();
     assert_eq!(req.host.user, "bob");
@@ -103,7 +103,7 @@ fn the_shared_login_can_be_used_without_losing_the_own_one() {
     bob.sync_team(&id).unwrap();
     let shared = bob.connect_request_in(&id, "h1", None, None).unwrap().host;
     let key = bob.generate_key("bob-key", KeyAlgorithm::Ed25519, None, false).unwrap();
-    let own = |active| OwnLoginView { user: "bob".into(), auth: Auth::Key { key_id: key.id.clone() }, has_password: false, active, new_password: None };
+    let own = |active| OwnLoginView { user: "bob".into(), auth: Auth::Key { key_id: key.id.clone() }, has_password: false, active, agent_keys: vec![], new_password: None };
     bob.team_own_login_set(&id, "h1", Some(own(true))).unwrap();
     assert_eq!(bob.connect_request_in(&id, "h1", None, None).unwrap().host.user, "bob");
 
@@ -316,6 +316,21 @@ fn a_team_opens_from_this_devices_cache_without_checking_everything_again() {
     s.unlock("m").unwrap();
     assert!(s.team_signatures_checked(&team.id) >= 1);
     assert!(s.team_view(&team.id).unwrap().problems.iter().any(|p| matches!(p.problem, Problem::Rejected { .. })));
+}
+
+#[test]
+fn the_agents_keys_a_member_logs_in_with_are_their_own() {
+    use detour_core::model::AgentKey;
+    let (mut alice, mut bob, id) = team_with_bob(Level::View);
+    let keys = vec![AgentKey { fingerprint: "SHA256:carry".into(), name: "carry".into() }, AgentKey { fingerprint: "SHA256:backup".into(), name: "backup".into() }];
+    // Written into the team's host by mistake, they stay out of it.
+    alice.team_put(&id, VaultUpdate { hosts: vec![HostView { agent_keys: keys.clone(), new_password: None, ..host("h1") }], keys: vec![], snippets: vec![], tunnels: vec![], proxies: None, groups: None }).unwrap();
+    assert!(bob.sync_team(&id).unwrap().data.hosts[0].agent_keys.is_empty());
+
+    let view = bob.team_own_login_set(&id, "h1", Some(OwnLoginView { user: "bob".into(), auth: Auth::Agent, has_password: false, active: true, agent_keys: keys.clone(), new_password: None })).unwrap();
+    assert_eq!(view.data.hosts[0].own.as_ref().unwrap().agent_keys, keys);
+    assert_eq!(bob.connect_request_in(&id, "h1", None, None).unwrap().host.agent_keys, keys);
+    assert!(alice.connect_request_in(&id, "h1", None, None).unwrap().host.agent_keys.is_empty());
 }
 
 #[test]

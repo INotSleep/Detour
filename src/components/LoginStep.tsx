@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bot, Loader2 } from "lucide-react";
+import { Bot, KeyRound, Loader2 } from "lucide-react";
 import { useT } from "../i18n";
 import { api } from "../lib/api";
 import { Button, Field, Modal, PasswordInput } from "./ui";
@@ -18,6 +18,8 @@ export interface LoginStep {
   again: boolean;
   /** The AI agent that logs in, when it isn't the person. */
   agent?: string;
+  /** It is ssh-agent that waits, to sign with this key. */
+  key?: { name: string; security: boolean };
 }
 
 /** A prompt's last line names the field; what stands above it (a menu of ways to confirm) is text. */
@@ -86,8 +88,9 @@ export function LoginStepDialog({ step }: { step: LoginStep }) {
         })
       ) : (
         <div className="login-wait">
-          <Loader2 size={16} className="spin" />
-          <span>{typed ? s.checking : s.waiting}</span>
+          {step.key?.security ? <KeyRound size={16} className="login-touch" /> : <Loader2 size={16} className="spin" />}
+          <span>{step.key ? (step.key.security ? s.touch : s.agentWaits) : typed ? s.checking : s.waiting}</span>
+          {step.key && <span className="muted ellipsis">{step.key.name}</span>}
         </div>
       )}
     </Modal>

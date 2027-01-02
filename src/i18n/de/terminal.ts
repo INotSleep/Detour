@@ -57,6 +57,8 @@ const de: typeof en = {
     again: "Nicht akzeptiert, versuche es erneut",
     waiting: "Bestätige die Anmeldung auf deinem anderen Gerät",
     checking: "Wird geprüft…",
+    touch: "Berühre deinen Sicherheitsschlüssel",
+    agentWaits: "ssh-agent wartet auf deine Bestätigung",
     agent: (name: string) => `Ein KI-Agent verbindet sich: ${name}`,
   },
   link: {

@@ -70,7 +70,7 @@ pub(crate) const READ_ONLY: &[&str] = &[
     "hello", "core_info", "vault_status", "vault_get", "ssh_import_preview", "sync_status", "teams_pending", "sync_recovery_key", "sync_add_device",
     "host_password", "host_certificate", "key_export", "my_id", "id_inspect", "recovery_key_new", "teams_list", "team_inspect", "team_inspect_git", "team_log", "team_history", "team_deleted", "team_rollback_plan",
     "github_user", "github_start", "github_repo_access", "drive_accounts", "drive_sign_in", "drive_sign_in_resume", "drive_browse", "drive_link", "team_inspect_drive", "session_input", "session_resize", "session_check", "session_attach", "session_detach", "sessions_list", "session_runs", "session_record", "login_answer",
-    "files_open", "files_list", "files_resolve", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
+    "files_open", "files_list", "files_resolve", "files_cancel", "files_close", "tunnels_status", "tunnel_start", "tunnel_stop", "ssh_agent_keys", "proxy_check", "proxy_parse", "proxy_export", "settings_get",
     "settings_set", "activity", "log_write", "log_tail", "quit", "group_prefs", "trust_request", "trust_answer", "trust_with_password", "hosts_export",
     "hosts_file_counts", "hosts_file_export", "hosts_file_open",
     "agents_pending", "agents_list", "agents_answer", "agents_set", "agents_revoke", "mcp_bundle", "snippet_mark",
@@ -185,6 +185,8 @@ struct OpenArgs {
     host_id: String,
     secret: Option<String>,
     trust_fingerprint: Option<String>,
+    /// Log in with this key of ssh-agent only (its fingerprint).
+    agent_key: Option<String>,
     cols: u32,
     rows: u32,
 }
@@ -595,6 +597,8 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
             let r = s!().generate_key_in(&a.vault_id, &a.name, a.algorithm, a.passphrase.as_deref(), a.remember);
             ok(pushed(core, &a.vault_id, r))
         }
+        // What the system's ssh-agent has, to choose from.
+        "ssh_agent_keys" => ok(detour_core::agent::system_keys().await),
         "key_import" => {
             let a = args!(method, p, { vault_id: String, name: String, text: String, passphrase: Option<String>, remember: bool, certificate: Option<String> });
             let r = s!().import_key_in(&a.vault_id, &a.name, &a.text, a.passphrase.as_deref(), a.remember, a.certificate.as_deref());
@@ -780,7 +784,8 @@ pub(crate) async fn dispatch(core: &Arc<Core>, ctx: &Ctx, method: &str, p: Value
         "session_open" => {
             let a = args!(method, p, { args: OpenArgs, stream: Option<u64>, close_with_client: Option<bool> });
             let o = a.args;
-            let request = s!().connect_request_in(&o.vault_id, &o.host_id, o.secret, o.trust_fingerprint).map_err(err)?;
+            let mut request = s!().connect_request_in(&o.vault_id, &o.host_id, o.secret, o.trust_fingerprint).map_err(err)?;
+            request.only_key = o.agent_key;
             let connected = ssh::connect(request, o.cols, o.rows).await.map_err(err)?;
             let pinned_fingerprint = connected.pinned_fingerprint.clone();
             s!().record_connection_in(&o.vault_id, &o.host_id, connected.new_keys).map_err(err)?;

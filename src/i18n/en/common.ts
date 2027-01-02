@@ -67,6 +67,8 @@ const en = {
     hostKeyChanged: "The host key has changed",
     unreachable: (endpoint: string) => `${endpoint} is not responding`,
     agentUnavailable: "ssh-agent is not running",
+    securityKeyRefused: (key: string) => `The security key didn't answer: plug it in and touch it when Detour asks (${key})`,
+    agentRefused: (key: string) => `ssh-agent didn't sign the login with ${key}`,
     invalidRecoveryKey: "Invalid recovery key",
     invalidId: "Invalid Detour ID",
     forbidden: "Not allowed",

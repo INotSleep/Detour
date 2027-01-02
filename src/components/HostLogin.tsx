@@ -7,7 +7,8 @@ import { api, errorText } from "../lib/api";
 import { copyText, useStore } from "../lib/store";
 import { atLeast } from "../lib/teams";
 import { tr, useT } from "../i18n";
-import type { Auth, Host } from "../lib/types";
+import type { AgentKey, Auth, Host } from "../lib/types";
+import { AgentKeysFields } from "./AgentKeys";
 import { Button, Field, IconButton, PasswordInput, Segmented } from "./ui";
 import { validUser } from "../lib/valid";
 
@@ -64,6 +65,7 @@ export function OwnLoginSection({ host }: { host: Host }) {
   const [authType, setAuthType] = useState<Auth["type"]>(own?.auth.type ?? (personalKeys.length ? "key" : "password"));
   const [keyId, setKeyId] = useState(own?.auth.type === "key" ? own.auth.keyId : personalKeys[0]?.id ?? "");
   const [password, setPassword] = useState("");
+  const [agentKeys, setAgentKeys] = useState<AgentKey[]>(own?.agentKeys ?? []);
   const [busy, setBusy] = useState(false);
 
   const keyName = own?.auth.type === "key" ? personalKeys.find((k) => k.id === (own.auth as { keyId: string }).keyId)?.name ?? t.common.key : null;
@@ -71,13 +73,13 @@ export function OwnLoginSection({ host }: { host: Host }) {
   const keyMissing = authType === "key" && !keyId;
   const userError = validUser(user.trim()) ? null : t.common.errors.invalidField.user;
 
-  const set = async (login: { user: string; auth: Auth; active: boolean; newPassword?: string } | null, done?: string) => {
+  const set = async (login: { user: string; auth: Auth; active: boolean; agentKeys?: AgentKey[]; newPassword?: string } | null, done?: string) => {
     setBusy(true);
     try {
       if (api.real) {
         applyTeamView(await api.teamOwnLoginSet(vault.id, host.id, login));
       } else {
-        const next = login && { user: login.user, auth: login.auth, active: login.active, hasPassword: login.auth.type === "password" && (!!login.newPassword || !!own?.hasPassword) };
+        const next = login && { user: login.user, auth: login.auth, active: login.active, agentKeys: login.agentKeys, hasPassword: login.auth.type === "password" && (!!login.newPassword || !!own?.hasPassword) };
         update((w) => ({ ...w, hosts: w.hosts.map((h) => (h.id === host.id ? { ...h, own: next ?? undefined } : h)) }));
       }
       toast({ text: done ?? (login ? tr().terminal.login.saved : tr().terminal.login.removed), tone: "success" });
@@ -92,11 +94,11 @@ export function OwnLoginSection({ host }: { host: Host }) {
   const save = () => {
     if (keyMissing || userError || busy) return;
     const auth: Auth = authType === "key" ? { type: "key", keyId } : { type: authType };
-    void set({ user: user.trim() || host.user, auth, active: true, newPassword: authType === "password" && password ? password : undefined });
+    void set({ user: user.trim() || host.user, auth, active: true, agentKeys, newPassword: authType === "password" && password ? password : undefined });
   };
 
   /** Switches between the own login and the shared one, keeping the own one either way. */
-  const switchTo = (active: boolean) => own && set({ user: own.user, auth: own.auth, active }, active ? l.switchedOwn : l.switchedShared);
+  const switchTo = (active: boolean) => own && set({ user: own.user, auth: own.auth, active, agentKeys: own.agentKeys }, active ? l.switchedOwn : l.switchedShared);
 
   if (!editing) {
     return (
@@ -171,6 +173,7 @@ export function OwnLoginSection({ host }: { host: Host }) {
           <PasswordInput value={password} onChange={setPassword} placeholder={own?.hasPassword ? l.passwordSaved : l.askPassword} />
         </Field>
       )}
+      {authType === "agent" && <AgentKeysFields value={agentKeys} onChange={setAgentKeys} />}
       <div className="panel-save">
         <Button type="button" variant="ghost" onClick={() => setEditing(false)}>{t.common.cancel}</Button>
         <Button type="submit" variant="primary" loading={busy} disabled={keyMissing}>{t.common.save}</Button>

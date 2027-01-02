@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hit, keysOf } from "../lib/shortcuts";
 import { ChevronRight, CopyPlus, Download, Ellipsis, FolderOpen, FolderPlus, History, KeyRound, Pencil, Plus, Search, Server, Settings2, Shield, SquareTerminal, Terminal, Trash2, TriangleAlert, Upload, Waypoints, X } from "lucide-react";
+import { ConnectWithDialog } from "./AgentKeys";
 import { api, errorText } from "../lib/api";
 import { copyText, formatAgo, uid, useStore } from "../lib/store";
 import { sshCommand } from "../lib/sshConfig";
@@ -45,6 +46,7 @@ export function HostsView() {
   /** Hosts to start the export with; null when not exporting. */
   const [exporting, setExporting] = useState<string[] | null>(null);
   const [historyOf, setHistoryOf] = useState<Host | null>(null);
+  const [connectingWith, setConnectingWith] = useState<Host | null>(null);
 
   const hosts = ws.hosts.filter((h) => h.vaultId === vault.id);
   const vaultGroups = ws.groups.filter((g) => g.vaultId === vault.id);
@@ -387,6 +389,7 @@ export function HostsView() {
                             trigger={(toggle, open) => <IconButton icon={Ellipsis} label={t.hosts.more} className={open ? "pressed" : ""} onClick={toggle} />}
                             items={[
                               { label: t.hosts.files, icon: FolderOpen, onSelect: () => openFiles(h.id) },
+                              ...(asLoggedIn(ws, h).auth.type === "agent" ? [{ label: t.hosts.connectWith.menu, icon: KeyRound, onSelect: () => setConnectingWith(h) }] : []),
                               { label: t.hosts.copySshCommand, icon: Terminal, onSelect: () => copyCmd(h) },
                               { label: t.hosts.exportSsh, icon: Upload, onSelect: () => setExporting([h.id]) },
                               ...(vault.kind === "team" && api.real ? [{ label: t.teams.history.history, icon: History, onSelect: () => setHistoryOf(h) }] : []),
@@ -432,6 +435,7 @@ export function HostsView() {
       {drag.ghost}
       {importing && <ImportDialog vaultId={vault.id} onClose={() => setImporting(false)} />}
       {exporting && <ExportDialog hosts={hosts} initial={exporting} onClose={() => setExporting(null)} />}
+      {connectingWith && <ConnectWithDialog host={connectingWith} onPick={(k) => connect(connectingWith.id, undefined, k.fingerprint)} onClose={() => setConnectingWith(null)} />}
       {historyOf && <RecordHistoryDialog vault={vault} record={historyOf.id} name={historyOf.label} onClose={() => setHistoryOf(null)} />}
     </div>
   );

@@ -47,7 +47,7 @@ interface Session {
   focused?: string;
 }
 
-const onePane = (hostId: string | null, extra: { command?: string; attach?: string; kind?: "files" } = {}) => {
+const onePane = (hostId: string | null, extra: { command?: string; agentKey?: string; attach?: string; kind?: "files" } = {}) => {
   const id = uid("p");
   return { layout: { pane: { id, hostId, ...extra } } as Layout, focused: id };
 };
@@ -612,19 +612,19 @@ export default function App() {
   }, []);
 
   const openTab = useCallback(
-    (hostId: string, kind: Session["kind"], command?: string) => {
+    (hostId: string, kind: Session["kind"], command?: string, agentKey?: string) => {
       const host = ws?.hosts.find((h) => h.id === hostId);
       if (!host) return;
       const id = uid("s");
       setSessions((list) => {
         const same = list.filter((s) => s.hostId === hostId && s.kind === kind).length;
-        return [...list, { id, hostId, kind, title: same ? `${host.label} (${same + 1})` : host.label, status: "connecting", command, ...onePane(hostId, kind === "files" ? { kind } : { command }) }];
+        return [...list, { id, hostId, kind, title: same ? `${host.label} (${same + 1})` : host.label, status: "connecting", command, ...onePane(hostId, kind === "files" ? { kind } : { command, agentKey }) }];
       });
       setActiveId(id);
     },
     [ws],
   );
-  const connect = useCallback((hostId: string, command?: string) => openTab(hostId, "terminal", command), [openTab]);
+  const connect = useCallback((hostId: string, command?: string, agentKey?: string) => openTab(hostId, "terminal", command, agentKey), [openTab]);
   const openFiles = useCallback((hostId: string) => openTab(hostId, "files"), [openTab]);
   /** An SFTP tab that first asks which host to open. */
   const newFiles = () => {

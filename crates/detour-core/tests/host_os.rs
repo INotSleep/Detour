@@ -68,8 +68,8 @@ async fn sshd(version: &'static str, answer: Option<&'static str>) -> (ConnectRe
     });
     let pk = key.public_key();
     let known = KnownHost { endpoint: format!("127.0.0.1:{port}"), key: pk.to_openssh().unwrap(), fingerprint: pk.fingerprint(Default::default()).to_string(), added_at: 0 };
-    let host = Host { id: "h".into(), group: String::new(), label: "t".into(), address: "127.0.0.1".into(), port, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, password: Some("pw".into()), proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None };
-    (ConnectRequest { host, key: None, secret: None, known: Some(known), trust_fingerprint: None, route: Default::default() }, ran)
+    let host = Host { id: "h".into(), group: String::new(), label: "t".into(), address: "127.0.0.1".into(), port, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, password: Some("pw".into()), proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None };
+    (ConnectRequest { host, key: None, secret: None, known: Some(known), trust_fingerprint: None, only_key: None, route: Default::default() }, ran)
 }
 
 #[tokio::test]

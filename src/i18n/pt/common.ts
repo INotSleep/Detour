@@ -66,6 +66,8 @@ const pt: typeof en = {
     hostKeyChanged: "A chave do host mudou",
     unreachable: (endpoint: string) => `${endpoint} não está respondendo`,
     agentUnavailable: "O ssh-agent não está em execução",
+    securityKeyRefused: (key: string) => `A chave de segurança não respondeu: conecte-a e toque nela quando o Detour pedir (${key})`,
+    agentRefused: (key: string) => `O ssh-agent não assinou o login com ${key}`,
     invalidRecoveryKey: "Chave de recuperação inválida",
     invalidId: "Detour ID inválido",
     forbidden: "Não permitido",

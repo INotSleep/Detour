@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import type { Auth, Host, Proxy, SshKey } from "../lib/types";
+import type { AgentKey, Auth, Host, Proxy, SshKey } from "../lib/types";
+import { AgentKeysFields } from "./AgentKeys";
 import { Button, Checkbox, Field, PasswordInput, Segmented } from "./ui";
 import { cleanPath } from "../lib/groups";
 import { isNoGroup } from "./common";
@@ -33,6 +34,7 @@ export interface HostDraft {
   wasProxyId: string;
   forwardAgent: boolean;
   oldAlgorithms: boolean;
+  agentKeys: AgentKey[];
 }
 
 function proxyFields(h: Pick<Host, "proxy" | "proxyId"> | null) {
@@ -61,12 +63,13 @@ export function draftFromHost(h: Host): HostDraft {
     password: "",
     forwardAgent: !!h.forwardAgent,
     oldAlgorithms: !!h.oldAlgorithms,
+    agentKeys: h.agentKeys ?? [],
     ...proxyFields(h),
   };
 }
 
 export function emptyDraft(keys: SshKey[], group = ""): HostDraft {
-  return { label: "", address: "", port: "22", user: "root", group, authType: keys.length ? "key" : "password", keyId: keys[0]?.id ?? "", tags: "", password: "", forwardAgent: false, oldAlgorithms: false, ...proxyFields(null) };
+  return { label: "", address: "", port: "22", user: "root", group, authType: keys.length ? "key" : "password", keyId: keys[0]?.id ?? "", tags: "", password: "", forwardAgent: false, oldAlgorithms: false, agentKeys: [], ...proxyFields(null) };
 }
 
 export function draftErrors(d: HostDraft) {
@@ -97,7 +100,7 @@ function routeOf(d: HostDraft): Pick<Host, "proxy" | "proxyId"> {
 }
 
 /** The typed host password is not part of the host; it goes to the vault via api.hostSetPassword. */
-export function applyDraft(d: HostDraft): Pick<Host, "label" | "address" | "port" | "user" | "group" | "auth" | "tags" | "proxy" | "proxyId" | "forwardAgent" | "oldAlgorithms"> {
+export function applyDraft(d: HostDraft): Pick<Host, "label" | "address" | "port" | "user" | "group" | "auth" | "tags" | "proxy" | "proxyId" | "forwardAgent" | "oldAlgorithms" | "agentKeys"> {
   return {
     ...routeOf(d),
     label: d.label.trim() || d.address.trim(),
@@ -109,6 +112,7 @@ export function applyDraft(d: HostDraft): Pick<Host, "label" | "address" | "port
     tags: parseTags(d.tags),
     forwardAgent: d.forwardAgent,
     oldAlgorithms: d.oldAlgorithms,
+    agentKeys: d.agentKeys,
   };
 }
 
@@ -191,6 +195,8 @@ export function HostFields({ draft, set, keys, groups, showErrors, passwordSaved
           {passwordSaved && !draft.password && savedPassword}
         </Field>
       )}
+      {/* In a team each member has an agent of their own: they choose in their own login. */}
+      {draft.authType === "agent" && vault.kind === "personal" && <AgentKeysFields value={draft.agentKeys} onChange={(agentKeys) => set({ agentKeys })} />}
       <Field label={t.hosts.form.connection}>
         <Segmented
           value={draft.proxyType}

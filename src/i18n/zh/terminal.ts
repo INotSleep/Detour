@@ -57,6 +57,8 @@ const zh: typeof en = {
     again: "未被接受，请重试",
     waiting: "请在另一台设备上确认登录",
     checking: "正在验证…",
+    touch: "请触摸安全密钥",
+    agentWaits: "ssh-agent 正在等待你的确认",
     agent: (name: string) => `AI 智能体正在连接：${name}`,
   },
   link: {

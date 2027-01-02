@@ -364,6 +364,7 @@ impl Store {
                     order: v.order,
                     forward_agent: v.forward_agent,
                     old_algorithms: v.old_algorithms,
+                    agent_keys: v.agent_keys,
                     last_connected,
                     id: v.id,
                     group: v.group,
@@ -1007,7 +1008,7 @@ impl Store {
                 }
                 let kept = v.team_own.get(&key).and_then(|o| o.password.clone());
                 let password = l.new_password.filter(|p| !p.is_empty()).or(kept);
-                v.team_own.insert(key, OwnLogin { user: l.user, password: if l.auth == Auth::Password { password } else { None }, auth: l.auth, active: l.active });
+                v.team_own.insert(key, OwnLogin { user: l.user, password: if l.auth == Auth::Password { password } else { None }, auth: l.auth, active: l.active, agent_keys: l.agent_keys });
             }
         }
         self.save()?;
@@ -1092,6 +1093,7 @@ impl Store {
             host.user = own.user.clone();
             host.auth = own.auth.clone();
             host.password = own.password.clone();
+            host.agent_keys = own.agent_keys.clone();
             return Ok((host, key));
         }
         if t.level(host_id) < Level::Secret {
@@ -1239,7 +1241,7 @@ impl Store {
                 ssh::Route::Proxy(Box::new(ProxyEntry { id: String::new(), name: String::new(), kind, password: host.proxy_password.clone(), private_key: None, preshared_key: None, uuid: None }))
             }
         };
-        Ok(ssh::ConnectRequest { host, key, secret, known, trust_fingerprint, route })
+        Ok(ssh::ConnectRequest { host, key, secret, known, trust_fingerprint, only_key: None, route })
     }
 
     /// A saved proxy of a vault with its secrets, to connect through.
@@ -1374,7 +1376,7 @@ impl Store {
             (SecretKind::Password, None) if level >= Level::Edit => self.team_mut(vault)?.set_host_password(host_id, Some(value)),
             // Without the right to change the shared password, a typed one becomes this person's own login.
             (SecretKind::Password, None) => {
-                self.vault_mut()?.team_own.insert(key, OwnLogin { user: host.user, auth: Auth::Password, password: Some(value), active: true });
+                self.vault_mut()?.team_own.insert(key, OwnLogin { user: host.user, auth: Auth::Password, password: Some(value), active: true, agent_keys: vec![] });
                 self.save()
             }
             (SecretKind::Passphrase, None) if level >= Level::Edit => {
@@ -1863,10 +1865,10 @@ impl Store {
             password: None,
             proxy: None,
             proxy_password: None, proxy_id: None,
-            forward_agent: false, old_algorithms: false, order: None,
+            forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None,
         };
         let known = known_at(v, &endpoint(&host)).cloned();
-        Ok(Remote::Ssh { request: ssh::ConnectRequest { host, key, secret: None, known, trust_fingerprint, route: ssh::Route::Direct }, path: url.path })
+        Ok(Remote::Ssh { request: ssh::ConnectRequest { host, key, secret: None, known, trust_fingerprint, only_key: None, route: ssh::Route::Direct }, path: url.path })
     }
 
     /// Where a team is kept and its local copy's directory; `None` for a team in a folder.
@@ -2180,7 +2182,7 @@ mod tests {
     }
 
     fn host(id: &str, auth: Auth) -> HostView {
-        HostView { id: id.into(), group: "g".into(), label: id.into(), address: "127.0.0.1".into(), port: 22, user: "u".into(), auth, tags: vec![], last_connected: None, has_password: false, new_password: None, own: None, proxy: None, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None, os: None }
+        HostView { id: id.into(), group: "g".into(), label: id.into(), address: "127.0.0.1".into(), port: 22, user: "u".into(), auth, tags: vec![], last_connected: None, has_password: false, new_password: None, own: None, proxy: None, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None, os: None }
     }
 
     fn update(hosts: Vec<HostView>, keys: Vec<KeyView>) -> VaultUpdate {
@@ -2959,7 +2961,7 @@ fn foreign_import_into(dest: &mut VaultData, files: ForeignFiles, chosen: &[Stri
             proxy,
             proxy_password: None,
             proxy_id: None,
-            forward_agent: false, old_algorithms: false,
+            forward_agent: false, old_algorithms: false, agent_keys: vec![],
             order: None,
         });
         result.hosts += 1;
@@ -2980,7 +2982,7 @@ fn foreign_import_into(dest: &mut VaultData, files: ForeignFiles, chosen: &[Stri
                         None => {
                             let id = crate::new_id();
                             let group = if h.group.is_empty() { client.name().to_string() } else { h.group.clone() };
-                            v.hosts.push(Host { id: id.clone(), group, label: j.address.clone(), address: j.address.clone(), port: j.port, user: j.user.clone(), auth: Auth::Agent, tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None });
+                            v.hosts.push(Host { id: id.clone(), group, label: j.address.clone(), address: j.address.clone(), port: j.port, user: j.user.clone(), auth: Auth::Agent, tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None });
                             result.hosts += 1;
                             id
                         }
@@ -3074,6 +3076,7 @@ fn ssh_import_into(dest: &mut VaultData, files: SshImportFiles, aliases: &[Strin
             proxy_password: None, proxy_id: None,
             forward_agent: h.forward_agent,
             old_algorithms: h.old_algorithms,
+            agent_keys: vec![],
             order: None,
         });
         result.hosts += 1;
@@ -3095,7 +3098,7 @@ fn ssh_import_into(dest: &mut VaultData, files: SshImportFiles, aliases: &[Strin
                         Some(id) => id,
                         None => {
                             let id = crate::new_id();
-                            v.hosts.push(Host { id: id.clone(), group: IMPORT_GROUP.into(), label: hop.clone(), address, port, user, auth: Auth::Agent, tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None });
+                            v.hosts.push(Host { id: id.clone(), group: IMPORT_GROUP.into(), label: hop.clone(), address, port, user, auth: Auth::Agent, tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None });
                             result.hosts += 1;
                             // A hop written out in full goes through the hop before it.
                             if let Some(prev) = &previous
@@ -3530,7 +3533,7 @@ mod bundle_tests {
     }
 
     fn host(id: &str, address: &str, auth: Auth) -> Host {
-        Host { id: id.into(), group: "Web".into(), label: id.into(), address: address.into(), port: 22, user: "root".into(), auth, tags: vec![], last_connected: Some(1), password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: Some(2.0) }
+        Host { id: id.into(), group: "Web".into(), label: id.into(), address: address.into(), port: 22, user: "root".into(), auth, tags: vec![], last_connected: Some(1), password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, agent_keys: vec![], order: Some(2.0) }
     }
 
     /// web (a password, a saved SOCKS proxy with a password, a pinned key) and db, through web with a key.

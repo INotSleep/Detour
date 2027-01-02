@@ -13,6 +13,8 @@ export interface Pane {
   /** A file browser instead of a terminal. */
   kind?: "files";
   command?: string;
+  /** The fingerprint of the one key of ssh-agent a terminal logs in with. */
+  agentKey?: string;
   /** A session the core already holds, shown instead of opening one. */
   attach?: string;
 }

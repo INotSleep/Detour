@@ -207,7 +207,7 @@ fn host(port: u16, auth: Auth) -> Host {
         password: None,
         proxy: None,
         proxy_password: None, proxy_id: None,
-        forward_agent: false, old_algorithms: false, order: None,
+        forward_agent: false, old_algorithms: false, agent_keys: vec![], order: None,
     }
 }
 
@@ -222,7 +222,7 @@ fn pinned(f: &Fixture) -> KnownHost {
 }
 
 fn req(host: Host, known: Option<KnownHost>) -> ConnectRequest {
-    ConnectRequest { host, key: None, secret: None, known, trust_fingerprint: None, route: Default::default() }
+    ConnectRequest { host, key: None, secret: None, known, trust_fingerprint: None, only_key: None, route: Default::default() }
 }
 
 async fn read_until(events: &mut tokio::sync::mpsc::UnboundedReceiver<SessionEvent>, needle: &str) -> String {
@@ -324,7 +324,7 @@ async fn key_with_passphrase_prompt_wrong_and_right() {
     let allowed = PublicKey::from_openssh(&entry.public_key).unwrap();
     let f = start_server(Some(allowed)).await;
     let h = host(f.port, Auth::Key { key_id: entry.id.clone() });
-    let mk = |secret: Option<&str>| ConnectRequest { host: h.clone(), key: Some(entry.clone()), secret: secret.map(str::to_string), known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() };
+    let mk = |secret: Option<&str>| ConnectRequest { host: h.clone(), key: Some(entry.clone()), secret: secret.map(str::to_string), known: Some(pinned(&f)), trust_fingerprint: None, only_key: None, route: Default::default() };
 
     assert!(matches!(ssh::connect(mk(None), 80, 24).await, Err(Error::NeedSecret { secret: SecretKind::Passphrase, .. })));
     assert!(matches!(ssh::connect(mk(Some("nope")), 80, 24).await, Err(Error::AuthFailed { secret: Some(SecretKind::Passphrase) })));
@@ -336,7 +336,7 @@ async fn key_with_passphrase_prompt_wrong_and_right() {
 async fn key_not_accepted_by_server_fails_cleanly() {
     let entry = keys::generate("k", KeyAlgorithm::Ed25519, None, false).unwrap();
     let f = start_server(None).await;
-    let r = ConnectRequest { host: host(f.port, Auth::Key { key_id: entry.id.clone() }), key: Some(entry), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() };
+    let r = ConnectRequest { host: host(f.port, Auth::Key { key_id: entry.id.clone() }), key: Some(entry), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, only_key: None, route: Default::default() };
     assert!(matches!(ssh::connect(r, 80, 24).await, Err(Error::AuthFailed { secret: None })));
 }
 
@@ -349,7 +349,7 @@ async fn a_certificate_logs_in_where_the_key_alone_is_refused() {
     let with = |after: u64, before: u64| {
         let cert = keys::test_certificate(&entry.public_key, &ca, &["u"], after, before, CertType::User);
         let key = keys::with_certificate(entry.clone(), Some(&cert)).unwrap();
-        ConnectRequest { host: host(f.port, Auth::Key { key_id: entry.id.clone() }), key: Some(key), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() }
+        ConnectRequest { host: host(f.port, Auth::Key { key_id: entry.id.clone() }), key: Some(key), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, only_key: None, route: Default::default() }
     };
 
     // Without its certificate the key is refused.
@@ -377,7 +377,7 @@ async fn a_server_with_little_or_old_encryption() {
         let f = start_with(Some(allowed.clone()), None, false, p).await;
         let mut h = host(f.port, Auth::Key { key_id: entry.id.clone() });
         h.old_algorithms = old;
-        let r = ConnectRequest { host: h, key: Some(entry.clone()), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() };
+        let r = ConnectRequest { host: h, key: Some(entry.clone()), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, only_key: None, route: Default::default() };
         ssh::connect(r, 80, 24).await.map(|_| ())
     };
     // What an F5 and a Cisco ASR have works as it is, as with OpenSSH.
@@ -408,7 +408,7 @@ async fn forwarded_agent_offers_the_login_key() {
     let f = start_server(Some(allowed)).await;
     let mut h = host(f.port, Auth::Key { key_id: entry.id.clone() });
     h.forward_agent = true;
-    let r = ConnectRequest { host: h, key: Some(entry), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() };
+    let r = ConnectRequest { host: h, key: Some(entry), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, only_key: None, route: Default::default() };
     let mut c = ssh::connect(r, 80, 24).await.unwrap();
     read_until(&mut c.events, "ready$ ").await;
     for _ in 0..100 {
@@ -426,7 +426,7 @@ async fn agent_is_not_forwarded_unless_asked() {
     let entry = keys::generate("deploy", KeyAlgorithm::Ed25519, None, false).unwrap();
     let allowed = PublicKey::from_openssh(&entry.public_key).unwrap();
     let f = start_server(Some(allowed)).await;
-    let r = ConnectRequest { host: host(f.port, Auth::Key { key_id: entry.id.clone() }), key: Some(entry), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() };
+    let r = ConnectRequest { host: host(f.port, Auth::Key { key_id: entry.id.clone() }), key: Some(entry), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, only_key: None, route: Default::default() };
     let mut c = ssh::connect(r, 80, 24).await.unwrap();
     read_until(&mut c.events, "ready$ ").await;
     tokio::time::sleep(Duration::from_millis(200)).await;

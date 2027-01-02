@@ -57,6 +57,8 @@ const pt: typeof en = {
     again: "Não aceito, tente novamente",
     waiting: "Aprove o login no seu outro dispositivo",
     checking: "Verificando…",
+    touch: "Toque na sua chave de segurança",
+    agentWaits: "O ssh-agent está esperando sua confirmação",
     agent: (name: string) => `Um agente de IA está se conectando: ${name}`,
   },
   link: {

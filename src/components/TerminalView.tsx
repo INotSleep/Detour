@@ -28,6 +28,8 @@ interface Props {
   host: Host;
   active: boolean;
   initialCommand?: string;
+  /** The fingerprint of the one key of ssh-agent to log in with. */
+  agentKey?: string;
   /** A session the core already holds, shown instead of opening one. */
   attach?: string;
   onStatus: (s: SessionStatus) => void;
@@ -55,7 +57,7 @@ const SEARCH_COLORS = {
   activeMatchColorOverviewRuler: "#e5a54b",
 };
 
-export function TerminalView({ host, paneId, active, initialCommand, attach, onStatus, onExit, onSplit, onMoveFocus, onDetach, onClosePane, onFocus }: Props) {
+export function TerminalView({ host, paneId, active, initialCommand, agentKey, attach, onStatus, onExit, onSplit, onMoveFocus, onDetach, onClosePane, onFocus }: Props) {
   const { settings, themes, ws, update, toast, applyTeamView } = useStore();
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -256,6 +258,7 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
       stop = runRealSession(term, host, {
         user: shown.user,
         initialCommand,
+        agentKey,
         attach,
         onStatus: (s) => {
           cb.current.onStatus(s);
