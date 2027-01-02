@@ -46,6 +46,8 @@ const en = {
   cli: { title: "Command line", command: "The detour command", install: "Install", installed: "Installed", done: "detour is installed: open a new terminal" },
   terminal: "Terminal",
   terminalTheme: "Theme",
+  font: "Font",
+  fontDefault: "Default",
   fontSize: "Font size",
   scrollback: "Scrollback",
   lines: (n: number, formatted: string) => `${formatted} ${plural(n, { one: "line", other: "lines" })}`,

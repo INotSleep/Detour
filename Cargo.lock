@@ -1616,7 +1616,11 @@ dependencies = [
  "detour-core",
  "detour-daemon",
  "detour-ipc",
+ "gtk",
  "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tauri",
@@ -1630,6 +1634,7 @@ dependencies = [
  "tokio",
  "trash",
  "webview2-com",
+ "windows",
  "windows-core",
 ]
 

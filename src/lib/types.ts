@@ -346,6 +346,8 @@ export interface Settings {
   theme: string;
   language: LangSetting;
   fontSize: number;
+  /** The terminal's font, one of this computer's; "" for the app's own choice. */
+  fontFamily: string;
   scrollback: number;
   autoLockMinutes: number;
   /** Look for a new version at start. */

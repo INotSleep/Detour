@@ -598,7 +598,7 @@ function demoKey(vaultId: string, name: string, algorithm: SshKey["algorithm"], 
 /* ---------- the core ---------- */
 
 /** What the window does itself; everything else is a method of the core. */
-const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "app_quit", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart", "updated_by_system"]);
+const WINDOW_COMMANDS = new Set(["core_info", "core_me", "write_text_file", "local_home", "local_list", "local_mkdir", "local_trash", "open_local", "editors", "terminal_fonts", "open_with", "edit_copy_path", "edit_copy_modified", "edit_copy_done", "plain_name", "mark_downloaded", "mcp_clients", "mcp_client_set", "mcp_client_token", "tray_set", "app_quit", "window_attention", "open_web_link", "cli_status", "cli_install", "window_failure", "core_restart", "updated_by_system"]);
 
 /**
  * Calls the core with the arguments its method takes. A `Channel` among them becomes
@@ -1490,6 +1490,11 @@ export const api = {
     if (real) return invoke("open_local", { path });
   },
   /** Editors installed on this computer. */
+  /** Fonts of this computer whose characters are all as wide, by name. */
+  async terminalFonts(): Promise<string[]> {
+    return real ? invoke("terminal_fonts") : ["Cascadia Mono", "Consolas", "Courier New", "Fira Code", "JetBrains Mono"];
+  },
+
   async editors(): Promise<Editor[]> {
     if (real) return invoke("editors");
     return [

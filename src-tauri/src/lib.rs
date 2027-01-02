@@ -20,6 +20,7 @@ use tauri::{Emitter, Manager, State};
 
 #[cfg(target_os = "linux")]
 mod a11y;
+mod fonts;
 mod webview;
 
 /// Installed from Flathub: the app runs in its sandbox, Flathub updates it, and the
@@ -877,6 +878,7 @@ pub fn builder<R: tauri::Runtime>(builder: tauri::Builder<R>, data_dir: PathBuf)
             local_trash,
             open_local,
             editors,
+            fonts::terminal_fonts,
             open_with,
             edit_copy_path,
             edit_copy_modified,

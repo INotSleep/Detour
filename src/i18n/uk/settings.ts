@@ -47,6 +47,8 @@ const uk: typeof en = {
   cli: { title: "Командний рядок", command: "Команда detour", install: "Установити", installed: "Установлено", done: "detour установлено: відкрийте новий термінал" },
   terminal: "Термінал",
   terminalTheme: "Тема",
+  font: "Шрифт",
+  fontDefault: "Типовий",
   fontSize: "Розмір шрифту",
   scrollback: "Історія прокручування",
   lines: (n: number, formatted: string) => `${formatted} ${plural(n, { one: "рядок", few: "рядки", many: "рядків" })}`,

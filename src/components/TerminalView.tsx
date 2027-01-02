@@ -7,6 +7,7 @@ import { AppWindow, ChevronDown, ChevronUp, CircleDot, CircleStop, ClipboardPast
 import type { Host } from "../lib/types";
 import { terminalColors } from "../lib/themes";
 import { runFakeSession, type SessionSecret, type SessionStatus } from "../lib/fakeShell";
+import { terminalFont } from "../lib/fonts";
 import { runRealSession, type HostKeyAnswer, type HostKeyQuestion } from "../lib/realSession";
 import { api, errorText, type SecretKind } from "../lib/api";
 import { mockSecrets } from "../lib/mockData";
@@ -161,7 +162,7 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
 
   useEffect(() => {
     const term = new Terminal({
-      fontFamily: '"JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace',
+      fontFamily: terminalFont(settings.fontFamily),
       fontSize: settings.fontSize,
       lineHeight: 1.25,
       cursorBlink: true,
@@ -317,13 +318,14 @@ export function TerminalView({ host, paneId, active, initialCommand, attach, onS
     const term = termRef.current;
     if (!term) return;
     term.options.fontSize = settings.fontSize;
+    term.options.fontFamily = terminalFont(settings.fontFamily);
     term.options.scrollback = settings.scrollback;
     term.options.theme = terminalColors(themes.terminal);
     // A hidden terminal has no size: fitting it would shrink it (and tell the server so).
     // It fits again when its tab comes forward.
     if (hostRef.current?.clientWidth) fitRef.current?.fit();
     term.refresh(0, term.rows - 1);
-  }, [settings.fontSize, settings.scrollback, themes.terminal]);
+  }, [settings.fontSize, settings.fontFamily, settings.scrollback, themes.terminal]);
 
   useEffect(() => {
     if (!active) return;

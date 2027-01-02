@@ -47,6 +47,8 @@ const ru: typeof en = {
   cli: { title: "Командная строка", command: "Команда detour", install: "Установить", installed: "Установлена", done: "detour установлена: откройте новый терминал" },
   terminal: "Терминал",
   terminalTheme: "Тема",
+  font: "Шрифт",
+  fontDefault: "По умолчанию",
   fontSize: "Размер шрифта",
   scrollback: "История прокрутки",
   lines: (n: number, formatted: string) => `${formatted} ${plural(n, { one: "строка", few: "строки", many: "строк" })}`,

@@ -47,6 +47,8 @@ const zh: typeof en = {
   cli: { title: "命令行", command: "detour 命令", install: "安装", installed: "已安装", done: "detour 已安装：请打开新的终端" },
   terminal: "终端",
   terminalTheme: "主题",
+  font: "字体",
+  fontDefault: "默认",
   fontSize: "字号",
   scrollback: "回滚行数",
   lines: (n: number, formatted: string) => `${formatted} ${plural(n, { other: "行" })}`,

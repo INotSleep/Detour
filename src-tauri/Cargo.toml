@@ -41,9 +41,17 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
 windows-core = "0.62.2"
+# The fonts a terminal can use (see src/fonts.rs), here and below.
+windows = { version = "0.62.2", default-features = false, features = ["Win32_Graphics_Gdi"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSFont", "NSFontManager"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSString"] }
 
 # Whether the accessibility bus can be used (see src/a11y.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
 libc = "0.2"
 
 [dev-dependencies]

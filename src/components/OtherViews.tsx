@@ -13,6 +13,7 @@ import { AgentSnippetDialog } from "./SnippetPalette";
 import { SyncSettings } from "./SyncSettings";
 import { useEditors } from "./Editors";
 import { ThemeSetting } from "./Themes";
+import { terminalFont } from "../lib/fonts";
 import { isNoReleases } from "../lib/updates";
 import { RecordHistoryDialog } from "./TeamHistory";
 
@@ -285,6 +286,7 @@ export function SettingsView() {
             <section className="settings-group">
               <h3 className="section-title">{t.terminal}</h3>
               <ThemeSetting kind="terminal" />
+              <FontSetting />
               <div className="setting">
                 <span>{t.fontSize}</span>
                 <select className="input input-sm" value={settings.fontSize} onChange={(e) => setSettings({ fontSize: Number(e.target.value) })}>
@@ -471,6 +473,26 @@ function MasterPasswordDialog({ onClose }: { onClose: () => void }) {
         <PasswordInput value={repeat} onChange={edit(setRepeat)} invalid={!!err("repeat")} />
       </Field>
     </Modal>
+  );
+}
+
+/** The terminal's font: one of this computer's with characters all as wide, or the app's own choice. */
+function FontSetting() {
+  const t = useT().settings;
+  const { settings, setSettings } = useStore();
+  const [fonts, setFonts] = useState<string[]>([]);
+  useEffect(() => void api.terminalFonts().then(setFonts, () => {}), []);
+  const chosen = settings.fontFamily;
+  // One taken off this computer stays listed while it is the one chosen.
+  const list = chosen && !fonts.includes(chosen) ? [chosen, ...fonts] : fonts;
+  return (
+    <div className="setting">
+      <span>{t.font}</span>
+      <select className="input input-sm" value={chosen} style={{ fontFamily: terminalFont(chosen) }} onChange={(e) => setSettings({ fontFamily: e.target.value })}>
+        <option value="" style={{ fontFamily: terminalFont("") }}>{t.fontDefault}</option>
+        {list.map((f) => <option key={f} value={f} style={{ fontFamily: terminalFont(f) }}>{f}</option>)}
+      </select>
+    </div>
   );
 }
 

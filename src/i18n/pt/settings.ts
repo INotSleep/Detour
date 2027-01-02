@@ -47,6 +47,8 @@ const pt: typeof en = {
   cli: { title: "Linha de comando", command: "O comando detour", install: "Instalar", installed: "Instalado", done: "detour está instalado: abra um novo terminal" },
   terminal: "Terminal",
   terminalTheme: "Tema",
+  font: "Fonte",
+  fontDefault: "Padrão",
   fontSize: "Tamanho da fonte",
   scrollback: "Histórico de rolagem",
   lines: (n: number, formatted: string) => `${formatted} ${plural(n, { one: "linha", other: "linhas" })}`,
