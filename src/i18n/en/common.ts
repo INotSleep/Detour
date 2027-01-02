@@ -69,6 +69,7 @@ const en = {
     agentUnavailable: "ssh-agent is not running",
     securityKeyRefused: (key: string) => `The security key didn't answer: plug it in and touch it when Detour asks (${key})`,
     agentRefused: (key: string) => `ssh-agent didn't sign the login with ${key}`,
+    certificateNotValid: (name: string) => `The certificate isn't valid now (it ran out or its time hasn't come): get a new one (${name})`,
     invalidRecoveryKey: "Invalid recovery key",
     invalidId: "Invalid Detour ID",
     forbidden: "Not allowed",

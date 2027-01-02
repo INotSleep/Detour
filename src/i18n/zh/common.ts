@@ -68,6 +68,7 @@ const zh: typeof en = {
     agentUnavailable: "ssh-agent 未运行",
     securityKeyRefused: (key: string) => `安全密钥没有响应：请插入密钥，并在 Detour 提示时触摸它（${key}）`,
     agentRefused: (key: string) => `ssh-agent 未使用 ${key} 签名登录`,
+    certificateNotValid: (name: string) => `证书当前无效（已过期或尚未生效）：请获取新证书（${name}）`,
     invalidRecoveryKey: "恢复密钥无效",
     invalidId: "Detour ID 无效",
     forbidden: "无权执行此操作",

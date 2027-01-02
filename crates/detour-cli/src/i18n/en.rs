@@ -485,6 +485,7 @@ pub const LANG: T = T {
         ("driveNoAccess", "The drive's account has no access to the folder"),
         ("loginStep", "The server asks for a code or another login step: run this in a terminal"),
         ("agentRefused", "ssh-agent didn't sign the login. Is the security key plugged in, and was it touched?"),
+        ("certificateNotValid", "The certificate isn't valid now (it ran out or its time hasn't come): get a new one"),
         ("loginRefused", "The server didn't accept the login"),
         ("loginClosed", "The server closed the connection before the login was finished"),
         ("oldAlgorithms", "The server only has old, weak encryption. To allow it: detour hosts edit <name> --old-encryption true"),

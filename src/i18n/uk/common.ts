@@ -68,6 +68,7 @@ const uk: typeof en = {
     agentUnavailable: "ssh-agent не запущено",
     securityKeyRefused: (key: string) => `Ключ безпеки не відповів: вставте його й торкніться, коли Detour попросить (${key})`,
     agentRefused: (key: string) => `ssh-agent не підписав вхід ключем ${key}`,
+    certificateNotValid: (name: string) => `Сертифікат зараз не діє (прострочений або ще не почав діяти): отримайте новий (${name})`,
     invalidRecoveryKey: "Неправильний ключ відновлення",
     invalidId: "Неправильний Detour ID",
     forbidden: "Недостатньо прав",

@@ -68,6 +68,7 @@ const de: typeof en = {
     agentUnavailable: "ssh-agent läuft nicht",
     securityKeyRefused: (key: string) => `Der Sicherheitsschlüssel hat nicht geantwortet: stecke ihn ein und berühre ihn, wenn Detour dazu auffordert (${key})`,
     agentRefused: (key: string) => `ssh-agent hat die Anmeldung nicht mit ${key} signiert`,
+    certificateNotValid: (name: string) => `Das Zertifikat ist gerade nicht gültig (abgelaufen oder noch nicht gültig): hole dir ein neues (${name})`,
     invalidRecoveryKey: "Ungültiger Wiederherstellungsschlüssel",
     invalidId: "Ungültige Detour-ID",
     forbidden: "Nicht erlaubt",

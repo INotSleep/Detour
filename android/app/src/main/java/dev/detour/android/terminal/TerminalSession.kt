@@ -293,6 +293,7 @@ class TerminalSession(val host: Host) {
                 f["via"] == null -> t("The server only has old, weak encryption. Turn on Old encryption in the host's settings")
                 else -> t("The jump host only has old, weak encryption. Turn on Old encryption in its settings")
             }
+            "certificateNotValid" -> t("The certificate isn't valid now (it ran out or its time hasn't come): get a new one")
             "cancelled" -> t("Login cancelled")
             "hostKeyChanged" -> t("The server's key changed. Check it on a computer before connecting.")
             "proxy" -> t("The proxy failed: %@", f["reason"] ?: "")

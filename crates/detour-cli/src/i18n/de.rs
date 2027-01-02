@@ -485,6 +485,7 @@ pub const LANG: T = T {
         ("driveNoAccess", "Das Konto des Cloud-Speichers hat keinen Zugriff auf den Ordner"),
         ("loginStep", "Der Server verlangt einen Code oder einen weiteren Anmeldeschritt: führe den Befehl in einem Terminal aus"),
         ("agentRefused", "ssh-agent hat die Anmeldung nicht signiert. Ist der Sicherheitsschlüssel eingesteckt und wurde er berührt?"),
+        ("certificateNotValid", "Das Zertifikat ist gerade nicht gültig (abgelaufen oder noch nicht gültig): hole dir ein neues"),
         ("loginRefused", "Der Server hat die Anmeldung nicht akzeptiert"),
         ("loginClosed", "Der Server hat die Verbindung vor Abschluss der Anmeldung geschlossen"),
         ("oldAlgorithms", "Der Server kann nur alte, schwache Verschlüsselung. Erlauben: detour hosts edit <Name> --old-encryption true"),

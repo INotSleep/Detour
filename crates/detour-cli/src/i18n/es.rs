@@ -485,6 +485,7 @@ pub const LANG: T = T {
         ("driveNoAccess", "La cuenta de la unidad no tiene acceso a la carpeta"),
         ("loginStep", "El servidor pide un código u otro paso para iniciar sesión: ejecuta el comando en una terminal"),
         ("agentRefused", "ssh-agent no firmó el inicio de sesión. ¿Está conectada la llave de seguridad y la tocaste?"),
+        ("certificateNotValid", "El certificado no es válido ahora (caducó o aún no es válido): consigue uno nuevo"),
         ("loginRefused", "El servidor no aceptó el inicio de sesión"),
         ("loginClosed", "El servidor cerró la conexión antes de terminar el inicio de sesión"),
         ("oldAlgorithms", "El servidor solo tiene cifrado antiguo y débil. Para permitirlo: detour hosts edit <nombre> --old-encryption true"),

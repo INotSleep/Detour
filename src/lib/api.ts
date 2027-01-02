@@ -39,6 +39,8 @@ export type CoreError =
   | { kind: "loginRefused" | "loginClosed" }
   /** ssh-agent has the key (its name for it) and didn't sign; `security`: it is on a security key. */
   | { kind: "agentRefused"; key: string; security: boolean }
+  /** The server didn't take the key alone, and its certificate ran out or isn't valid yet. */
+  | { kind: "certificateNotValid"; name: string }
   | { kind: "hostKeyUnknown"; fingerprint: string; via?: string }
   | { kind: "hostKeyChanged"; expected: string; actual: string; via?: string }
   | { kind: "jumpNeedsLogin"; via: string }
@@ -97,6 +99,7 @@ export function errorText(e: unknown): string {
     case "loginStep": return t.loginStep(e.prompt.split("\n").pop()?.replace(/[:：]\s*$/, "") ?? "");
     case "loginRefused": return t.loginRefused;
     case "loginClosed": return t.loginClosed;
+    case "certificateNotValid": return t.certificateNotValid(e.name);
     case "agentRefused": return e.security ? t.securityKeyRefused(e.key) : t.agentRefused(e.key);
     case "hostKeyUnknown": return t.hostKeyUnknown;
     case "hostKeyChanged": return t.hostKeyChanged;

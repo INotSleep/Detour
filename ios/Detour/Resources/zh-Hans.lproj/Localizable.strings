@@ -465,3 +465,4 @@
 "Show hidden files" = "显示隐藏文件";
 "Hide hidden files" = "不显示隐藏文件";
 "Only hidden files here" = "这里只有隐藏文件";
+"The certificate isn't valid now (it ran out or its time hasn't come): get a new one" = "证书当前无效（已过期或尚未生效）：请获取新证书";

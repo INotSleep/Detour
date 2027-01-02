@@ -694,7 +694,11 @@ async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest
             let hash = rest.session.best_supported_rsa_hash().await.map_err(connect_error)?.flatten();
             // A key's certificate first, while it is valid: a server that trusts its CA may not
             // take the key alone. Then the key, as without one.
-            if let Some(cert) = keys::certificate(entry).filter(|c| keys::cert_usable(c, now_ms())) {
+            let (cert, run_out) = match keys::certificate(entry) {
+                Some(c) if keys::cert_usable(&c, now_ms()) => (Some(c), None),
+                c => (None, c.map(|c| not_valid(&c, &entry.name))),
+            };
+            if let Some(cert) = cert {
                 let res = rest.session.authenticate_certificate_with(&host.user, cert, hash, &mut KeySigner(key.clone())).await.map_err(connect_error)?;
                 match First::from(res) {
                     First::In => return Ok((Some(key), false)),
@@ -709,7 +713,7 @@ async fn authenticate(session: &mut client::Handle<Client>, req: &ConnectRequest
             match First::from(res) {
                 First::In => {}
                 First::More(methods) => rest.finish(methods).await?,
-                First::Refused(_) => return Err(Error::AuthFailed { secret: None }),
+                First::Refused(_) => return Err(run_out.unwrap_or(Error::AuthFailed { secret: None })),
             }
             return Ok((Some(key), rest.person));
         }
@@ -744,10 +748,14 @@ async fn authenticate_with(session: &mut client::Handle<Client>, host: &Host, on
     // A key may be listed and still not sign: its security key isn't plugged in, or the person
     // declined. The next one is tried, and the first of them is the error when none logs in.
     let mut unsigned = None;
+    let mut run_out = None;
     for (key, id) in in_order(identities, &host.agent_keys, only) {
         let mut signer = AgentSigner { agent: &mut *agent, host, key: &key };
         let res = match id {
-            AgentIdentity::Certificate { certificate, .. } if !keys::cert_usable(&certificate, now) => continue,
+            AgentIdentity::Certificate { certificate, .. } if !keys::cert_usable(&certificate, now) => {
+                run_out.get_or_insert(not_valid(&certificate, &key.name));
+                continue;
+            }
             AgentIdentity::Certificate { certificate, .. } => session.authenticate_certificate_with(&host.user, certificate, hash, &mut signer).await,
             AgentIdentity::PublicKey { key, .. } => session.authenticate_publickey_with(&host.user, key, hash, &mut signer).await,
         };
@@ -762,7 +770,13 @@ async fn authenticate_with(session: &mut client::Handle<Client>, host: &Host, on
             },
         }
     }
-    Err(unsigned.unwrap_or(Error::AuthFailed { secret: None }))
+    Err(unsigned.or(run_out).unwrap_or(Error::AuthFailed { secret: None }))
+}
+
+/// What to say when a login fails without this certificate: who it is for, as its CA wrote it.
+fn not_valid(cert: &russh::keys::Certificate, key: &str) -> Error {
+    let name = login::shown(cert.key_id());
+    Error::CertificateNotValid { name: if name.is_empty() { key.to_string() } else { name.chars().take(200).collect() } }
 }
 
 /// The agent, telling the person when it waits for them to sign with `key`.
@@ -976,7 +990,7 @@ mod tests {
         let (entry, key) = user_key();
         let cert = keys::test_certificate(&entry.public_key, &ca, &["u"], now_s() - 2 * DAY, now_s() - DAY, CertType::User);
         let (mut session, tried) = session_to(&ca).await;
-        assert!(matches!(authenticate_with(&mut session, &someone(), None, &mut agent_with(&key, Some(&cert))).await, Err(Error::AuthFailed { secret: None })));
+        assert!(matches!(authenticate_with(&mut session, &someone(), None, &mut agent_with(&key, Some(&cert))).await, Err(Error::CertificateNotValid { name }) if name == "alice@ci"));
         assert_eq!(*tried.lock().unwrap(), ["key"], "only the key, which this server doesn't take alone");
     }
 

@@ -276,6 +276,7 @@ pub fn error_text(e: &serde_json::Value) -> String {
         "unreachable" => format!("{} {}", text(kind), field("endpoint")),
         "ambiguousHost" => format!("{}: {}", text(kind), e["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str()).collect::<Vec<_>>().join(", ")),
         "agentRefused" => format!("{}: {}", text(kind), field("key")),
+        "certificateNotValid" => format!("{}: {}", text(kind), field("name")),
         "driveSignIn" => format!("{} {}", text(kind), field("provider")),
         "noCommonAlgorithms" if e["old"] == true => text("oldAlgorithms"),
         "noCommonAlgorithms" => format!("{}: {}", text(kind), field("offered")),

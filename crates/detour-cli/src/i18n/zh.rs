@@ -485,6 +485,7 @@ pub const LANG: T = T {
         ("driveNoAccess", "云盘账户无权访问该文件夹"),
         ("loginStep", "服务器要求输入验证码或完成其他登录步骤：请在终端中运行此命令"),
         ("agentRefused", "ssh-agent 未对登录签名。安全密钥是否已插入并已触摸？"),
+        ("certificateNotValid", "证书当前无效（已过期或尚未生效）：请获取新证书"),
         ("loginRefused", "服务器未接受此次登录"),
         ("loginClosed", "登录尚未完成，服务器就关闭了连接"),
         ("oldAlgorithms", "服务器只支持旧的弱加密。允许它：detour hosts edit <名称> --old-encryption true"),

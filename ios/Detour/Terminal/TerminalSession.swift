@@ -300,6 +300,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         case "noCommonAlgorithms" where f.fields["old"] as? Bool == true:
             return f["via"] == nil ? String(localized: "The server only has old, weak encryption. Turn on Old encryption in the host's settings") : String(localized: "The jump host only has old, weak encryption. Turn on Old encryption in its settings")
         case "noCommonAlgorithms": return String(localized: "No encryption in common with the server. It has: \(f["offered"] ?? "")")
+        case "certificateNotValid": return String(localized: "The certificate isn't valid now (it ran out or its time hasn't come): get a new one")
         case "cancelled": return String(localized: "Login cancelled")
         case "hostKeyChanged": return String(localized: "The server's key changed. Check it on a computer before connecting.")
         case "agentUnavailable": return String(localized: "This host logs in with ssh-agent, which the phone doesn't have")

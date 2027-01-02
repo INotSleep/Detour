@@ -465,3 +465,4 @@
 "Show hidden files" = "Показывать скрытые файлы";
 "Hide hidden files" = "Не показывать скрытые файлы";
 "Only hidden files here" = "Здесь только скрытые файлы";
+"The certificate isn't valid now (it ran out or its time hasn't come): get a new one" = "Сертификат сейчас не действует (истёк или ещё не начал действовать): получите новый";

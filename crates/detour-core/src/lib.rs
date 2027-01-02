@@ -104,6 +104,10 @@ pub enum Error {
         /// It is on a security key (FIDO).
         security: bool,
     },
+    /// The server didn't take the key, and the key's certificate isn't valid now (it ran out, or
+    /// its time hasn't come), so it wasn't offered: that is likely what is missing.
+    #[error("the certificate {name} isn't valid now")]
+    CertificateNotValid { name: String },
     /// A step after the first one (a code, an approval) was not accepted.
     #[error("the server didn't accept the login")]
     LoginRefused,

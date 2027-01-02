@@ -363,7 +363,7 @@ async fn a_certificate_logs_in_where_the_key_alone_is_refused() {
     assert_eq!(std::mem::take(&mut f.seen.lock().unwrap().logins), ["certificate"], "the certificate first, and it is enough");
 
     // One that ran out is not offered at all: the key alone is, and refused.
-    assert!(matches!(ssh::connect(with(now - 7200, now - 3600), 80, 24).await, Err(Error::AuthFailed { secret: None })));
+    assert!(matches!(ssh::connect(with(now - 7200, now - 3600), 80, 24).await, Err(Error::CertificateNotValid { .. })));
     assert_eq!(std::mem::take(&mut f.seen.lock().unwrap().logins), ["key"]);
 }
 
