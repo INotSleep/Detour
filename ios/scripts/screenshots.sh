@@ -118,7 +118,8 @@ picture() {
     name=$([ $d = 1 ] && echo outer || echo inner)
     file="$out/duo-$name-$3.png"
     xcrun simctl io "$1" screenshot --display=$d "$file" || continue
-    [ "$(stat -f %z "$file")" -gt 60000 ] || rm "$file"
+    # The inner one, all black, is 106 KB; the emptiest screen of the app is over 250.
+    [ "$(stat -f %z "$file")" -gt 150000 ] || rm "$file"
   done
 }
 shoot() {

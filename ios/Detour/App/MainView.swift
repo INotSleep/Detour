@@ -35,8 +35,11 @@ struct MainView: View {
                     }
                 }
             }
-            .clipped()
-            .onChange(of: app.tab) { old, new in slide(from: old, to: new, width: geo.size.width) }
+            // Not clipped: on an iPhone Duo folded, a screen's buttons stand in a column beside
+            // what this measures, under the clock. A screen slides out past them, off the display.
+            .onChange(of: app.tab) { old, new in
+                slide(from: old, to: new, width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing)
+            }
         }
     }
 
