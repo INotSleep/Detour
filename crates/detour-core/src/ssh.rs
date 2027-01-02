@@ -725,13 +725,22 @@ async fn authenticate_with(session: &mut client::Handle<Client>, user: &str, age
     // Certificates the agent holds first, those valid now: a server that trusts their CA may not
     // take their keys alone. Then the keys, as before.
     let now = now_ms();
+    // A key may be listed and still not sign: its security key isn't plugged in, or the person
+    // declined. The next one is tried, and this is the error only when none logs in.
+    let mut unsigned = None;
     let (certs, plain): (Vec<_>, Vec<_>) = identities.into_iter().partition(|id| matches!(id, AgentIdentity::Certificate { .. }));
     for id in certs {
         let AgentIdentity::Certificate { certificate, .. } = id else { continue };
         if !keys::cert_usable(&certificate, now) {
             continue;
         }
-        let res = session.authenticate_certificate_with(user, certificate, hash, agent).await.map_err(connect_error)?;
+        let res = match session.authenticate_certificate_with(user, certificate, hash, agent).await {
+            Err(e @ russh::AgentAuthError::Key(russh::keys::Error::AgentFailure)) => {
+                unsigned = Some(connect_error(e));
+                continue;
+            }
+            res => res.map_err(connect_error)?,
+        };
         match First::from(res) {
             First::In => return Ok(None),
             First::More(methods) => return Ok(Some(methods)),
@@ -740,14 +749,20 @@ async fn authenticate_with(session: &mut client::Handle<Client>, user: &str, age
     }
     for id in plain {
         let AgentIdentity::PublicKey { key, .. } = id else { continue };
-        let res = session.authenticate_publickey_with(user, key, hash, agent).await.map_err(connect_error)?;
+        let res = match session.authenticate_publickey_with(user, key, hash, agent).await {
+            Err(e @ russh::AgentAuthError::Key(russh::keys::Error::AgentFailure)) => {
+                unsigned = Some(connect_error(e));
+                continue;
+            }
+            res => res.map_err(connect_error)?,
+        };
         match First::from(res) {
             First::In => return Ok(None),
             First::More(methods) => return Ok(Some(methods)),
             First::Refused(_) => {}
         }
     }
-    Err(Error::AuthFailed { secret: None })
+    Err(unsigned.unwrap_or(Error::AuthFailed { secret: None }))
 }
 
 /// Signs a login with a key of the vault, for logins that send something else than the key
@@ -804,9 +819,13 @@ mod tests {
 
     /// A login to a `CaServer` of `ca`, before authenticating.
     async fn session_to(ca: &PrivateKey) -> (client::Handle<Client>, Arc<Mutex<Vec<String>>>) {
-        let (ours, theirs) = tokio::io::duplex(1 << 16);
         let tried = Arc::new(Mutex::new(Vec::new()));
         let srv = CaServer { ca: ca.public_key().fingerprint(HashAlg::Sha256), tried: tried.clone() };
+        (session_with(srv).await, tried)
+    }
+
+    async fn session_with<H: server::Handler + Send + 'static>(srv: H) -> client::Handle<Client> {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
         let config = Arc::new(server::Config {
             keys: vec![PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap()],
             auth_rejection_time: Duration::from_millis(1),
@@ -819,8 +838,75 @@ mod tests {
             }
         });
         let handler = Client { pinned: None, server: Default::default(), trust_fingerprint: Some(ACCEPT_NEW.into()), seen: Default::default(), forwards: Default::default(), agent: None, banners: mpsc::unbounded_channel().0 };
-        let session = client::connect_stream(Arc::new(client::Config::default()), ours, handler).await.unwrap();
-        (session, tried)
+        client::connect_stream(Arc::new(client::Config::default()), ours, handler).await.unwrap()
+    }
+
+    /// A server that takes any key, once it has signed.
+    struct KeyServer;
+
+    impl server::Handler for KeyServer {
+        type Error = russh::Error;
+
+        async fn auth_publickey(&mut self, _: &str, _: server::VerifiedPublicKey<'_>) -> std::result::Result<server::Auth, Self::Error> {
+            Ok(server::Auth::Accept)
+        }
+    }
+
+    /// An agent that lists `absent`, then `held`, and signs only with `held`: the other one is on
+    /// a security key that isn't plugged in.
+    fn agent_missing(absent: &PrivateKey, held: Option<&PrivateKey>) -> agent::SystemAgent {
+        use russh::keys::ssh_encoding::Encode;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+        let held = held.cloned();
+        let listed: Vec<Vec<u8>> = std::iter::once(absent).chain(held.as_ref()).map(|k| k.public_key().to_bytes().unwrap()).collect();
+        tokio::spawn(async move {
+            while let Ok(len) = theirs.read_u32().await {
+                let mut frame = vec![0u8; len as usize];
+                theirs.read_exact(&mut frame).await.unwrap();
+                let mut out = Vec::new();
+                if frame[0] == 11 {
+                    out.push(12);
+                    out.extend((listed.len() as u32).to_be_bytes());
+                    for blob in &listed {
+                        blob.encode(&mut out).unwrap();
+                        "k".encode(&mut out).unwrap();
+                    }
+                } else {
+                    let string = |at: usize| {
+                        let len = u32::from_be_bytes(frame[at..at + 4].try_into().unwrap()) as usize;
+                        &frame[at + 4..at + 4 + len]
+                    };
+                    let blob = string(1);
+                    let data = string(5 + blob.len());
+                    match held.as_ref().filter(|k| k.public_key().to_bytes().unwrap() == blob) {
+                        Some(key) => {
+                            out.push(14);
+                            agent::sign(key, None, data).unwrap().encode_vec().unwrap().encode(&mut out).unwrap();
+                        }
+                        None => out.push(5),
+                    }
+                }
+                theirs.write_u32(out.len() as u32).await.unwrap();
+                theirs.write_all(&out).await.unwrap();
+            }
+        });
+        AgentClient::connect(ours).dynamic()
+    }
+
+    #[tokio::test]
+    async fn an_agents_key_that_cant_sign_leaves_the_next_one_to_log_in() {
+        let ((_, absent), (_, held)) = (user_key(), user_key());
+        let mut session = session_with(KeyServer).await;
+        assert!(authenticate_with(&mut session, "u", &mut agent_missing(&absent, Some(&held))).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_signs_with_no_key_is_the_error() {
+        let (_, absent) = user_key();
+        let mut session = session_with(KeyServer).await;
+        let res = authenticate_with(&mut session, "u", &mut agent_missing(&absent, None)).await;
+        assert!(matches!(res, Err(e) if !matches!(e, Error::AuthFailed { .. })), "not as if the server had refused the key");
     }
 
     /// An agent holding `key` and, when given, its certificate (as a forwarded one does).
