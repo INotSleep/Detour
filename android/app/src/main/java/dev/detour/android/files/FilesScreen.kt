@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SubdirectoryArrowRight
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,6 +89,7 @@ import dev.detour.android.AppModel
 import dev.detour.android.core.CoreFailure
 import dev.detour.android.core.t
 import dev.detour.android.terminal.Clipboard
+import dev.detour.android.terminal.TerminalSettings
 import dev.detour.android.ui.BarButton
 import dev.detour.android.ui.BarIcon
 import dev.detour.android.ui.Cell
@@ -203,8 +205,12 @@ private fun FolderView(
 ) {
     val entries = listed[path]
     val q = query.trim()
-    // The folder's files with what is searched for in their names.
-    val shown = remember(entries, q) { if (q.isEmpty()) entries else entries?.filter { plain(it.name).contains(plain(q)) } }
+    /** Names just given here: they show whatever is hidden. */
+    var made by remember { mutableStateOf(emptySet<String>()) }
+    // The folder's files with what is searched for in their names. A dot typed first asks for the
+    // hidden ones.
+    val dots = TerminalSettings.showHidden || q.startsWith(".")
+    val shown = remember(entries, q, dots, made) { entries?.filter { (dots || !it.name.startsWith(".") || it.name in made) && plain(it.name).contains(plain(q)) } }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var opening by remember { mutableStateOf<String?>(null) }
@@ -306,6 +312,11 @@ private fun FolderView(
                 DropdownMenuItem(leadingIcon = menuIcon("Upload"), text = { Text(t("Upload")) }, onClick = { menu = false; picker.launch(arrayOf("*/*")) })
                 DropdownMenuItem(leadingIcon = menuIcon("New folder"), text = { Text(t("New folder")) }, onClick = { menu = false; newFolder = true })
                 DropdownMenuItem(leadingIcon = menuIcon("Copy path"), text = { Text(t("Copy path")) }, onClick = { menu = false; Clipboard.copy(path) })
+                DropdownMenuItem(
+                    leadingIcon = menuIcon("Show hidden files"),
+                    text = { Text(if (TerminalSettings.showHidden) t("Hide hidden files") else t("Show hidden files")) },
+                    onClick = { menu = false; TerminalSettings.showHidden = !TerminalSettings.showHidden },
+                )
             }
         }
     }
@@ -348,7 +359,13 @@ private fun FolderView(
                         }
                     }
                 } else if (entries != null) {
-                    item { if (entries.isEmpty()) EmptyState(Icons.Outlined.Folder, t("Empty folder")) else EmptyState(Icons.Outlined.Search, t("No results")) }
+                    item { 
+                        when {
+                            entries.isEmpty() -> EmptyState(Icons.Outlined.Folder, t("Empty folder"))
+                            q.isEmpty() -> EmptyState(Icons.Outlined.VisibilityOff, t("Only hidden files here"), t("Show hidden files")) { TerminalSettings.showHidden = true }
+                            else -> EmptyState(Icons.Outlined.Search, t("No results"))
+                        }
+                    }
                 }
             }
             if (entries == null && error == null) {
@@ -370,6 +387,7 @@ private fun FolderView(
         NameDialog(t("New folder"), "", t("Create"), { newFolder = false }) { name ->
             // What was just made shows, whatever was searched for.
             search("")
+            made = made + name
             act { files.mkdir(FilesSession.join(path, name)) }
         }
     }
@@ -377,6 +395,7 @@ private fun FolderView(
         NameDialog(t("Rename"), f.name, t("Rename"), { renaming = null }) { name ->
             if (name != f.name) {
                 if (!plain(name).contains(plain(q))) search("")
+                made = made + name
                 act { files.rename(FilesSession.join(path, f.name), FilesSession.join(path, name)) }
             }
         }

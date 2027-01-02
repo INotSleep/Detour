@@ -1123,6 +1123,7 @@ select.input { cursor: pointer; padding-right: 28px; appearance: none; backgroun
 .files-row.selected, .files-row.selected:hover { background: var(--accent-soft); }
 .files-list:focus-visible .files-row.selected { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
 .files-head { position: sticky; top: 0; z-index: 1; height: 30px; background: var(--bg); color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.files-head .files-dots { justify-self: end; width: 24px; height: 24px; }
 .files-icon { color: var(--muted); }
 .files-icon.dir { color: var(--accent); }
 .files-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

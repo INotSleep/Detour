@@ -8,6 +8,8 @@
 /** Where an action works. General and tab actions work anywhere, the others where their area has focus. */
 export type Area = "general" | "tabs" | "terminal" | "files" | "hosts";
 
+export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+
 export const ACTIONS = {
   palette: { area: "general", keys: "Mod+K" },
   settings: { area: "general", keys: "Mod+," },
@@ -30,6 +32,8 @@ export const ACTIONS = {
   focusDown: { area: "terminal", keys: "Alt+Down" },
   selectAll: { area: "files", keys: "Mod+A" },
   searchFiles: { area: "files", keys: "Mod+F" },
+  // As Finder has it: Cmd+H hides the app.
+  hiddenFiles: { area: "files", keys: isMac ? "Mod+Shift+." : "Mod+H" },
   editPath: { area: "files", keys: "Mod+L" },
   refresh: { area: "files", keys: "F5" },
   rename: { area: "files", keys: "F2" },
@@ -53,8 +57,6 @@ export function setOverrides(o: Overrides | undefined) {
 
 /** The keys of an action now; "" when it has none. */
 export const comboOf = (id: ActionId, o: Overrides = overrides): string => o[id] ?? ACTIONS[id].keys;
-
-export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
 
 const CODE_KEYS: Record<string, string> = {
   Comma: ",",

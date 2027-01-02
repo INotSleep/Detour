@@ -7,7 +7,7 @@ import { copyText, useStore } from "../lib/store";
 import { tr, useT } from "../i18n";
 import { Button, ContextMenu, IconButton, type MenuItem } from "./ui";
 import { HostIcon } from "./common";
-import { FileSearchField, searchKey, useFileSearch } from "./FileSearch";
+import { FileSearchField, HiddenFilesButton, useFileSearch, useSideKeys } from "./FileSearch";
 import { NameInput, RowActions, RowLead, formatBytes, formatModified, sortEntries, WindowedRows, revealRow, type SortBy, type StartDrag } from "./FilesView";
 
 /* ---------- paths on this computer: C:\Users\me on Windows, /home/me elsewhere ---------- */
@@ -62,6 +62,7 @@ export function LocalPane({ dir, onDir, refreshKey, target, onUpload, onDragRows
 
   const all = useMemo(() => (entries ? sortEntries(entries, sort.by, sort.desc) : null), [entries, sort]);
   const search = useFileSearch(all, cursor, listRef, (name) => selectOnly(name));
+  const onSideKey = useSideKeys(search);
   // What the list shows: keys, selections and what is done with them go by it.
   const sorted = search.shown;
   const picked = sorted?.filter((e) => sel.includes(e.name)) ?? [];
@@ -87,11 +88,11 @@ export function LocalPane({ dir, onDir, refreshKey, target, onUpload, onDragRows
     try {
       const list = await api.localList(to);
       const same = to === dirRef.current;
-      if (!same) search.reset();
+      if (!same) search.newFolder();
       setEntries(list);
       setError(null);
       onDir(to);
-      selectOnly(select === undefined ? sortEntries(list, sort.by, sort.desc)[0]?.name ?? null : same ? search.rowIn(list, select) : select);
+      selectOnly(search.rowIn(sortEntries(list, sort.by, sort.desc), select, same && select !== undefined));
       setCreating(false);
     } catch (e) {
       if (entries) toast({ text: errorText(e), tone: "error" });
@@ -282,7 +283,7 @@ export function LocalPane({ dir, onDir, refreshKey, target, onUpload, onDragRows
 
   const canUpload = !!target && !!here && picked.length > 0;
   return (
-    <div className="files-pane local" onKeyDown={(e) => searchKey(e, search)}>
+    <div className="files-pane local" onKeyDown={onSideKey}>
       <div className={`files-bar ${search.query !== null ? "searching" : ""}`}>
         <span className="files-side" title={t.files.local.title}><Monitor size={15} /></span>
         <IconButton icon={ArrowUp} label={t.files.bar.up} disabled={!canGoUp(here)} onClick={up} />
@@ -340,7 +341,7 @@ export function LocalPane({ dir, onDir, refreshKey, target, onUpload, onDragRows
             <button className="files-sort" onClick={() => toggleSort("name")}>{t.files.columns.name} <SortMark by="name" /></button>
             <button className="files-sort files-size" onClick={() => toggleSort("size")}><SortMark by="size" /> {t.files.columns.size}</button>
             <button className="files-sort files-date" onClick={() => toggleSort("modified")}>{t.files.columns.modified} <SortMark by="modified" /></button>
-            <span />
+            <HiddenFilesButton />
           </div>
           {creating && (
             <div className="files-row local selected" role="row">
@@ -352,7 +353,7 @@ export function LocalPane({ dir, onDir, refreshKey, target, onUpload, onDragRows
             </div>
           )}
           {sorted && <WindowedRows list={listRef} items={sorted} row={renderRow} />}
-          {sorted?.length === 0 && !creating && <div className="files-empty"><span>{entries?.length ? t.files.pick.nothingFound : t.files.empty}</span></div>}
+          {sorted?.length === 0 && !creating && <div className="files-empty"><span>{search.query ? t.files.pick.nothingFound : entries?.length ? t.files.onlyDots : t.files.empty}</span></div>}
         </div>
       )}
       {menuAt && <ContextMenu at={menuAt} items={rowMenu(menuAt.entry)} onClose={closeMenu} />}

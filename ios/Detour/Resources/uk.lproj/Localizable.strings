@@ -462,3 +462,6 @@
 "The server only has old, weak encryption. Turn on Old encryption in the host's settings" = "Сервер уміє лише старе, слабке шифрування. Увімкніть «Старе шифрування» в налаштуваннях хоста";
 "The jump host only has old, weak encryption. Turn on Old encryption in its settings" = "Проміжний хост уміє лише старе, слабке шифрування. Увімкніть «Старе шифрування» в його налаштуваннях";
 "No encryption in common with the server. It has: %@" = "Немає спільного шифрування із сервером. У нього є: %@";
+"Show hidden files" = "Показувати приховані файли";
+"Hide hidden files" = "Не показувати приховані файли";
+"Only hidden files here" = "Тут лише приховані файли";

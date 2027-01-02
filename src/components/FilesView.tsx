@@ -11,7 +11,7 @@ import type { Host } from "../lib/types";
 import { loginUser } from "../lib/groups";
 import type { SessionStatus } from "../lib/fakeShell";
 import { Button, Checkbox, ConfirmDialog, ContextMenu, Field, IconButton, Menu, Modal, PasswordInput, type MenuItem } from "./ui";
-import { FileSearchField, searchKey, useFileSearch } from "./FileSearch";
+import { FileSearchField, HiddenFilesButton, useFileSearch, useSideKeys } from "./FileSearch";
 import { HostChooser, LocalPane, lastPart } from "./LocalFiles";
 import { EditorChooser, openIn } from "./Editors";
 
@@ -552,6 +552,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
 
   const all = useMemo(() => (entries ? sortEntries(entries, sort.by, sort.desc) : null), [entries, sort]);
   const search = useFileSearch(all, cursor, listRef, (name) => selectOnly(name));
+  const onSideKey = useSideKeys(search);
   // What the list shows: keys, selections and what is done with them go by it.
   const sorted = search.shown;
   const picked = sorted?.filter((e) => sel.includes(e.name)) ?? [];
@@ -646,11 +647,12 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
     setLoading(true);
     try {
       const list = await api.filesList(id, dir);
-      if (dir !== pathRef.current) search.reset();
+      const same = dir === pathRef.current;
+      if (!same) search.newFolder();
       setPath(dir);
       setEntries(list);
       setListError(null);
-      selectOnly(select === undefined ? sortEntries(list, sort.by, sort.desc)[0]?.name ?? null : dir === pathRef.current ? search.rowIn(list, select) : select);
+      selectOnly(search.rowIn(sortEntries(list, sort.by, sort.desc), select, same && select !== undefined));
       setRenaming(null);
       setCreating(false);
     } catch (e) {
@@ -1087,7 +1089,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
   return (
     <div
       className="files-pane remote"
-      onKeyDown={(e) => searchKey(e, search)}
+      onKeyDown={onSideKey}
       onDragOver={(e) => !api.real && (e.preventDefault(), setDragOver(true))}
       onDragLeave={(e) => !api.real && e.currentTarget === e.target && setDragOver(false)}
       onDrop={(e) => {
@@ -1153,7 +1155,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
           <button className="files-sort files-size" onClick={() => toggleSort("size")}><SortMark by="size" /> {t.files.columns.size}</button>
           <button className="files-sort" onClick={() => toggleSort("modified")}>{t.files.columns.modified} <SortMark by="modified" /></button>
           <span>{t.files.columns.permissions}</span>
-          <span />
+          <HiddenFilesButton />
         </div>
         {creating && (
           <div className="files-row selected" role="row">
@@ -1168,7 +1170,7 @@ function RemotePane({ host, active, onStatus, onClose, localDir, onDownloaded, o
         <WindowedRows list={listRef} items={sorted} row={renderRow} />
         {sorted.length === 0 && !creating && (
           <div className="files-empty">
-            <span>{entries?.length ? t.files.pick.nothingFound : t.files.empty}</span>
+            <span>{search.query ? t.files.pick.nothingFound : entries?.length ? t.files.onlyDots : t.files.empty}</span>
           </div>
         )}
       </div>

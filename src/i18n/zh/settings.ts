@@ -92,6 +92,7 @@ const zh: typeof en = {
       focusDown: "下方窗格",
       selectAll: "全选",
       searchFiles: "搜索文件夹",
+      hiddenFiles: "隐藏文件",
       editPath: "输入路径",
       refresh: "刷新",
       rename: "重命名",

@@ -79,11 +79,18 @@ private struct FolderView: View {
     @State private var flash: String?
     @State private var query = ""
 
+    /// Files whose names start with a dot show too.
+    @AppStorage("showHiddenFiles") private var showHidden = true
+    /// Names just given here: they show whatever is hidden.
+    @State private var made: Set<String> = []
+
     /// The folder's files with what is searched for in their names.
     private var shown: [RemoteFile]? { entries?.filter { found($0.name) } }
 
     private func found(_ name: String) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces)
+        // A dot typed first asks for the hidden ones.
+        if name.hasPrefix("."), !showHidden, !q.hasPrefix("."), !made.contains(name) { return false }
         return q.isEmpty || name.localizedCaseInsensitiveContains(q)
     }
 
@@ -105,7 +112,15 @@ private struct FolderView: View {
             } else if entries?.isEmpty == true {
                 ContentUnavailableView("Empty folder", systemImage: "folder")
             } else if shown?.isEmpty == true {
-                ContentUnavailableView.search(text: query)
+                if query.isEmpty {
+                    ContentUnavailableView {
+                        Label("Only hidden files here", systemImage: "eye.slash")
+                    } actions: {
+                        Button("Show hidden files") { showHidden = true }
+                    }
+                } else {
+                    ContentUnavailableView.search(text: query)
+                }
             }
         }
         .navigationTitle(path == "/" ? "/" : (path as NSString).lastPathComponent)
@@ -119,6 +134,7 @@ private struct FolderView: View {
                     Button { uploading = true } label: { Label("Upload", systemImage: "square.and.arrow.up") }
                     Button { folderName = ""; newFolder = true } label: { Label("New folder", systemImage: "folder.badge.plus") }
                     Button { UIPasteboard.general.string = path; Haptics.success() } label: { Label("Copy path", systemImage: "doc.on.doc") }
+                    Toggle(isOn: $showHidden) { Label("Show hidden files", systemImage: "eye") }
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -156,6 +172,7 @@ private struct FolderView: View {
             Button("Create") {
                 // What was just made shows, whatever was searched for.
                 query = ""
+                made.insert(folderName)
                 Task { await act { try await files.mkdir(FilesSession.join(path, folderName)) } }
             }
         }
@@ -164,6 +181,7 @@ private struct FolderView: View {
             Button("Cancel", role: .cancel) {}
             Button("Rename") {
                 if let f = renaming, !newName.isEmpty, newName != f.name {
+                    made.insert(newName)
                     if !found(newName) { query = "" }
                     Task { await act { try await files.rename(FilesSession.join(path, f.name), to: FilesSession.join(path, newName)) } }
                 }

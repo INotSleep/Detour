@@ -462,3 +462,6 @@
 "The server only has old, weak encryption. Turn on Old encryption in the host's settings" = "O servidor só tem criptografia antiga e fraca. Ative \"Criptografia antiga\" nas configurações do host";
 "The jump host only has old, weak encryption. Turn on Old encryption in its settings" = "O host intermediário só tem criptografia antiga e fraca. Ative \"Criptografia antiga\" nas configurações dele";
 "No encryption in common with the server. It has: %@" = "Nenhuma criptografia em comum com o servidor. Ele tem: %@";
+"Show hidden files" = "Mostrar arquivos ocultos";
+"Hide hidden files" = "Não mostrar arquivos ocultos";
+"Only hidden files here" = "Aqui só há arquivos ocultos";

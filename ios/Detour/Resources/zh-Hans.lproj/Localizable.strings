@@ -462,3 +462,6 @@
 "The server only has old, weak encryption. Turn on Old encryption in the host's settings" = "服务器只支持旧的弱加密。请在主机设置中开启“旧式加密”";
 "The jump host only has old, weak encryption. Turn on Old encryption in its settings" = "跳板机只支持旧的弱加密。请在其设置中开启“旧式加密”";
 "No encryption in common with the server. It has: %@" = "与服务器没有共同的加密方式。服务器支持：%@";
+"Show hidden files" = "显示隐藏文件";
+"Hide hidden files" = "不显示隐藏文件";
+"Only hidden files here" = "这里只有隐藏文件";

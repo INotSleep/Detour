@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -137,6 +138,7 @@ fun menuIcon(action: String): (@Composable () -> Unit)? {
         "Save" -> Icons.Outlined.FileDownload
         "Upload" -> Icons.Outlined.FileUpload
         "New folder" -> Icons.Outlined.CreateNewFolder
+        "Show hidden files" -> Icons.Outlined.Visibility
         "Move up" -> Icons.Outlined.ArrowUpward
         "Move down" -> Icons.Outlined.ArrowDownward
         "My login" -> Icons.Outlined.ManageAccounts

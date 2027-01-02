@@ -369,6 +369,8 @@ export interface Settings {
   clipboard: "ssh" | "termius";
   /** Colour the prompt, addresses, paths, sizes and status words in output that has no colours of its own. */
   highlight: boolean;
+  /** File lists show the files whose names start with a dot. */
+  showHidden: boolean;
   /** What "Edit" opens a file in; null: the app the system uses for it. */
   editor: { name: string; path: string } | null;
   /** The sidebar shows only icons. */

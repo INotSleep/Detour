@@ -91,6 +91,7 @@ const en = {
       focusDown: "Pane below",
       selectAll: "Select all",
       searchFiles: "Search the folder",
+      hiddenFiles: "Hidden files",
       editPath: "Type a path",
       refresh: "Refresh",
       rename: "Rename",

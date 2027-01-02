@@ -80,7 +80,7 @@ fun TerminalTheme.applyTo(emulator: TerminalEmulator) {
 
 private lateinit var preferences: SharedPreferences
 
-/** The terminal's look and behaviour on this phone: theme, font size, output highlighting. */
+/** The terminal's look and behaviour on this phone: theme, font size, output highlighting; and what file lists show. */
 object TerminalSettings {
     /** "system" follows the app (its theme, or the phone's dark or light). */
     const val SYSTEM = "system"
@@ -90,6 +90,7 @@ object TerminalSettings {
     private var _themeId by mutableStateOf(SYSTEM)
     private var _fontSize by mutableFloatStateOf(13f)
     private var _highlight by mutableStateOf(true)
+    private var _showHidden by mutableStateOf(true)
 
     var themeId: String
         get() = _themeId
@@ -104,12 +105,18 @@ object TerminalSettings {
         get() = _highlight
         set(v) { _highlight = v; preferences.edit().putBoolean("terminalHighlight", v).apply() }
 
+    /** File lists show the files whose names start with a dot. */
+    var showHidden: Boolean
+        get() = _showHidden
+        set(v) { _showHidden = v; preferences.edit().putBoolean("showHiddenFiles", v).apply() }
+
     /** Reads the settings; called once at start (`AppAppearance.load` does it too). */
     fun load(context: Context) {
         if (::preferences.isInitialized.not()) preferences = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
         _themeId = preferences.getString("terminalTheme", SYSTEM) ?: SYSTEM
         _fontSize = preferences.getFloat("terminalFontSize", 13f)
         _highlight = preferences.getBoolean("terminalHighlight", true)
+        _showHidden = preferences.getBoolean("showHiddenFiles", true)
     }
 
     /** The terminal's own theme, else the app's, else Detour Dark or Light as the app is. */

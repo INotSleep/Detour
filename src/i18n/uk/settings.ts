@@ -92,6 +92,7 @@ const uk: typeof en = {
       focusDown: "Панель нижче",
       selectAll: "Вибрати все",
       searchFiles: "Пошук у папці",
+      hiddenFiles: "Приховані файли",
       editPath: "Ввести шлях",
       refresh: "Оновити",
       rename: "Перейменувати",

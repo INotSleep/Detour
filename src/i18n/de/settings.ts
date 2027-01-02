@@ -92,6 +92,7 @@ const de: typeof en = {
       focusDown: "Bereich unten",
       selectAll: "Alles auswählen",
       searchFiles: "Im Ordner suchen",
+      hiddenFiles: "Versteckte Dateien",
       editPath: "Pfad eingeben",
       refresh: "Aktualisieren",
       rename: "Umbenennen",
