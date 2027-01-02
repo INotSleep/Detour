@@ -297,6 +297,9 @@ final class TerminalSession: ObservableObject, Identifiable {
         case "unreachable": return String(localized: "Can't reach \(f["endpoint"] ?? "the host")")
         case "authFailed", "loginRefused": return String(localized: "The server didn't accept the login")
         case "loginClosed": return String(localized: "The server closed the connection before the login was finished")
+        case "noCommonAlgorithms" where f.fields["old"] as? Bool == true:
+            return f["via"] == nil ? String(localized: "The server only has old, weak encryption. Turn on Old encryption in the host's settings") : String(localized: "The jump host only has old, weak encryption. Turn on Old encryption in its settings")
+        case "noCommonAlgorithms": return String(localized: "No encryption in common with the server. It has: \(f["offered"] ?? "")")
         case "cancelled": return String(localized: "Login cancelled")
         case "hostKeyChanged": return String(localized: "The server's key changed. Check it on a computer before connecting.")
         case "agentUnavailable": return String(localized: "This host logs in with ssh-agent, which the phone doesn't have")

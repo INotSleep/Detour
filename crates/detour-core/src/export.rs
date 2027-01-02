@@ -200,9 +200,29 @@ pub fn ssh_config(hosts: &[HostView], all: &[HostView], keys: &[KeyView], proxie
         if h.forward_agent {
             lines.push("  ForwardAgent yes".into());
         }
+        if h.old_algorithms {
+            lines.extend(old_options(auth).iter().map(|(k, v)| format!("  {k} {v}")));
+        }
         blocks.push(lines.join("\n"));
     }
     blocks.join("\n\n") + "\n"
+}
+
+/// What turns on for `ssh` what the host may use as an old device. Detour takes a server's RSA key
+/// signed with SHA-1, and signs so with an RSA key of the person's, without this setting: what an
+/// old device has of keys.
+fn old_options(auth: &Auth) -> Vec<(&'static str, String)> {
+    let list = |names: Vec<&str>| format!("+{}", names.join(","));
+    let mut out = vec![
+        ("KexAlgorithms", list(crate::algorithms::OLD_KEX.iter().map(AsRef::as_ref).collect())),
+        ("Ciphers", list(crate::algorithms::OLD_CIPHERS.iter().map(AsRef::as_ref).collect())),
+        ("HostKeyAlgorithms", "+ssh-rsa".into()),
+    ];
+    if *auth != Auth::Password {
+        // The name of PubkeyAcceptedAlgorithms that older and newer versions of ssh know.
+        out.push(("PubkeyAcceptedKeyTypes", "+ssh-rsa".into()));
+    }
+    out
 }
 
 /// One host as an `ssh` command, or None when its login or a host it goes through has an
@@ -215,6 +235,11 @@ pub fn ssh_command(h: &HostView, all: &[HostView]) -> Option<String> {
     let mut parts: Vec<String> = vec!["ssh".into()];
     if h.forward_agent {
         parts.push("-A".into());
+    }
+    if h.old_algorithms {
+        for (k, v) in old_options(login(h).1) {
+            parts.extend(["-o".into(), format!("{k}={v}")]);
+        }
     }
     // -J a,b: the first hop first.
     let mut hops: Vec<String> = Vec::new();
@@ -266,6 +291,17 @@ mod tests {
             "Host web\n  HostName 10.0.0.3\n  User u\n  ProxyCommand nc -X connect -x proxy:3128 -P me %h %p\n\n# Data\nHost db-internal\n  HostName 10.0.0.2\n  User u\n  Port 2222\n  IdentityFile ~/.ssh/Work-key\n  IdentitiesOnly yes\n  ProxyJump bastion\n  ForwardAgent yes\n\n# Edge\nHost bastion\n  HostName 10.0.0.1\n  User u\n"
         );
         assert_eq!(ssh_command(&d, &all).unwrap(), "ssh -A -J u@10.0.0.1 -p 2222 -- u@10.0.0.2");
+    }
+
+    #[test]
+    fn an_old_device_goes_out_with_what_ssh_needs_for_it() {
+        let mut a = host("a", "switch", "", Auth::Password, None);
+        a.old_algorithms = true;
+        let (kex, ciphers) = ("+diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1", "+aes256-cbc,aes192-cbc,aes128-cbc");
+        let text = ssh_config(std::slice::from_ref(&a), std::slice::from_ref(&a), &[], &[], &HashMap::new(), &HashMap::new());
+        assert_eq!(text, format!("Host switch\n  HostName 10.0.0.1\n  User u\n  KexAlgorithms {kex}\n  Ciphers {ciphers}\n  HostKeyAlgorithms +ssh-rsa\n"));
+        a.auth = Auth::Agent;
+        assert_eq!(ssh_command(&a, &[]).unwrap(), format!("ssh -o KexAlgorithms={kex} -o Ciphers={ciphers} -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa -- u@10.0.0.1"));
     }
 
     #[test]

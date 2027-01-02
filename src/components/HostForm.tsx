@@ -32,6 +32,7 @@ export interface HostDraft {
   wasProxy: Proxy | null;
   wasProxyId: string;
   forwardAgent: boolean;
+  oldAlgorithms: boolean;
 }
 
 function proxyFields(h: Pick<Host, "proxy" | "proxyId"> | null) {
@@ -59,12 +60,13 @@ export function draftFromHost(h: Host): HostDraft {
     tags: h.tags.join(", "),
     password: "",
     forwardAgent: !!h.forwardAgent,
+    oldAlgorithms: !!h.oldAlgorithms,
     ...proxyFields(h),
   };
 }
 
 export function emptyDraft(keys: SshKey[], group = ""): HostDraft {
-  return { label: "", address: "", port: "22", user: "root", group, authType: keys.length ? "key" : "password", keyId: keys[0]?.id ?? "", tags: "", password: "", forwardAgent: false, ...proxyFields(null) };
+  return { label: "", address: "", port: "22", user: "root", group, authType: keys.length ? "key" : "password", keyId: keys[0]?.id ?? "", tags: "", password: "", forwardAgent: false, oldAlgorithms: false, ...proxyFields(null) };
 }
 
 export function draftErrors(d: HostDraft) {
@@ -95,7 +97,7 @@ function routeOf(d: HostDraft): Pick<Host, "proxy" | "proxyId"> {
 }
 
 /** The typed host password is not part of the host; it goes to the vault via api.hostSetPassword. */
-export function applyDraft(d: HostDraft): Pick<Host, "label" | "address" | "port" | "user" | "group" | "auth" | "tags" | "proxy" | "proxyId" | "forwardAgent"> {
+export function applyDraft(d: HostDraft): Pick<Host, "label" | "address" | "port" | "user" | "group" | "auth" | "tags" | "proxy" | "proxyId" | "forwardAgent" | "oldAlgorithms"> {
   return {
     ...routeOf(d),
     label: d.label.trim() || d.address.trim(),
@@ -106,6 +108,7 @@ export function applyDraft(d: HostDraft): Pick<Host, "label" | "address" | "port
     auth: d.authType === "key" ? { type: "key", keyId: d.keyId } : { type: d.authType },
     tags: parseTags(d.tags),
     forwardAgent: d.forwardAgent,
+    oldAlgorithms: d.oldAlgorithms,
   };
 }
 
@@ -232,6 +235,10 @@ export function HostFields({ draft, set, keys, groups, showErrors, passwordSaved
       <div className="field">
         <Checkbox checked={draft.forwardAgent} onChange={(forwardAgent) => set({ forwardAgent })}>{t.hosts.form.forwardAgent}</Checkbox>
         {draft.forwardAgent && <span className="small warn-text">{t.hosts.form.forwardAgentRisk}</span>}
+      </div>
+      <div className="field">
+        <Checkbox checked={draft.oldAlgorithms} onChange={(oldAlgorithms) => set({ oldAlgorithms })}>{t.hosts.form.oldAlgorithms}</Checkbox>
+        {draft.oldAlgorithms && <span className="small warn-text">{t.hosts.form.oldAlgorithmsRisk}</span>}
       </div>
       <div className="row">
         <Field label={t.hosts.form.group} error={err(errors.group)}>

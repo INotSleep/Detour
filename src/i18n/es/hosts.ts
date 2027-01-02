@@ -87,6 +87,8 @@ const es: typeof en = {
     newProxy: "Nuevo proxy…",
     forwardAgent: "Reenviar ssh-agent",
     forwardAgentRisk: "El root de este servidor puede usar tus claves mientras estés conectado",
+    oldAlgorithms: "Cifrado antiguo",
+    oldAlgorithmsRisk: "Débil: solo para un dispositivo que no tenga nada mejor",
     group: "Grupo",
     noGroup: "Sin grupo",
     tags: "Etiquetas",

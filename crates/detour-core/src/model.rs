@@ -387,6 +387,9 @@ pub struct Host {
     /// Lets the server use this person's keys while connected (`ssh -A`).
     #[serde(default)]
     pub forward_agent: bool,
+    /// Lets the server use key exchanges and ciphers only old devices need (`algorithms`).
+    #[serde(default)]
+    pub old_algorithms: bool,
     /// Its place in its group; hosts without one come after, as they are.
     #[serde(default)]
     pub order: Option<f64>,
@@ -425,6 +428,8 @@ pub struct HostView {
     pub proxy_id: Option<String>,
     #[serde(default)]
     pub forward_agent: bool,
+    #[serde(default)]
+    pub old_algorithms: bool,
     #[serde(default)]
     pub order: Option<f64>,
     /// The system it was seen to run, on this device (see `os`).
@@ -509,6 +514,7 @@ impl From<&Host> for HostView {
             new_proxy_password: None,
             proxy_id: h.proxy_id.clone(),
             forward_agent: h.forward_agent,
+            old_algorithms: h.old_algorithms,
             order: h.order,
             os: None,
         }
@@ -906,7 +912,7 @@ mod tests {
             proxy: None,
             proxy_password: None,
             proxy_id: None,
-            forward_agent: false, order: None,
+            forward_agent: false, old_algorithms: false, order: None,
         };
         let json = serde_json::to_string(&HostView::from(&host)).unwrap();
         assert!(!json.contains("secret"));

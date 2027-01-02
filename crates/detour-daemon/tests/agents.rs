@@ -505,6 +505,9 @@ async fn a_saved_password_never_follows_a_host_pointed_elsewhere() {
     // Nor does it turn on ssh-agent forwarding, here or for the person's own sessions.
     assert_eq!(kind(agent_edit(&agent, &token, |v| v["hosts"][0]["forwardAgent"] = json!(true)).await), "forbidden");
     assert_eq!(ok(&me, "vault_get", json!({})).await["hosts"][0]["forwardAgent"], false);
+    // Nor weaker encryption for it.
+    let r = agent_edit(&agent, &token, |v| v["hosts"][0]["oldAlgorithms"] = json!(true)).await;
+    assert_eq!(r.map_err(|e| e["reason"].clone()), Err(json!("oldAlgorithms")));
 
     // The person points it elsewhere: the password stays, and the server there has to show the
     // key of the one it was connected to; an agent can't take it as new.

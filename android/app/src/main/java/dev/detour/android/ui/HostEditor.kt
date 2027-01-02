@@ -64,6 +64,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
     var route by remember { mutableStateOf("") }
     var routeBefore by remember { mutableStateOf("") }
     var routes by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var oldAlgorithms by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -105,6 +106,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
             group = h.str("group") ?: ""
             tags = Tags.of(h).joinToString(", ")
             hasPassword = h.bool("hasPassword") ?: false
+            oldAlgorithms = h.bool("oldAlgorithms") ?: false
             val a = h["auth"].obj()
             auth = a.str("type") ?: "password"
             keyId = a.str("keyId") ?: ""
@@ -128,6 +130,7 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
         h["user"] = user.trim()
         h["group"] = dev.detour.android.core.Groups.clean(group)
         h["tags"] = Tags.parse(tags)
+        h["oldAlgorithms"] = oldAlgorithms
         // Unchanged, the host keeps what older versions on other devices know how to reach it by.
         if (route != routeBefore) when {
             route.startsWith("p:") -> { h["proxyId"] = route.removePrefix("p:"); h.remove("proxy") }
@@ -216,6 +219,10 @@ fun HostEditor(hostId: String?, vault: String = VaultData.PERSONAL, close: () ->
             section(key = "tags") { TagsCell(tags, { tags = it }, t("Tags"), knownTags) }
             section(key = "route") {
                 PickCell(t("Proxy"), route, routes, last = true, openAtFirst = dev.detour.android.Shots.at("host-route")) { route = it }
+            }
+            section(key = "old") {
+                ToggleCell(t("Old encryption"), oldAlgorithms, last = !oldAlgorithms) { oldAlgorithms = it }
+                if (oldAlgorithms) Cell(last = true) { Text(t("Weak: only for a device that has nothing better"), color = colors.orange, fontSize = 15.sp) }
             }
             error?.let { e -> item { Text(e, color = colors.red, fontSize = 13.sp, modifier = Modifier.padding(32.dp, 8.dp)) } }
         }

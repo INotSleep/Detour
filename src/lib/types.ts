@@ -101,6 +101,8 @@ export interface Host {
   order?: number | null;
   /** The server may use your keys while you're connected (`ssh -A`). */
   forwardAgent?: boolean;
+  /** The server may use key exchanges and ciphers only old devices need (detour_core::algorithms). */
+  oldAlgorithms?: boolean;
   /** The system it was seen to run (detour_core::os), on this device. */
   os?: string;
   /** mock: demo hosts only; real reachability is known only when connecting */

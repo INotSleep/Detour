@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use crate::model::{Auth, Host, KeyEntry, KnownHost, now_ms};
 use crate::login::{self, First, Rest};
 use crate::store::endpoint;
-use crate::{Error, Result, SecretKind, agent, keys};
+use crate::{Error, Result, SecretKind, agent, algorithms, keys};
 
 /// In `trust_fingerprint`: accept the key of a server none is pinned for yet, whatever it is
 /// (an agent allowed to). A pinned key that changed is refused all the same.
@@ -239,6 +239,7 @@ fn via(e: Error, id: &str) -> Error {
     match e {
         Error::HostKeyUnknown { fingerprint, via: None } => Error::HostKeyUnknown { fingerprint, via: Some(id) },
         Error::HostKeyChanged { expected, actual, via: None } => Error::HostKeyChanged { expected, actual, via: Some(id) },
+        Error::NoCommonAlgorithms { offered, old, via: None } => Error::NoCommonAlgorithms { offered, old, via: Some(id) },
         Error::NeedSecret { .. } | Error::AuthFailed { secret: Some(_) } => Error::JumpNeedsLogin { via: id },
         other => other,
     }
@@ -264,6 +265,8 @@ async fn open(req: &ConnectRequest) -> Result<(Session, NewKeys)> {
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         nodelay: true,
+        preferred: algorithms::preferred(host.old_algorithms),
+        gex: algorithms::groups(host.old_algorithms),
         ..Default::default()
     });
 
@@ -316,6 +319,10 @@ async fn open(req: &ConnectRequest) -> Result<(Session, NewKeys)> {
                 Some(p) => Error::HostKeyChanged { expected: fingerprint(&p), actual: fingerprint(&actual), via: None },
                 None => Error::HostKeyUnknown { fingerprint: fingerprint(&actual), via: None },
             });
+        }
+        Err(russh::Error::NoCommonAlgo { theirs, .. }) => {
+            let old = !host.old_algorithms && theirs.iter().any(|n| algorithms::is_old(n));
+            return Err(Error::NoCommonAlgorithms { offered: algorithms::shown(&theirs), old, via: None });
         }
         Err(e) => return Err(connect_error(e)),
     };
@@ -442,7 +449,9 @@ fn pool_key(req: &ConnectRequest) -> String {
     // forwards ssh-agent answers the server's requests for keys: one that doesn't is another.
     let pinned = req.known.as_ref().map(|k| k.fingerprint.as_str()).unwrap_or_default();
     let forward = if h.forward_agent { "|agent" } else { "" };
-    format!("{}@{}|{login}|{pinned}{forward}{}", h.user, endpoint(h), req.route.key())
+    // One made with old algorithms isn't used once they aren't allowed any more.
+    let old = if h.old_algorithms { "|old" } else { "" };
+    format!("{}@{}|{login}|{pinned}{forward}{old}{}", h.user, endpoint(h), req.route.key())
 }
 
 /// The key of a connection the person confirmed: only for whom they confirmed it.
@@ -966,7 +975,7 @@ mod tests {
         let entry = keys::with_certificate(entry, Some(&cert)).unwrap();
         let host = Host {
             id: "h".into(), group: String::new(), label: "h".into(), address: "x".into(), port: 22, user: "u".into(), auth: Auth::Key { key_id: entry.id.clone() },
-            tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, order: None,
+            tags: vec![], last_connected: None, password: None, proxy: None, proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None,
         };
         let req = ConnectRequest { host, key: Some(entry), secret: None, known: None, trust_fingerprint: None, route: Route::Direct };
         let (mut session, tried) = session_to(&ca).await;

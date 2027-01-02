@@ -947,6 +947,8 @@ pub struct HostOpts {
     #[arg(long)]
     pub forward_agent: Option<bool>,
     #[arg(long)]
+    pub old_encryption: Option<bool>,
+    #[arg(long)]
     pub tags: Option<String>,
 }
 
@@ -997,6 +999,9 @@ fn apply(d: &Value, h: &mut Value, o: HostOpts) -> Res<()> {
     }
     if let Some(f) = o.forward_agent {
         h["forwardAgent"] = json!(f);
+    }
+    if let Some(old) = o.old_encryption {
+        h["oldAlgorithms"] = json!(old);
     }
     if let Some(tags) = o.tags {
         h["tags"] = tag_list(&tags);
@@ -2083,6 +2088,16 @@ mod tests {
         assert_eq!(cert_text(&c), format!("{}, {} 2027-01-15 08:00 UTC", t().cert_states[3], t().cert_until));
         let c = json!({ "state": "valid", "validAfter": 0, "validBefore": null });
         assert_eq!(cert_text(&c), format!("{}, {}", t().cert_states[0], t().cert_forever));
+    }
+
+    #[test]
+    fn old_encryption_is_set_only_when_told() {
+        let d = json!({ "hosts": [], "keys": [], "proxies": [] });
+        let mut h = json!({ "id": "a", "label": "a", "address": "a" });
+        for (told, then) in [(None, Value::Null), (Some(true), json!(true)), (None, json!(true)), (Some(false), json!(false))] {
+            apply(&d, &mut h, HostOpts { old_encryption: told, ..Default::default() }).ok().unwrap();
+            assert_eq!(h["oldAlgorithms"], then, "{told:?}");
+        }
     }
 
     #[test]

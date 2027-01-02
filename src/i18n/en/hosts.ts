@@ -86,6 +86,8 @@ const en = {
     newProxy: "New proxy…",
     forwardAgent: "Forward ssh-agent",
     forwardAgentRisk: "Root on this server can use your keys while you're connected",
+    oldAlgorithms: "Old encryption",
+    oldAlgorithmsRisk: "Weak: only for a device that has nothing better",
     group: "Group",
     noGroup: "No group",
     tags: "Tags",

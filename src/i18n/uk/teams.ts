@@ -292,6 +292,7 @@ const uk: typeof en = {
       proxyId: "Проксі",
       jumpHostId: "Через хост",
       proxy: "Через",
+      oldAlgorithms: "Старе шифрування",
       kind: "Тип",
       passphrase: "Пароль ключа",
       algorithm: "Тип",

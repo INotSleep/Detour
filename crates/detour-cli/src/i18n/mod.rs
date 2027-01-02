@@ -274,6 +274,8 @@ pub fn error_text(e: &serde_json::Value) -> String {
         "unreachable" => format!("{} {}", text(kind), field("endpoint")),
         "ambiguousHost" => format!("{}: {}", text(kind), e["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str()).collect::<Vec<_>>().join(", ")),
         "driveSignIn" => format!("{} {}", text(kind), field("provider")),
+        "noCommonAlgorithms" if e["old"] == true => text("oldAlgorithms"),
+        "noCommonAlgorithms" => format!("{}: {}", text(kind), field("offered")),
         "syncDeletes" => format!("{}: {}", text(kind), e["count"]),
         "authFailed" => t().permission_denied.to_string(),
         "denied" => t().denied.to_string(),
@@ -295,5 +297,12 @@ mod tests {
             assert_eq!(keys(t.help), keys(en::LANG.help), "help of {code}");
             assert_eq!(keys(t.errors), keys(en::LANG.errors), "errors of {code}");
         }
+    }
+
+    #[test]
+    fn a_server_without_common_encryption() {
+        let text = |old: bool| error_text(&serde_json::json!({ "kind": "noCommonAlgorithms", "offered": "ssh-dss", "old": old }));
+        assert!(text(true).contains("--old-encryption true") && !text(true).contains("ssh-dss"));
+        assert!(text(false).ends_with(": ssh-dss"));
     }
 }

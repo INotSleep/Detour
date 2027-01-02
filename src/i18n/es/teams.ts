@@ -295,6 +295,7 @@ const es: typeof en = {
       proxyId: "Proxy",
       jumpHostId: "Vía host",
       proxy: "Vía",
+      oldAlgorithms: "Cifrado antiguo",
       kind: "Tipo",
       passphrase: "Frase de contraseña de la clave",
       algorithm: "Tipo",

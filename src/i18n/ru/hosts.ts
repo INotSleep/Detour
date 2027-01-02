@@ -87,6 +87,8 @@ const ru: typeof en = {
     newProxy: "Новый прокси…",
     forwardAgent: "Пробрасывать ssh-agent",
     forwardAgentRisk: "Root на этом сервере может пользоваться вашими ключами, пока вы подключены",
+    oldAlgorithms: "Старое шифрование",
+    oldAlgorithmsRisk: "Слабое: только для устройства, которое не умеет лучше",
     group: "Группа",
     noGroup: "Без группы",
     tags: "Теги",

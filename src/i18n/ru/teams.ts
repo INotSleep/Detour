@@ -292,6 +292,7 @@ const ru: typeof en = {
       proxyId: "Прокси",
       jumpHostId: "Через хост",
       proxy: "Через",
+      oldAlgorithms: "Старое шифрование",
       kind: "Тип",
       passphrase: "Пароль ключа",
       algorithm: "Тип",

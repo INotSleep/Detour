@@ -457,3 +457,8 @@
 "Snippet not found" = "找不到该代码片段";
 "It was deleted, or you no longer have access to it" = "它已被删除，或者你不再拥有访问权限";
 "Changed by %@" = "由 %@ 修改";
+"Old encryption" = "旧式加密";
+"Weak: only for a device that has nothing better" = "安全性弱：仅用于没有更好选择的设备";
+"The server only has old, weak encryption. Turn on Old encryption in the host's settings" = "服务器只支持旧的弱加密。请在主机设置中开启“旧式加密”";
+"The jump host only has old, weak encryption. Turn on Old encryption in its settings" = "跳板机只支持旧的弱加密。请在其设置中开启“旧式加密”";
+"No encryption in common with the server. It has: %@" = "与服务器没有共同的加密方式。服务器支持：%@";

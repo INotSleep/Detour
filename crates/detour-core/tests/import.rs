@@ -24,6 +24,7 @@ Host db
   HostName db.internal
   ProxyJump web
   ForwardAgent yes
+  KexAlgorithms +diffie-hellman-group1-sha1
 
 Host far
     HostName=10.9.9.9
@@ -103,6 +104,7 @@ fn imports_hosts_keys_routes_and_known_hosts() {
     assert_eq!((hop.address.as_str(), hop.port, hop.user.as_str()), ("hop1.example", 2200, "ops"));
     assert!(matches!(host("web").auth, Auth::Key { .. }));
     assert!(host("db").forward_agent && !host("web").forward_agent);
+    assert!(host("db").old_algorithms && !host("web").old_algorithms);
     // An encrypted key comes in as it is; its passphrase is asked when it is used.
     let locked = v.keys.iter().find(|k| k.name == "id_locked").unwrap();
     assert!(locked.has_passphrase && !locked.passphrase_saved);

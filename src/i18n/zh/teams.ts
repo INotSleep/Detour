@@ -292,6 +292,7 @@ const zh: typeof en = {
       proxyId: "代理",
       jumpHostId: "经由主机",
       proxy: "经由",
+      oldAlgorithms: "旧式加密",
       kind: "类型",
       passphrase: "密钥密码短语",
       algorithm: "类型",

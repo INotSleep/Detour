@@ -40,6 +40,8 @@ export type CoreError =
   | { kind: "hostKeyUnknown"; fingerprint: string; via?: string }
   | { kind: "hostKeyChanged"; expected: string; actual: string; via?: string }
   | { kind: "jumpNeedsLogin"; via: string }
+  /** `old`: it has old ones, which can be allowed for the host (or the one on the way, `via`). */
+  | { kind: "noCommonAlgorithms"; offered: string; old: boolean; via?: string }
   /** `unsupported:<what>` names what the proxy uses that Detour can't. */
   | { kind: "proxy"; reason: string }
   | { kind: "jumpLoop" }
@@ -129,6 +131,7 @@ export function errorText(e: unknown): string {
     case "sftp": return e.message.endsWith("already exists") ? t.fileExists : e.message;
     case "cancelled": return t.cancelled;
     case "jumpNeedsLogin": return t.jumpNeedsLogin;
+    case "noCommonAlgorithms": return e.old ? (e.via ? t.oldAlgorithmsVia : t.oldAlgorithms) : t.noCommonAlgorithms(e.offered);
     case "jumpLoop": return t.jumpLoop;
     case "proxy": return proxyReason(e.reason);
     case "connect": return e.message === "connection lost" ? t.connectionLost : e.message;

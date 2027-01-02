@@ -87,6 +87,8 @@ const zh: typeof en = {
     newProxy: "新建代理…",
     forwardAgent: "转发 ssh-agent",
     forwardAgentRisk: "连接期间，此服务器上的 root 可以使用你的密钥",
+    oldAlgorithms: "旧式加密",
+    oldAlgorithmsRisk: "安全性弱：仅用于没有更好选择的设备",
     group: "分组",
     noGroup: "未分组",
     tags: "标签",

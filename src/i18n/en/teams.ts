@@ -298,6 +298,7 @@ const en = {
       proxyId: "Proxy",
       jumpHostId: "Via host",
       proxy: "Via",
+      oldAlgorithms: "Old encryption",
       kind: "Type",
       passphrase: "Key passphrase",
       algorithm: "Type",

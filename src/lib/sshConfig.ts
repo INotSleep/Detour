@@ -99,17 +99,27 @@ export function sshConfig(hosts: Host[], all: Host[], keys: SshKey[], proxies: S
     } else if (p?.type === "socks5") lines.push(`  ProxyCommand nc -X 5 -x ${proxyWord(`${p.address}:${p.port}`)} %h %p`);
     else if (p?.type === "http") lines.push(`  ProxyCommand nc -X connect -x ${proxyWord(`${p.address}:${p.port}`)}${p.user ? ` -P ${proxyWord(p.user)}` : ""} %h %p`);
     if (h.forwardAgent) lines.push("  ForwardAgent yes");
+    if (h.oldAlgorithms) lines.push(...oldOptions(auth).map(([k, v]) => `  ${k} ${v}`));
     blocks.push(lines.join("\n"));
   }
   return blocks.join("\n\n") + "\n";
 }
 
+/** What turns on for `ssh` what an old device needs, as `old_options` in detour_core::export. */
+const oldOptions = (auth: Host["auth"]): [string, string][] => [
+  ["KexAlgorithms", "+diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1"],
+  ["Ciphers", "+aes256-cbc,aes192-cbc,aes128-cbc"],
+  ["HostKeyAlgorithms", "+ssh-rsa"],
+  ...(auth.type === "password" ? [] : [["PubkeyAcceptedKeyTypes", "+ssh-rsa"] as [string, string]]),
+];
+
 /** One host as an `ssh` command; null when it or a host it goes through has an address or user name a shell or ssh would misread. */
 export function sshCommand(h: Host, all: Host[]): string | null {
   if (!safe(h)) return null;
-  const { user } = login(h);
+  const { user, auth } = login(h);
   const parts = ["ssh"];
   if (h.forwardAgent) parts.push("-A");
+  if (h.oldAlgorithms) for (const [k, v] of oldOptions(auth)) parts.push("-o", `${k}=${v}`);
   // -J a,b: the first hop first.
   const hops: string[] = [];
   for (let at = h, n = 0; at.proxy?.type === "jump" && n < 8; n++) {

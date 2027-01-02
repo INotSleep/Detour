@@ -87,6 +87,8 @@ const de: typeof en = {
     newProxy: "Neuer Proxy…",
     forwardAgent: "ssh-agent weiterleiten",
     forwardAgentRisk: "Root auf diesem Server kann deine Schlüssel nutzen, solange du verbunden bist",
+    oldAlgorithms: "Alte Verschlüsselung",
+    oldAlgorithmsRisk: "Schwach: nur für ein Gerät, das nichts Besseres kann",
     group: "Gruppe",
     noGroup: "Ohne Gruppe",
     tags: "Tags",

@@ -172,6 +172,7 @@ enum HistoryText {
         case "target": String(localized: "Target")
         case "viaHostId", "jumpHostId": String(localized: "Via host")
         case "proxyId", "proxy": String(localized: "Proxy")
+        case "oldAlgorithms": String(localized: "Old encryption")
         case "kind", "algorithm": String(localized: "Type")
         case "passphrase": String(localized: "Passphrase")
         case "fingerprint": String(localized: "Fingerprint")

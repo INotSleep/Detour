@@ -170,11 +170,17 @@ async fn start(allowed_key: Option<PublicKey>, trusted_ca: Option<PublicKey>) ->
 }
 
 async fn start_as(allowed_key: Option<PublicKey>, trusted_ca: Option<PublicKey>, answers_for_all: bool) -> Fixture {
+    start_with(allowed_key, trusted_ca, answers_for_all, russh::Preferred::DEFAULT).await
+}
+
+/// A server that has only these key exchanges, ciphers and MACs.
+async fn start_with(allowed_key: Option<PublicKey>, trusted_ca: Option<PublicKey>, answers_for_all: bool, preferred: russh::Preferred) -> Fixture {
     let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
         keys: vec![host_key.clone()],
         auth_rejection_time: Duration::from_millis(10),
         auth_rejection_time_initial: Some(Duration::from_millis(0)),
+        preferred,
         ..Default::default()
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -201,7 +207,7 @@ fn host(port: u16, auth: Auth) -> Host {
         password: None,
         proxy: None,
         proxy_password: None, proxy_id: None,
-        forward_agent: false, order: None,
+        forward_agent: false, old_algorithms: false, order: None,
     }
 }
 
@@ -359,6 +365,32 @@ async fn a_certificate_logs_in_where_the_key_alone_is_refused() {
     // One that ran out is not offered at all: the key alone is, and refused.
     assert!(matches!(ssh::connect(with(now - 7200, now - 3600), 80, 24).await, Err(Error::AuthFailed { secret: None })));
     assert_eq!(std::mem::take(&mut f.seen.lock().unwrap().logins), ["key"]);
+}
+
+#[tokio::test]
+async fn a_server_with_little_or_old_encryption() {
+    use russh::{cipher, kex, mac};
+    let entry = keys::generate("k", KeyAlgorithm::Ed25519, None, false).unwrap();
+    let allowed = PublicKey::from_openssh(&entry.public_key).unwrap();
+    let logs_in = async |kex: &'static [kex::Name], cipher: &'static [cipher::Name], mac: &'static [mac::Name], old: bool| {
+        let p = russh::Preferred { kex: kex.into(), cipher: cipher.into(), mac: mac.into(), ..russh::Preferred::DEFAULT };
+        let f = start_with(Some(allowed.clone()), None, false, p).await;
+        let mut h = host(f.port, Auth::Key { key_id: entry.id.clone() });
+        h.old_algorithms = old;
+        let r = ConnectRequest { host: h, key: Some(entry.clone()), secret: None, known: Some(pinned(&f)), trust_fingerprint: None, route: Default::default() };
+        ssh::connect(r, 80, 24).await.map(|_| ())
+    };
+    // What an F5 and a Cisco ASR have works as it is, as with OpenSSH.
+    for kex in [&[kex::ECDH_SHA2_NISTP256] as &[_], &[kex::ECDH_SHA2_NISTP384], &[kex::ECDH_SHA2_NISTP521]] {
+        logs_in(kex, &[cipher::AES_128_CTR], &[mac::HMAC_SHA1], false).await.unwrap();
+    }
+    // What only old devices have is refused, telling so, until the person allows it.
+    for (kex, cipher) in [(kex::DH_G14_SHA1, cipher::AES_128_CTR), (kex::DH_G1_SHA1, cipher::AES_128_CBC), (kex::CURVE25519, cipher::AES_256_CBC)] {
+        let (kex, cipher): (&'static [_], &'static [_]) = (Box::leak(Box::new([kex])), Box::leak(Box::new([cipher])));
+        let e = logs_in(kex, cipher, &[mac::HMAC_SHA1], false).await.unwrap_err();
+        assert!(matches!(&e, Error::NoCommonAlgorithms { old: true, via: None, offered } if !offered.is_empty()), "{e:?}");
+        logs_in(kex, cipher, &[mac::HMAC_SHA1], true).await.unwrap();
+    }
 }
 
 #[tokio::test]

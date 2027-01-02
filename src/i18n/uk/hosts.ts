@@ -87,6 +87,8 @@ const uk: typeof en = {
     newProxy: "Новий проксі…",
     forwardAgent: "Перенаправляти ssh-agent",
     forwardAgentRisk: "Root на цьому сервері може користуватися вашими ключами, поки ви підключені",
+    oldAlgorithms: "Старе шифрування",
+    oldAlgorithmsRisk: "Слабке: лише для пристрою, який не вміє краще",
     group: "Група",
     noGroup: "Без групи",
     tags: "Теги",

@@ -32,6 +32,7 @@ struct HostEditor: View {
     @State private var route = ""
     @State private var routeBefore = ""
     @State private var routes: [Choice] = []
+    @State private var oldAlgorithms = false
     @State private var loaded = false
     @State private var busy = false
     @State private var error: String?
@@ -109,6 +110,11 @@ struct HostEditor: View {
                         ForEach(routes) { r in Text(verbatim: r.name).tag(r.id) }
                     }
                 }
+                Section {
+                    Toggle("Old encryption", isOn: $oldAlgorithms)
+                } footer: {
+                    if oldAlgorithms { Text("Weak: only for a device that has nothing better").foregroundStyle(.orange) }
+                }
                 if let error {
                     Text(error).foregroundStyle(.red).font(.footnote)
                 }
@@ -153,6 +159,7 @@ struct HostEditor: View {
             group = h["group"] as? String ?? ""
             tags = (h["tags"] as? [String] ?? []).joined(separator: ", ")
             hasPassword = h["hasPassword"] as? Bool ?? false
+            oldAlgorithms = h["oldAlgorithms"] as? Bool ?? false
             let a = h["auth"] as? PersonalVault.JSON ?? [:]
             auth = a["type"] as? String ?? "password"
             keyId = a["keyId"] as? String ?? ""
@@ -202,6 +209,7 @@ struct HostEditor: View {
         h["user"] = user.trimmingCharacters(in: .whitespaces)
         h["group"] = Groups.clean(group)
         h["tags"] = Tags.parse(tags)
+        h["oldAlgorithms"] = oldAlgorithms
         // Unchanged, the host keeps what older versions on other devices know how to reach it by.
         if route != routeBefore {
             if route.hasPrefix("p:") {

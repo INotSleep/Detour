@@ -538,7 +538,7 @@ mod tests {
         let host = |address: &str, password: Option<&str>| Host {
             id: "h1".into(), group: String::new(), label: "web".into(), address: address.into(), port: 22, user: "u".into(),
             auth: Auth::Password, tags: vec![], last_connected: None, password: password.map(Into::into),
-            proxy: Some(Proxy::Socks5 { address: "10.9.9.9".into(), port: 1080, user: "me".into() }), proxy_password: Some("proxypw".into()), proxy_id: None, forward_agent: false, order: None,
+            proxy: Some(Proxy::Socks5 { address: "10.9.9.9".into(), port: 1080, user: "me".into() }), proxy_password: Some("proxypw".into()), proxy_id: None, forward_agent: false, old_algorithms: false, order: None,
         };
         let proxy = |address: &str| ProxyEntry { id: "p1".into(), name: "office".into(), kind: ProxyKind::Socks5 { address: address.into(), port: 1080, user: "me".into() }, password: Some("ppw".into()), private_key: None, preshared_key: None, uuid: None };
         let mut v = VaultData { hosts: vec![Host { last_connected: Some(1), ..host("10.0.0.1", Some("pw")) }], proxies: vec![proxy("10.8.8.8")], ..Default::default() };

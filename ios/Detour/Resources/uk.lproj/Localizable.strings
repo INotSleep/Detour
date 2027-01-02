@@ -457,3 +457,8 @@
 "Snippet not found" = "Сніпет не знайдено";
 "It was deleted, or you no longer have access to it" = "Його видалено, або ви більше не маєте до нього доступу";
 "Changed by %@" = "Змінено: %@";
+"Old encryption" = "Старе шифрування";
+"Weak: only for a device that has nothing better" = "Слабке: лише для пристрою, який не вміє краще";
+"The server only has old, weak encryption. Turn on Old encryption in the host's settings" = "Сервер уміє лише старе, слабке шифрування. Увімкніть «Старе шифрування» в налаштуваннях хоста";
+"The jump host only has old, weak encryption. Turn on Old encryption in its settings" = "Проміжний хост уміє лише старе, слабке шифрування. Увімкніть «Старе шифрування» в його налаштуваннях";
+"No encryption in common with the server. It has: %@" = "Немає спільного шифрування із сервером. У нього є: %@";

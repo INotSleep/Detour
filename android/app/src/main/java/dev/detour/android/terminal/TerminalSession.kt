@@ -288,6 +288,11 @@ class TerminalSession(val host: Host) {
             "unreachable" -> t("Can't reach %@", f["endpoint"] ?: t("the host"))
             "authFailed", "loginRefused" -> t("The server didn't accept the login")
             "loginClosed" -> t("The server closed the connection before the login was finished")
+            "noCommonAlgorithms" -> when {
+                f.fields["old"] != true -> t("No encryption in common with the server. It has: %@", f["offered"] ?: "")
+                f["via"] == null -> t("The server only has old, weak encryption. Turn on Old encryption in the host's settings")
+                else -> t("The jump host only has old, weak encryption. Turn on Old encryption in its settings")
+            }
             "cancelled" -> t("Login cancelled")
             "hostKeyChanged" -> t("The server's key changed. Check it on a computer before connecting.")
             "proxy" -> t("The proxy failed: %@", f["reason"] ?: "")

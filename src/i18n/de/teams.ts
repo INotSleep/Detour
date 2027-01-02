@@ -292,6 +292,7 @@ const de: typeof en = {
       proxyId: "Proxy",
       jumpHostId: "Über Host",
       proxy: "Über",
+      oldAlgorithms: "Alte Verschlüsselung",
       kind: "Typ",
       passphrase: "Passphrase",
       algorithm: "Typ",

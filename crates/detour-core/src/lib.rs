@@ -5,6 +5,7 @@
 //! never depend on Tauri or any other UI toolkit, so the frontend can be
 //! replaced without touching it.
 
+mod algorithms;
 pub mod agent;
 pub mod bundle;
 pub mod drive;
@@ -112,6 +113,16 @@ pub enum Error {
     HostKeyChanged {
         expected: String,
         actual: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
+    },
+    /// The server and Detour have no key exchange, host key, cipher or MAC in common (`offered`:
+    /// what the server has of it). `old`: it has old ones, which the person may allow for the
+    /// host (`Host::old_algorithms`). `via`: the id of the host on the way, when it is that one.
+    #[error("no encryption in common with the server, it has: {offered}")]
+    NoCommonAlgorithms {
+        offered: String,
+        old: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         via: Option<String>,
     },

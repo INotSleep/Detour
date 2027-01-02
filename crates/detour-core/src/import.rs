@@ -43,6 +43,8 @@ pub struct ConfigHost {
     pub unsupported: Option<String>,
     /// `ForwardAgent` is on (`yes` or an agent socket).
     pub forward_agent: bool,
+    /// `KexAlgorithms` or `Ciphers` has what only old devices need (`algorithms`).
+    pub old_algorithms: bool,
 }
 
 /// A line of `known_hosts`, one per name it lists.
@@ -234,7 +236,7 @@ fn expand_home(path: &str, home: &Path) -> PathBuf {
 }
 
 /// `*` and `?` as ssh matches host patterns.
-fn glob(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob(pattern: &str, text: &str) -> bool {
     glob_counted(pattern, text, &mut 0)
 }
 
@@ -414,6 +416,7 @@ pub fn read_config(path: &Path, home: &Path) -> Vec<ConfigHost> {
             Some(ConfigHost {
                 port: opts.get("port").and_then(|p| p.parse().ok()).unwrap_or(22),
                 forward_agent: opts.get("forwardagent").is_some_and(|v| !v.eq_ignore_ascii_case("no")),
+                old_algorithms: ["kexalgorithms", "ciphers"].iter().filter_map(|k| opts.get(*k)).any(|v| crate::algorithms::turns_on_old(v)),
                 unsupported: opts.get("proxycommand").filter(|c| !c.eq_ignore_ascii_case("none")).map(|_| "proxyCommand".to_string()),
                 alias,
                 address,

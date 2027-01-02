@@ -459,16 +459,18 @@ fn check_edit(s: &Store, t: &AgentToken, vault: &str, params: &mut Value) -> Res
     };
     let current: HashMap<String, HostView> = current.into_iter().map(|h| (h.id.clone(), h)).collect();
 
-    // ssh-agent forwarding is the person's: an agent's edit keeps it as it is.
+    // ssh-agent forwarding and old algorithms are the person's: an agent's edit keeps them as they are.
     for (side, list) in [("update", &mut update), ("base", &mut base)] {
         for h in list.get_mut("hosts").and_then(Value::as_array_mut).into_iter().flatten() {
             let Some(o) = h.as_object_mut() else { return Err(json!({ "kind": "badArguments", "message": "hosts" })) };
             let id = o.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            let now = current.contains_key(&id) && s.host_forwards_agent(vault, &id);
-            if side == "update" && o.get("forwardAgent").and_then(Value::as_bool).is_some_and(|f| f != now) {
-                return Err(refused("forwardAgent"));
+            let was = current.get(&id);
+            for (field, now) in [("forwardAgent", was.is_some() && s.host_forwards_agent(vault, &id)), ("oldAlgorithms", was.is_some_and(|h| h.old_algorithms))] {
+                if side == "update" && o.get(field).and_then(Value::as_bool).is_some_and(|f| f != now) {
+                    return Err(refused(field));
+                }
+                o.insert(field.into(), json!(now));
             }
-            o.insert("forwardAgent".into(), json!(now));
         }
     }
 

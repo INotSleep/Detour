@@ -457,3 +457,8 @@
 "Snippet not found" = "Fragmento no encontrado";
 "It was deleted, or you no longer have access to it" = "Se eliminó o ya no tienes acceso a él";
 "Changed by %@" = "Modificado por %@";
+"Old encryption" = "Cifrado antiguo";
+"Weak: only for a device that has nothing better" = "Débil: solo para un dispositivo que no tenga nada mejor";
+"The server only has old, weak encryption. Turn on Old encryption in the host's settings" = "El servidor solo tiene cifrado antiguo y débil. Activa «Cifrado antiguo» en los ajustes del host";
+"The jump host only has old, weak encryption. Turn on Old encryption in its settings" = "El host intermedio solo tiene cifrado antiguo y débil. Activa «Cifrado antiguo» en sus ajustes";
+"No encryption in common with the server. It has: %@" = "No hay cifrado en común con el servidor. Tiene: %@";

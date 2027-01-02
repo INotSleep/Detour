@@ -20,7 +20,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn host(id: &str) -> HostView {
-    HostView { id: id.into(), group: "g".into(), label: id.into(), address: "127.0.0.1".into(), port: 22, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, has_password: false, new_password: Some("pw".into()), own: None, proxy: None, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, order: None, os: None }
+    HostView { id: id.into(), group: "g".into(), label: id.into(), address: "127.0.0.1".into(), port: 22, user: "u".into(), auth: Auth::Password, tags: vec![], last_connected: None, has_password: false, new_password: Some("pw".into()), own: None, proxy: None, has_proxy_password: false, new_proxy_password: None, proxy_id: None, forward_agent: false, old_algorithms: false, order: None, os: None }
 }
 
 /// Alice with a team holding one host with a shared password, and Bob joined with `access`.
@@ -321,7 +321,8 @@ fn a_team_opens_from_this_devices_cache_without_checking_everything_again() {
 #[test]
 fn agent_forwarding_is_each_members_own_choice() {
     let (mut alice, mut bob, id) = team_with_bob(Level::Secret);
-    let forwarded = HostView { forward_agent: true, new_password: None, ..host("h1") };
+    // Old algorithms are about the server, so unlike that they are the team's.
+    let forwarded = HostView { forward_agent: true, old_algorithms: true, new_password: None, ..host("h1") };
     let view = alice.team_put(&id, VaultUpdate { hosts: vec![forwarded], keys: vec![], snippets: vec![], tunnels: vec![], proxies: None, groups: None }).unwrap();
     assert!(view.data.hosts[0].forward_agent);
     assert!(alice.connect_request_in(&id, "h1", None, None).unwrap().host.forward_agent);
@@ -329,7 +330,8 @@ fn agent_forwarding_is_each_members_own_choice() {
     // Bob's keys are not forwarded because Alice wants hers to be.
     let view = bob.sync_team(&id).unwrap();
     assert!(!view.data.hosts[0].forward_agent);
-    assert!(!bob.connect_request_in(&id, "h1", None, None).unwrap().host.forward_agent);
+    let bobs = bob.connect_request_in(&id, "h1", None, None).unwrap().host;
+    assert!(!bobs.forward_agent && bobs.old_algorithms);
 }
 
 #[test]

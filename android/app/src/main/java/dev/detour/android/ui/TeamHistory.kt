@@ -178,6 +178,7 @@ object HistoryText {
         "target" -> t("Target")
         "viaHostId", "jumpHostId" -> t("Via host")
         "proxyId", "proxy" -> t("Proxy")
+        "oldAlgorithms" -> t("Old encryption")
         "kind", "algorithm" -> t("Type")
         "passphrase" -> t("Passphrase")
         "fingerprint" -> t("Fingerprint")
